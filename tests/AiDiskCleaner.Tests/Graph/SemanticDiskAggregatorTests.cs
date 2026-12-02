@@ -1,0 +1,493 @@
+using System.Diagnostics;
+using System.IO;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Graph;
+using AiDiskCleaner.Core.Scan;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace AiDiskCleaner.Tests.Graph;
+
+public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
+{
+    private const long MiB = 1024L * 1024;
+    private const string ScanId = "synthetic-slice-2a";
+    private static readonly RuleDefinition CacheRule = new("dev.cache", "构建缓存", "dev-cache", RiskTier.T1SafeRegenerable,
+        new RuleAnchors(PathSegments: ["node_modules/.cache"], Contains: ["stamp.tmp"]), DirectDeleteAllowed: true,
+        SideEffects: "下次构建时会重新生成缓存。");
+
+    [Fact]
+    public void ProtectedAliasesWinBeforeCandidatesAndReparseDescendantsAreNeverVisited()
+    {
+        var tree = new Tree();
+        tree.Dir(@"repo\.git");
+        int shared = tree.File(@"repo\visible.bin", 8 * MiB, links: 2);
+        int linkedMeta = tree.Dir("mount", UnifiedPathGuard.FileAttributeReparsePoint, 0xA0000003);
+        Assert.True(tree.Arena.IsReparsePointNode(linkedMeta));
+        tree.Link(@"mount\hidden\alias.bin", shared);
+        tree.File(@"mount\hidden\node_modules\.cache\stamp.tmp", 3 * MiB);
+        tree.File(@"Windows\System32\core.dll", MiB);
+        tree.File(@"$Recycle.Bin\recycled", MiB);
+        tree.File("cloud.bin", MiB, attrs: UnifiedPathGuard.FileAttributeRecallOnDataAccess, cloud: true);
+        tree.File("$MFT", 17 * MiB, meta: true);
+        tree.File(ScanArena.QuarantineDirectoryName + @"\pending", 19 * MiB);
+        int inVault = tree.File(ScanArena.QuarantineDirectoryName + @"\alias", 2 * MiB, links: 2);
+        tree.Link(@"repo\outside-vault.bin", inVault);
+        int projectFile = tree.File(@"repo\payload.bin", 7 * MiB, links: 2);
+        tree.Link(@"repo\payload-copy.bin", projectFile);
+        tree.File("loose.txt", 123);
+        var guard = new RecordingGuard();
+        var result = new SemanticDiskAggregator(Rules(CacheRule), pathGuard: guard).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        Assert.Equal(14 * MiB, result.Accounting.Zone0ProtectedBytes);
+        Assert.Equal(0L, result.Accounting.Zone1KnownRuleAndActiveBytes);
+        Assert.Equal(9 * MiB, result.Accounting.Zone2AiCandidateBytes);
+        Assert.Equal(123L, result.Accounting.Zone3MicroClusterBytes);
+        var project = Assert.Single(result.AiUnits, u => u.Domain == SemanticUnitDomain.DevEnvAndVirtualDisk);
+        Assert.Equal(2, project.Dossier.FileCount);
+        Assert.Equal(7 * MiB, project.ExclusiveFreeableBytes);
+        Assert.Equal(2 * MiB, project.HardlinkSharedBytes);
+        Assert.Empty(result.OfflineT1Cards);
+        Assert.Contains(@"D:\mount", guard.Paths);
+        Assert.DoesNotContain(guard.Paths, p => p.StartsWith(@"D:\mount\", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.AiUnits.SelectMany(u => u.MemberPaths), p => p.StartsWith(@"D:\mount", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ProjectExcludesNestedOfflineCacheAndSignsOnlyTheVerifiedChineseCard()
+    {
+        var tree = new Tree();
+        tree.Dir(@"work\demo\.git");
+        tree.File(@"work\demo\src\code.cs", 11 * MiB, ticks: 100);
+        tree.File(@"work\demo\package.json", 25, ticks: 200);
+        tree.File(@"work\demo\node_modules\.cache\stamp.tmp", 3 * MiB, ticks: 50);
+        tree.File(@"work\demo\node_modules\.cache\cache.bin", 5 * MiB, ticks: 400);
+        var result = new SemanticDiskAggregator(Rules(CacheRule)).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        Assert.Equal(8 * MiB, result.Accounting.Zone1KnownRuleAndActiveBytes);
+        var project = Assert.Single(result.AiUnits);
+        Assert.Equal(@"D:\work\demo", project.PrimaryPath);
+        Assert.Equal(SemanticUnitDomain.DevEnvAndVirtualDisk, project.Domain);
+        Assert.Equal(11 * MiB + 25, project.AllocatedBytes);
+        Assert.Equal(project.AllocatedBytes, project.Dossier.ExclusiveFreeableBytes);
+        Assert.Equal(2, project.Dossier.FileCount);
+        Assert.Equal(3, project.Dossier.DirCount); // .git, src and node_modules, excluding its separately owned cache.
+        Assert.Equal(100L, project.Dossier.OldestMtimeUtcTicks);
+        Assert.Equal(200L, project.Dossier.NewestMtimeUtcTicks);
+        Assert.Contains(project.RelatedEdges, e => e.Kind == DependencyEdgeKind.GitOrAdjacentMarker);
+        var card = Assert.Single(result.OfflineT1Cards);
+        Assert.Equal(8 * MiB, card.TotalAllocatedBytes);
+        Assert.Equal(@"D:\work\demo\node_modules\.cache", Assert.Single(card.TargetPaths));
+        Assert.Equal(CacheRule.SideEffects, card.DeleteConsequenceSummary);
+        Assert.Equal("构建缓存", card.Title);
+        AssertChineseCard(card);
+    }
+
+    [Fact]
+    public void MultipleDirectoriesMatchingSameRuleConsolidateIntoOneNamedCard()
+    {
+        var tree = new Tree();
+        tree.File(@"work\app-a\node_modules\.cache\stamp.tmp", 3 * MiB, ticks: 100);
+        tree.File(@"work\app-b\node_modules\.cache\stamp.tmp", 5 * MiB, ticks: 200);
+        var result = new SemanticDiskAggregator(Rules(CacheRule)).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        var card = Assert.Single(result.OfflineT1Cards);
+        Assert.Equal(8 * MiB, card.TotalAllocatedBytes);
+        Assert.Equal(8 * MiB, card.ExclusiveFreeableBytes);
+        Assert.Equal("构建缓存", card.Title);
+        Assert.Equal(2, card.TargetPaths.Count);
+        Assert.Contains(@"D:\work\app-a\node_modules\.cache", card.TargetPaths);
+        Assert.Contains(@"D:\work\app-b\node_modules\.cache", card.TargetPaths);
+        AssertChineseCard(card);
+    }
+
+    [Fact]
+    public void KeptAndGuardedChildrenAreOutsideEverySignedDeleteTarget()
+    {
+        var tree = new Tree();
+        const string cache = @"saved\node_modules\.cache";
+        tree.File(cache + @"\stamp.tmp", 1);
+        tree.File(cache + @"\safe\payload", 4 * MiB);
+        tree.File(cache + @"\saved\mine", 6 * MiB);
+        tree.File(cache + @"\.ssh\key", 7 * MiB);
+        var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"d:\SAVED\node_modules\.cache\saved", @"D:\saved\node_modules\.cache\safe\unindexed\keep.txt",
+        };
+        var result = new SemanticDiskAggregator(Rules(CacheRule with { SideEffects = "DP1 cache rule" }))
+            .Aggregate(ScanId, [tree.Arena], [], persistentKeepPaths: kept);
+
+        AssertClosed(result, tree);
+        Assert.Equal(7 * MiB, result.Accounting.Zone0ProtectedBytes);
+        Assert.Equal(10 * MiB + 1, result.Accounting.Zone1KnownRuleAndActiveBytes);
+        var card = Assert.Single(result.OfflineT1Cards);
+        AssertChineseCard(card);
+        Assert.Equal(4 * MiB + 1, card.TotalAllocatedBytes);
+        Assert.Equal(new[] { @"D:\saved\node_modules\.cache\safe\payload", @"D:\saved\node_modules\.cache\stamp.tmp" }, card.TargetPaths);
+        Assert.Contains(result.ProtectedItems, p => p.CanonicalPath.EndsWith(@"\.cache\saved", StringComparison.Ordinal) && p.AllocatedBytes == 6 * MiB);
+        Assert.Empty(result.AiUnits);
+    }
+
+    [Fact]
+    public void ProtectedAppDataStillAllowsItsExplicitSafeSubdirectory()
+    {
+        var tree = new Tree();
+        const string app = @"Users\U\AppData\Local\Chat";
+        tree.File(app + @"\FileRecv\Cache\photo", 6 * MiB);
+        tree.File(app + @"\Cache\thumbnail", 2 * MiB);
+        tree.File(app + @"\settings", MiB);
+        var rule = new RuleDefinition("chat", "聊天资料", "im", RiskTier.T3ProtectedAsset, new RuleAnchors(["Local/Chat"]),
+            SafeSubs: ["Cache"], ProtectSubs: ["FileRecv"], NeverBlanket: true, DirectDeleteAllowed: true);
+        var result = new SemanticDiskAggregator(Rules(rule)).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        Assert.Equal(9 * MiB, result.Accounting.Zone1KnownRuleAndActiveBytes);
+        Assert.Contains(result.ProtectedItems, p => p.CanonicalPath.EndsWith(@"\FileRecv", StringComparison.Ordinal) && p.AllocatedBytes == 6 * MiB);
+        Assert.Equal(2 * MiB, Assert.Single(result.OfflineT1Cards).TotalAllocatedBytes);
+        Assert.Empty(result.AiUnits);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ActiveInstallKeepsBinariesAndExposesTheTwentyMiBUnmatchedChild(bool useInstallPath)
+    {
+        var tree = new Tree();
+        const string install = @"Program Files\Acme";
+        tree.File(install + @"\app.exe", 60 * MiB);
+        tree.File(install + @"\scratch\plugin.dll", 30 * MiB);
+        tree.File(install + @"\scratch\history.bin", 20 * MiB);
+        tree.File(install + @"\small\data.bin", 20 * MiB - 1);
+        tree.File(@"Program Files\Ghost\leftover.bin", 22 * MiB);
+        var active = new LiveAnchorRecord("app", AnchorKind.Win32RegistryUninstall, "Acme", null, null,
+            useInstallPath ? @"D:\Program Files\Acme" : null, useInstallPath ? null : @"D:\Program Files\Acme\app.exe", IsRunning: true);
+        var ghost = active with { AnchorId = "ghost", DisplayName = "Ghost", IsRunning = false, IsGhostRegistry = true, InstallPath = @"D:\Program Files\Ghost", ExecutablePath = null };
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], [ghost, active]);
+
+        AssertClosed(result, tree);
+        Assert.Equal(110 * MiB - 1, result.Accounting.Zone1KnownRuleAndActiveBytes);
+        var candidate = Assert.Single(result.AiUnits, u => u.Domain == SemanticUnitDomain.ActiveAppUnmatchedSubdir);
+        Assert.Equal(20 * MiB, candidate.AllocatedBytes);
+        Assert.Equal(@"D:\Program Files\Acme\scratch", candidate.PrimaryPath);
+        Assert.Equal(@"D:\Program Files\Acme\scratch\history.bin", Assert.Single(candidate.MemberPaths));
+        Assert.Equal(active, candidate.MatchedAnchor);
+        Assert.Contains(candidate.RelatedEdges, e => e.Kind == DependencyEdgeKind.LiveProcessOrLock && e.BlocksDeletion);
+        Assert.Contains("Acme", candidate.Dossier.AnchorStatusSummary);
+        Assert.Equal(ghost, Assert.Single(result.GhostRegistryItems));
+        Assert.Equal(active, Assert.Single(result.ActiveAnchors));
+        Assert.Contains(result.AiUnits, u => u.Domain == SemanticUnitDomain.AppDataOrphan && u.AllocatedBytes == 22 * MiB && u.MatchedAnchor is null);
+    }
+
+    [Fact]
+    public void DossierSortsByAllocatedBytesAndReportsEveryOmittedLargeAndSpecialFile()
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 7; i++) tree.File($"large-{i}.{(i % 2 == 0 ? "bin" : "zip")}", (50 + i) * MiB, ticks: 10 + i);
+        tree.File("virtual.vhdx", MiB, ticks: 3);
+        tree.File("model.gguf", 2 * MiB, ticks: 90);
+        tree.File("stray.txt", 12);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        var unit = Assert.Single(result.AiUnits, u => u.Zone == DiskZoneKind.Zone2SemanticAiCandidate);
+        Assert.Equal(@"D:\", unit.PrimaryPath);
+        Assert.Equal(9, unit.MemberPaths.Count);
+        Assert.DoesNotContain(@"D:\", unit.MemberPaths);
+        var d = unit.Dossier;
+        Assert.Equal(Enumerable.Range(52, 5).Reverse().Select(i => i * MiB), d.TopLargeFiles.Select(f => f.AllocatedBytes));
+        Assert.Equal(2, d.OmittedLargeFileCount);
+        Assert.Equal(101 * MiB, d.OmittedLargeFileBytes);
+        Assert.Contains(".bin", d.OmittedLargeFileByExtSummary);
+        Assert.Contains(".zip", d.OmittedLargeFileByExtSummary);
+        Assert.Equal(new[] { "model.gguf", "virtual.vhdx" }, d.SpecialExtensionFiles.Select(f => f.FileName));
+        Assert.Equal(9, d.FileCount);
+        Assert.Equal(0, d.DirCount);
+        Assert.Equal(3L, d.OldestMtimeUtcTicks);
+        Assert.Equal(90L, d.NewestMtimeUtcTicks);
+        Assert.Equal(new[] { ".bin", ".zip", ".gguf" }, d.TopExtensions.Select(e => e.Extension));
+        Assert.Equal(212d / 374, d.TopExtensions[0].ByteShare, 12);
+        Assert.Equal(12L, result.Accounting.Zone3MicroClusterBytes);
+    }
+
+    [Fact]
+    public void ExcessSpecialFilesKeepLargestSixteenAndExposeOverflowCount()
+    {
+        var tree = new Tree();
+        for (int i = 1; i <= 19; i++) tree.File($"memory-{i}.dmp", i);
+        var d = Assert.Single(new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []).AiUnits).Dossier;
+        Assert.Equal(Enumerable.Range(4, 16).Reverse().Select(i => (long)i), d.SpecialExtensionFiles.Select(f => f.AllocatedBytes));
+        Assert.Contains(d.DependencySummaries, s => s.Contains("另有 3 个", StringComparison.Ordinal));
+        Assert.Empty(d.TopLargeFiles);
+    }
+
+    [Fact]
+    public void GlobalCapKeepsPriorityAndEveryByteAcross301ProjectsAnd301MicroContainers()
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 301; i++)
+        {
+            tree.Dir($@"projects\repo-{i:D3}\.git");
+            if (i != 2) tree.File($@"projects\repo-{i:D3}\readme", i + 1);
+            tree.File($@"micros\parent-{i:D3}\tiny\one", i + 1);
+        }
+        tree.File(@"projects\repo-000\special.iso", 1);
+        tree.File(@"projects\repo-001\large.bin", 100 * MiB);
+        var aggregator = new SemanticDiskAggregator(Rules());
+        var result = aggregator.Aggregate(ScanId, [tree.Arena], []);
+        var oversizedLimit = aggregator.Aggregate(ScanId, [tree.Arena], [], maxAiUnits: 999);
+        Assert.Equal(result.AiUnits.Select(u => u.UnitId), oversizedLimit.AiUnits.Select(u => u.UnitId));
+
+        AssertClosed(result, tree);
+        Assert.Equal(602, result.RawZone2And3CountBeforeCap);
+        Assert.Equal(300, result.AiUnits.Count);
+        Assert.True(result.OverflowMergedCount > 0);
+        Assert.Contains(result.AiUnits, u => u.PrimaryPath.EndsWith("repo-000", StringComparison.Ordinal) && !u.IsOverflowSummary);
+        Assert.Contains(result.AiUnits, u => u.PrimaryPath.EndsWith("repo-001", StringComparison.Ordinal) && !u.IsOverflowSummary);
+        Assert.Contains(result.AiUnits, u => u.Zone == DiskZoneKind.Zone3MicroOrphanCluster && u.IsOverflowSummary);
+        Assert.All(result.AiUnits.Where(u => u.IsOverflowSummary), u =>
+        {
+            Assert.Equal(SemanticUnitDomain.OverflowSummary, u.Domain);
+            Assert.InRange(u.MemberPaths.Count, 1, 64);
+        });
+    }
+
+    [Fact]
+    public void CrossVolumeAndAppDataMergesPreserveAllMembersAndIgnoreGenericNames()
+    {
+        var c = new Tree('C');
+        var d = new Tree('D');
+        const string local = @"Users\U\AppData\loCAL\Ac-me";
+        const string program = @"ProgramData\ACME";
+        int shared = c.File(local + @"\deep\one.dat", 6 * MiB, links: 2);
+        c.Link(program + @"\two.dat", shared);
+        c.File(program + @"\unique.dat", 7 * MiB);
+        d.File(@"Program Files (x86)\Acme\many\levels\payload", 8 * MiB);
+        c.File(@"ProgramData\cache\cache.bin", 5 * MiB);
+        d.File(@"ProgramData\cache\cache.bin", 5 * MiB);
+        var aggregate = new SemanticDiskAggregator(Rules());
+        var result = aggregate.Aggregate(ScanId, [d.Arena, c.Arena], []);
+
+        AssertClosed(result, c, d);
+        Assert.Equal(3, result.AiUnits.Count);
+        var app = Assert.Single(result.AiUnits, u => u.VolumeSerials.Count == 2);
+        Assert.Equal(new[] { @"C:\ProgramData\ACME", @"C:\Users\U\AppData\loCAL\Ac-me", @"D:\Program Files (x86)\Acme" }, app.MemberPaths);
+        Assert.Equal(21 * MiB, app.AllocatedBytes);
+        Assert.Equal(app.AllocatedBytes, app.Dossier.ExclusiveFreeableBytes);
+        Assert.Equal(0L, app.HardlinkSharedBytes);
+        Assert.Equal(3, app.Dossier.FileCount);
+    }
+
+    [Fact]
+    public void SameAnchorUnitesDifferentAppNamesAndLeavesOtherDirectoriesSeparate()
+    {
+        var c = new Tree('C');
+        var d = new Tree();
+        c.File(@"Program Files\Product\app.exe", MiB);
+        c.File(@"Program Files\Product\scratch\payload", 21 * MiB);
+        d.File(@"ProgramData\Suite\archive", 3 * MiB);
+        var anchor = new LiveAnchorRecord("suite-id", AnchorKind.Win32RegistryUninstall, "Suite", null, null,
+            @"C:\Program Files\Product", @"C:\Program Files\Product\app.exe");
+        var spare = anchor with { DisplayName = "第二个应用", AnchorId = "second", InstallPath = null, ExecutablePath = null };
+        var summaries = new[] { c.Arena.BuildReconciliation(100 * MiB, 40 * MiB, 60 * MiB), d.Arena.BuildReconciliation(200 * MiB, 50 * MiB, 150 * MiB) };
+        var aggregator = new SemanticDiskAggregator(Rules());
+        var first = aggregator.Aggregate("first", [c.Arena, d.Arena], [anchor, spare], summaries);
+        var second = aggregator.Aggregate("second", [d.Arena, c.Arena], [spare, anchor], summaries.Reverse().ToArray());
+
+        AssertClosed(first, c, d);
+        var app = Assert.Single(first.AiUnits);
+        Assert.Equal(24 * MiB, app.AllocatedBytes);
+        Assert.Equal(2, app.MemberPaths.Count);
+        Assert.Equal(anchor, app.MatchedAnchor);
+        Assert.Equal(first.MachineSummaryBlock1a, second.MachineSummaryBlock1a);
+        Assert.Contains("C: 容量 104857600，已用 41943040，可用 62914560", first.MachineSummaryBlock1a);
+        Assert.Contains("第二个应用", first.MachineSummaryBlock1a);
+        Assert.DoesNotContain("first", first.MachineSummaryBlock1a);
+    }
+
+    [Theory]
+    [InlineData(".git")]
+    [InlineData("package.json")]
+    [InlineData("Cargo.toml")]
+    [InlineData("pyproject.toml")]
+    [InlineData("Demo.SLN")]
+    public void ProjectsBelowGeneralDepthCapAreStillIndependentButNestedPackagesStayInside(string marker)
+    {
+        var tree = new Tree();
+        const string container = @"Users\U\work\group\area";
+        const string project = container + @"\nested\repo";
+        tree.File(container + @"\ordinary\more\payload", 6 * MiB);
+        tree.File(project + "\\" + marker, 0);
+        tree.File(project + @"\packages\sub\package.json", 30);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        Assert.Equal(2, result.AiUnits.Count);
+        var unit = Assert.Single(result.AiUnits, u => u.Domain == SemanticUnitDomain.DevEnvAndVirtualDisk);
+        Assert.Equal(@"D:\" + project, unit.PrimaryPath);
+        Assert.Equal(30, unit.AllocatedBytes);
+        Assert.Equal(@"D:\" + container, Assert.Single(result.AiUnits, u => u.Domain == SemanticUnitDomain.UserCustomAndLargeFiles).PrimaryPath);
+    }
+
+    [Fact]
+    public void MoreVolumeDomainPairsThanSlotsRetainBothZonesAndEveryLargeFile()
+    {
+        var trees = Enumerable.Range(0, 12).Select(i => new Tree((char)('D' + i))).ToArray();
+        foreach (var tree in trees)
+        {
+            tree.Dir(@"repo\.git");
+            for (int i = 0; i < 7; i++) tree.File($@"repo\large-{i}.bin", 50 * MiB);
+            tree.File(@"little\a.txt", 10);
+        }
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, trees.Select(t => t.Arena).ToArray(), [], maxAiUnits: 1);
+        AssertClosed(result, trees);
+        Assert.Equal(24, result.RawZone2And3CountBeforeCap);
+        Assert.InRange(result.AiUnits.Count, 1, 10);
+        Assert.Equal(12 * 7, result.AiUnits.Sum(u => u.Dossier.TopLargeFiles.Count + u.Dossier.OmittedLargeFileCount));
+        Assert.Equal(12 * 7 * 50 * MiB, result.AiUnits.Sum(u => u.Dossier.TopLargeFiles.Sum(f => f.AllocatedBytes) + u.Dossier.OmittedLargeFileBytes));
+        Assert.Contains(result.AiUnits, u => u.IsOverflowSummary && u.VolumeSerials.Count > 1);
+    }
+
+    [Fact]
+    public void MicroSiblingsUseOneParentAndUnknownLinkCountsRemainUnknown()
+    {
+        var tree = new Tree();
+        tree.File(@"outer\left\small\a.bin", MiB, links: 0);
+        tree.File(@"outer\left\other\b.bin", 5 * MiB - 1);
+        tree.File(@"outer\right\tiny\c.bin", 0);
+        tree.File("stray", 0);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        var left = Assert.Single(result.AiUnits, u => u.PrimaryPath == @"D:\outer\left");
+        Assert.Equal(SemanticUnitDomain.MicroOrphanCluster, left.Domain);
+        Assert.Equal(2, left.MemberPaths.Count);
+        Assert.Null(left.Dossier.ExclusiveFreeableBytes);
+        Assert.Equal(2, left.Dossier.FileCount);
+        Assert.Equal(4, result.AiUnits.Sum(u => u.Dossier.FileCount));
+    }
+
+    [Fact]
+    public void VirtualDiskDependencyAndSpecialAliasesUseOnlyIndexedMetadata()
+    {
+        var tree = new Tree();
+        tree.Dir(@"repo\.git");
+        int slotNode = tree.File(@"repo\storage.bin", 64 * MiB, links: 3);
+        tree.Link(@"repo\ext4.vhdx", slotNode);
+        tree.Link(@"repo\model.gguf", slotNode);
+        var edges = new DependencyEdgeExtractor(new UbuntuRegistration(), pathExistsProbe: _ => throw new InvalidOperationException("Unexpected disk probe"));
+        var result = new SemanticDiskAggregator(Rules(), edges).Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        var unit = Assert.Single(result.AiUnits);
+        Assert.Equal(1, unit.Dossier.FileCount);
+        Assert.Equal(64 * MiB, unit.ExclusiveFreeableBytes);
+        Assert.Single(unit.Dossier.TopLargeFiles);
+        Assert.Equal(new[] { ".vhdx", ".gguf" }, unit.Dossier.SpecialExtensionFiles.Select(f => f.Extension));
+        Assert.Contains(unit.RelatedEdges, e => e.Kind == DependencyEdgeKind.ConfigPointer && e.BlocksDeletion && e.TargetPath == @"D:\repo\ext4.vhdx");
+    }
+
+    private sealed class UbuntuRegistration : IWslDistroProvider
+    {
+        public IReadOnlyList<WslDistroRegistration> GetRegisteredDistros() => [new("Ubuntu", @"D:\repo")];
+    }
+
+    [Fact]
+    public async Task RealCDriveAggregationBenchmark()
+    {
+        if (Environment.GetEnvironmentVariable("DASHAOHUO_RUN_REAL_C_BENCH") != "1") return;
+        var timer = Stopwatch.StartNew();
+        long initialAllocated = GC.GetTotalAllocatedBytes();
+        var scan = await new InMemoryVolumeScanService().ScanVolumeWithArenaAsync(@"C:\");
+        long scanMs = timer.ElapsedMilliseconds;
+        var anchors = await new LiveAnchorCollector().CollectAnchorsAsync(CancellationToken.None);
+        long anchorMs = timer.ElapsedMilliseconds - scanMs;
+        var aggregator = await SemanticDiskAggregator.CreateDefaultAsync();
+        long readyMs = timer.ElapsedMilliseconds;
+        var v = scan.Snapshot.Reconciliation;
+        var result = aggregator.Aggregate(scan.Snapshot.ScanId, [scan.Arena], anchors, [v]);
+        timer.Stop();
+        var z = result.Accounting;
+        output.WriteLine("卷 {0}，扫描模式 {1}，容量 {2}，已用 {3}，可用 {4} 字节", v.VolumeSerial, scan.Snapshot.TierMode, v.TotalCapacityBytes, v.TotalUsedBytes, v.FreeBytes);
+        output.WriteLine("节点 {0}，物理槽位 {1}，索引 {2}，系统保留 {3}，隔离区 {4}，未索引差额 {5}，硬链接去重 {6} 字节", scan.Arena.NodeCount, scan.Arena.FileSlotCount, v.DedupedMftAllocatedBytes, v.SystemReservedBytes, v.QuarantinePendingBytes, v.UnindexedGapBytes, v.HardlinkInflationSavedBytes);
+        output.WriteLine("四区字节 {0} / {1} / {2} / {3}，合计 {4}，闭合 {5}", z.Zone0ProtectedBytes, z.Zone1KnownRuleAndActiveBytes, z.Zone2AiCandidateBytes, z.Zone3MicroClusterBytes, z.AccountedSumBytes, z.IsExactClosed);
+        output.WriteLine("活动记录 {0}，失效记录 {1}，离线卡 {2}，保护项 {3}，单元 {4} → {5}，汇总输入 {6}", result.ActiveAnchors.Count, result.GhostRegistryItems.Count, result.OfflineT1Cards.Count, result.ProtectedItems.Count, result.RawZone2And3CountBeforeCap, result.AiUnits.Count, result.OverflowMergedCount);
+        foreach (var group in result.AiUnits.GroupBy(u => u.Domain)) output.WriteLine("{0}：{1} 个，{2} 字节", group.Key, group.Count(), group.Sum(u => u.AllocatedBytes));
+        output.WriteLine("扫描 {0}，应用记录 {1}，规则准备 {2}，聚合 {3}，总耗时 {4} 毫秒，本次托管分配 {5} 字节", scanMs, anchorMs, readyMs - scanMs - anchorMs, timer.ElapsedMilliseconds - readyMs, timer.ElapsedMilliseconds, GC.GetTotalAllocatedBytes() - initialAllocated);
+        Assert.True(z.IsExactClosed);
+        Assert.Equal(scan.Arena.DedupedMftAllocatedBytes, z.AccountedSumBytes);
+        Assert.InRange(result.AiUnits.Count, 0, 300);
+    }
+
+    private static void AssertChineseCard(DecisionCardV2 card)
+    {
+        Assert.True(card.IsDeterministicOfflineRule);
+        Assert.True(card.PassedRedTeamReview);
+        Assert.False(card.IsSelectedInBasket);
+        Assert.Equal(RiskTier.T1SafeRegenerable, card.Tier);
+        Assert.Equal(ExecutorAction.DirectDelete, card.RecommendedAction);
+        Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, ScanId, card.RecommendedAction, card.TargetPaths, actionOptionsJson: card.ActionOptionsJson));
+        Assert.InRange(card.Title.Length, 1, 16);
+        foreach (string text in new[] { card.Title, card.DeleteConsequenceSummary, card.RecreationCostSummary })
+        {
+            Assert.Matches("[一-鿿]", text);
+            foreach (var token in new[] { "DP1", "RulePackEvaluator", "UnifiedPathGuard", "T1SafeRegenerable" }) Assert.DoesNotContain(token, text);
+        }
+    }
+
+    private static void AssertClosed(SemanticAggregationResult result, params Tree[] trees)
+    {
+        var z = result.Accounting;
+        Assert.True(z.IsExactClosed);
+        Assert.Equal(trees.Sum(t => t.Arena.DedupedMftAllocatedBytes), z.AccountedSumBytes);
+        Assert.Equal(z.Zone2AiCandidateBytes, result.AiUnits.Where(u => u.Zone == DiskZoneKind.Zone2SemanticAiCandidate).Sum(u => u.AllocatedBytes));
+        Assert.Equal(z.Zone3MicroClusterBytes, result.AiUnits.Where(u => u.Zone == DiskZoneKind.Zone3MicroOrphanCluster).Sum(u => u.AllocatedBytes));
+        Assert.Equal(result.AiUnits.Count, result.AiUnits.Select(u => u.UnitId).Distinct().Count());
+        Assert.All(result.AiUnits, u => Assert.Equal(u.AllocatedBytes, u.Dossier.AllocatedBytes));
+    }
+
+    private static RulePackEvaluator Rules(params RuleDefinition[] rules) => new([new RulePackDocument("test", "1", null, rules)]);
+
+    private sealed class RecordingGuard : IUnifiedPathGuard
+    {
+        public string Name => nameof(RecordingGuard);
+        public List<string> Paths { get; } = [];
+        public PathGuardVerdict Evaluate(string canonicalPath, uint fileAttributes = 0, uint reparseTag = 0, bool hasReparseAncestor = false)
+        {
+            Paths.Add(canonicalPath);
+            return UnifiedPathGuard.Default.Evaluate(canonicalPath, fileAttributes, reparseTag, hasReparseAncestor);
+        }
+    }
+
+    private sealed class Tree
+    {
+        public readonly ScanArena Arena;
+        private readonly Dictionary<string, int> _dirs = new(StringComparer.OrdinalIgnoreCase);
+
+        public Tree(char drive = 'D')
+        {
+            Arena = new ScanArena($"vol-{drive}", $"{drive}:", $@"{drive}:\");
+            _dirs.Add("", Arena.AddRootNode());
+        }
+
+        public int Dir(string path, uint attrs = 0, uint tag = 0)
+        {
+            if (_dirs.TryGetValue(path, out int existing)) return existing;
+            int parent = Dir(Path.GetDirectoryName(path) ?? "");
+            int slot = Slot(true, 0, 0, 1, UnifiedPathGuard.FileAttributeDirectory | attrs, tag, false, false);
+            return _dirs[path] = Arena.AddTreeLink(parent, slot, Path.GetFileName(path));
+        }
+
+        public int File(string path, long bytes, long ticks = 0, int links = 1, uint attrs = 0, bool cloud = false, bool meta = false)
+        {
+            int parent = Dir(Path.GetDirectoryName(path) ?? "");
+            int slot = Slot(false, bytes, ticks, links, attrs, 0, cloud, meta);
+            return Arena.AddTreeLink(parent, slot, Path.GetFileName(path));
+        }
+
+        public void Link(string path, int existingNode) => Arena.AddTreeLink(Dir(Path.GetDirectoryName(path) ?? ""), Arena.GetFileSlot(existingNode), Path.GetFileName(path));
+
+        private int Slot(bool dir, long bytes, long ticks, int links, uint attrs, uint tag, bool cloud, bool meta) =>
+            Arena.GetOrAddFileSlot((ulong)Arena.FileSlotCount + 20, 0, true, dir, bytes, bytes, cloud ? bytes : 0,
+                ticks, ticks, attrs, tag, links, links > 0, cloud, false, meta);
+    }
+}

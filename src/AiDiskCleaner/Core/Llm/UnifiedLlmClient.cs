@@ -64,6 +64,8 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
 
     public int CurrentAnalysisConcurrency => _rateGate.MaxConcurrency;
 
+    public LlmRateGate RateGate => _rateGate;
+
     public void ConfigureAnalysisConcurrency(int deviceLimit) => _rateGate.ConfigureAnalysisConcurrency(deviceLimit, probeProviderCapacity: true);
 
     public IReadOnlyDictionary<LlmWireProtocol, IUnifiedProtocolAdapter> Adapters => _adapters;

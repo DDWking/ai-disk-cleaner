@@ -70,6 +70,16 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
                 ["effort"] = options.ReasoningEffortOverride,
             };
         }
+        else if (!options.SuppressThinkingConfiguration &&
+                 !enableThinking &&
+                 options.IncludeReasoningEffort &&
+                 ShouldSendLowEffortWhenThinkingDisabled(config.ModelId))
+        {
+            payload["reasoning"] = new Dictionary<string, object?>
+            {
+                ["effort"] = "low",
+            };
+        }
 
         if (request.CanonicalToolsBlock0.Count > 0)
         {
@@ -495,6 +505,11 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
                         }
                 }
             }
+
+            if (seenTerminal)
+            {
+                break;
+            }
         }
 
         if (!seenValidEvent || !seenTerminal)
@@ -745,6 +760,23 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
         }
 
         return new UnifiedTokenUsage(input, output, cached, reasoning);
+    }
+
+    private static bool ShouldSendLowEffortWhenThinkingDisabled(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            return false;
+        }
+
+        string m = modelId.Trim();
+        return m.Contains("deepseek", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("flash", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("glm", StringComparison.OrdinalIgnoreCase)
+            || m.StartsWith("o1", StringComparison.OrdinalIgnoreCase)
+            || m.StartsWith("o3", StringComparison.OrdinalIgnoreCase)
+            || m.StartsWith("o4", StringComparison.OrdinalIgnoreCase)
+            || m.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase);
     }
 
     private static OutputItemAccumulator GetOrCreateAccumulator(

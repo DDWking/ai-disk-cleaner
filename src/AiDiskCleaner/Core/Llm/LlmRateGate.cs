@@ -101,11 +101,14 @@ public sealed class LlmRateGate
     private readonly object _gateLock = new();
     private int _deviceLimit;
     private int _providerLimit = int.MaxValue;
+    private int _additiveStep = 1;
+    private int _successesPerStep = 8;
     private bool _autoConcurrencyStarted;
     private int _inFlight;
     private int _throttleGeneration;
     private int _successfulRequests;
     private TaskCompletionSource? _capacityChanged;
+    private TaskCompletionSource? _limitRaised;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly Func<double> _jitterProvider;
     private readonly Func<DateTimeOffset> _utcNowProvider;
@@ -152,6 +155,8 @@ public sealed class LlmRateGate
         lock (_gateLock)
         {
             _deviceLimit = deviceLimit;
+            _additiveStep = 1;
+            _successesPerStep = 8;
             if (probeProviderCapacity && !_autoConcurrencyStarted)
             {
                 _providerLimit = Math.Min(_providerLimit, Math.Min(2, deviceLimit));
@@ -159,7 +164,46 @@ public sealed class LlmRateGate
                 _autoConcurrencyStarted = true;
             }
             WakeWaitersIfCapacityAvailable();
+            _limitRaised?.TrySetResult();
+            _limitRaised = null;
         }
+    }
+
+    public void ConfigureWarmupAimd(int initialConcurrency, int maxConcurrency, int additiveStep = 2, int successesPerStep = 2)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(initialConcurrency);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxConcurrency);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(additiveStep);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(successesPerStep);
+        lock (_gateLock)
+        {
+            _deviceLimit = maxConcurrency;
+            _providerLimit = Math.Min(initialConcurrency, maxConcurrency);
+            _additiveStep = additiveStep;
+            _successesPerStep = successesPerStep;
+            _successfulRequests = 0;
+            _autoConcurrencyStarted = true;
+            WakeWaitersIfCapacityAvailable();
+            _limitRaised?.TrySetResult();
+            _limitRaised = null;
+        }
+    }
+
+    internal Task WaitForMaxConcurrencyAboveAsync(int observedLimit, CancellationToken ct)
+    {
+        Task waiter;
+        lock (_gateLock)
+        {
+            if (Math.Min(_deviceLimit, _providerLimit) > observedLimit)
+            {
+                return Task.CompletedTask;
+            }
+
+            _limitRaised ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiter = _limitRaised.Task;
+        }
+
+        return waiter.WaitAsync(ct);
     }
 
     private async Task<int> AcquirePermitAsync(CancellationToken ct)
@@ -213,11 +257,13 @@ public sealed class LlmRateGate
                 _successfulRequests = 0;
                 _throttleGeneration++;
             }
-            else if ((int)status is >= 200 and < 300 && _providerLimit < _deviceLimit && ++_successfulRequests >= 8)
+            else if ((int)status is >= 200 and < 300 && _providerLimit < _deviceLimit && ++_successfulRequests >= _successesPerStep)
             {
-                _providerLimit++;
+                _providerLimit = Math.Min(_deviceLimit, _providerLimit + _additiveStep);
                 _successfulRequests = 0;
                 WakeWaitersIfCapacityAvailable();
+                _limitRaised?.TrySetResult();
+                _limitRaised = null;
             }
         }
     }

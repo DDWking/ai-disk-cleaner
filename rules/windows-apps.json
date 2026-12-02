@@ -1,11 +1,11 @@
 {
   "packId": "windows-apps",
   "version": "4.0.0",
-  "description": "Declarative Windows desktop apps, IM clients, browsers, games, shaders, updaters, and OS cache/protection rules with strict safeSubs vs protectSubs separation.",
+  "description": "Windows 桌面应用、聊天软件、浏览器、游戏及系统缓存与保护规则。",
   "rules": [
     {
       "id": "im.qq-tencent-files",
-      "displayName": "QQ / QQ NT",
+      "displayName": "QQ / QQ NT 聊天缓存",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -16,12 +16,12 @@
       "protectSubs": ["nt_msg", "nt_db", "FileRecv", "Image", "Msg*.db", "Audio", "Video", "CustomFace"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing Cache/VideoCache/Thumb/nt_temp triggers thumbnail and preview re-decoding when scrolling old chats.",
-      "notes": "Strict split fixing legacy null-subpath bug: only explicit cache/temp subdirs are T1; nt_msg, nt_db, FileRecv, and Msg*.db are protected."
+      "sideEffects": "清理后查看旧聊天时可能重新生成缩略图和预览；聊天记录及接收文件不受影响。",
+      "notes": "仅清理明确列出的缓存和临时子目录；聊天数据库、接收文件及 Msg*.db 必须保护，不能因未指定子路径而扩大清理范围。"
     },
     {
       "id": "im.wechat-3x",
-      "displayName": "WeChat 3.x",
+      "displayName": "微信 3.x",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -32,12 +32,12 @@
       "protectSubs": ["Msg", "FileStorage\\File", "FileStorage\\Video", "FileStorage\\Image", "FileStorage\\MsgAttach", "FileStorage\\CustomEmotion", "FileStorage\\General", "db_storage"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing FileStorage\\Cache, cache, temp, or radium forces thumbnail regeneration; chat history and received files remain untouched.",
-      "notes": "WeChat 3.x strict split: Msg and db_storage are T4 hard-deny; FileStorage\\File/Video/Image/MsgAttach are T3 protected; never blanket-delete WeChat Files."
+      "sideEffects": "清理后旧聊天缩略图可能重新生成；聊天记录和接收文件不受影响。",
+      "notes": "Msg 和 db_storage 必须禁止删除；FileStorage 下的 File、Video、Image、MsgAttach 受保护；不得整目录删除 WeChat Files。"
     },
     {
       "id": "im.wechat-4x",
-      "displayName": "WeChat 4.x (xwechat)",
+      "displayName": "微信 4.x",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -48,12 +48,12 @@
       "protectSubs": ["db_storage", "msg\\attach", "msg\\file", "msg\\video", "msg\\voice", "msg\\migrate", "msg", "old_backup", "xplugin"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing cache/temp/radium/update/log frees regenerable cache and updater files while preserving 100% of chat databases and media.",
-      "notes": "WeChat 4.x strict split: db_storage is T4 hard-deny; msg\\video, msg\\file, msg\\attach, and old_backup are protected; use WeChat built-in Storage Management for chat media."
+      "sideEffects": "清理后旧聊天缩略图可能重新生成；聊天数据库和媒体文件不受影响。",
+      "notes": "db_storage 必须禁止删除；msg 下的视频、文件、附件及旧备份受保护；聊天媒体请通过微信自带的存储空间管理清理。"
     },
     {
       "id": "im.wecom-wxwork",
-      "displayName": "WeCom (Enterprise WeChat)",
+      "displayName": "企业微信",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -64,12 +64,12 @@
       "protectSubs": ["Data", "File", "Video", "Image", "Msg", "db"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing Cache/Temp/Log only removes temporary preview files; enterprise chat archives and work documents remain protected.",
-      "notes": "Fixes legacy null-subpath bug on WXWork."
+      "sideEffects": "清理后预览内容可能重新生成；企业聊天记录和工作文件不受影响。",
+      "notes": "WXWork 仅按明确列出的子目录清理，不能因未指定子路径而扩大到整个目录。"
     },
     {
       "id": "im.dingtalk",
-      "displayName": "DingTalk",
+      "displayName": "钉钉",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -80,12 +80,12 @@
       "protectSubs": ["data", "db", "storage", "files", "main\\current", "main\\current_new", "Service Worker"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing cache/log/temp preserves DingTalk chat storage and active runtime binaries.",
-      "notes": "Supports version-suffixed DingTalk directories (e.g. DingTalk_133) via segment wildcard matching."
+      "sideEffects": "清理后钉钉可能重新生成缓存；聊天数据和运行所需文件不受影响。",
+      "notes": "支持带版本后缀的目录名，例如 DingTalk_133。"
     },
     {
       "id": "im.feishu-lark",
-      "displayName": "Feishu / Lark",
+      "displayName": "飞书",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -96,11 +96,11 @@
       "protectSubs": ["Service Worker", "Local Storage", "IndexedDB", "Cookies", "Login Data", "Web Data", "sdk_storage"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing Chromium render caches preserves login state, SDK chat storage, and Service Workers."
+      "sideEffects": "下次打开时网页和图片资源会重新加载；登录状态、聊天数据及离线服务数据不受影响。"
     },
     {
       "id": "im.discord",
-      "displayName": "Discord",
+      "displayName": "Discord 聊天缓存",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -111,11 +111,11 @@
       "protectSubs": ["Service Worker", "Local Storage", "Session Storage", "IndexedDB", "Cookies", "settings.json"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Cached channel images and compiled JS caches re-download on next visit; login token in Local Storage is untouched."
+      "sideEffects": "下次访问频道时图片和页面资源会重新下载；登录状态不受影响。"
     },
     {
       "id": "im.microsoft-teams",
-      "displayName": "Microsoft Teams",
+      "displayName": "Teams 工作聊天",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -126,11 +126,11 @@
       "protectSubs": ["Service Worker", "Local Storage", "IndexedDB", "Cookies", "Login Data", "databases"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Teams reloads web assets and avatars on next launch; auth state and Service Workers remain intact."
+      "sideEffects": "下次启动时网页资源和头像会重新加载；登录状态及离线数据不受影响。"
     },
     {
       "id": "im.slack",
-      "displayName": "Slack",
+      "displayName": "Slack 工作聊天",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -141,11 +141,11 @@
       "protectSubs": ["Service Worker", "Local Storage", "IndexedDB", "Cookies", "storage"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Slack reloads static workspace assets on next open; workspace sessions and Service Workers remain protected."
+      "sideEffects": "下次打开工作区时页面资源会重新加载；登录状态和离线数据不受影响。"
     },
     {
       "id": "im.telegram-desktop",
-      "displayName": "Telegram Desktop",
+      "displayName": "Telegram 桌面版",
       "category": "im",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -156,11 +156,11 @@
       "protectSubs": ["tdata\\key_datas", "tdata\\settings", "tdata\\D877F783D5D3EF8C"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Cached Telegram media re-downloads from cloud on demand; session keys remain protected."
+      "sideEffects": "媒体缓存清理后会按需从云端重新下载；会话密钥不受影响。"
     },
     {
       "id": "browser.chrome",
-      "displayName": "Google Chrome",
+      "displayName": "Chrome 浏览器",
       "category": "browser",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -171,12 +171,12 @@
       "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB", "Session Storage", "Sessions", "Local Extension Settings"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Web pages re-fetch static resources on next load; Service Workers, PWA offline storage, bookmarks, cookies, and saved logins are explicitly protected.",
-      "notes": "Fixes legacy bug that included Service Worker in safe browser caches."
+      "sideEffects": "网页下次打开时会重新下载静态资源；离线数据、书签、Cookie 和已保存的登录信息不受影响。",
+      "notes": "Service Worker 属于受保护数据，不能作为浏览器缓存清理。"
     },
     {
       "id": "browser.edge",
-      "displayName": "Microsoft Edge",
+      "displayName": "Edge 浏览器",
       "category": "browser",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -187,11 +187,11 @@
       "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB", "Sessions"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Web assets re-fetch on next visit; Service Workers, profiles, cookies, and saved passwords remain untouched."
+      "sideEffects": "网页下次访问时会重新加载资源；离线数据、个人资料、Cookie 和已保存的密码不受影响。"
     },
     {
       "id": "browser.brave",
-      "displayName": "Brave Browser",
+      "displayName": "Brave 浏览器",
       "category": "browser",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -202,11 +202,11 @@
       "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Web assets re-fetch on next load; Brave Wallet, Service Workers, and auth databases remain protected."
+      "sideEffects": "网页下次打开时会重新加载资源；Brave 钱包、离线数据和登录信息不受影响。"
     },
     {
       "id": "browser.arc",
-      "displayName": "Arc Browser",
+      "displayName": "Arc 浏览器",
       "category": "browser",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -217,11 +217,11 @@
       "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Web assets re-fetch on next load; Arc Spaces, Service Workers, and auth stores remain protected."
+      "sideEffects": "网页下次打开时会重新加载资源；Arc Spaces、离线数据和登录信息不受影响。"
     },
     {
       "id": "browser.firefox",
-      "displayName": "Mozilla Firefox",
+      "displayName": "Firefox 浏览器",
       "category": "browser",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -232,11 +232,11 @@
       "protectSubs": ["serviceworker", "storage", "logins.json", "key4.db", "cookies.sqlite", "places.sqlite", "cert9.db", "extensions"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Firefox rebuilds HTTP and startup caches automatically; Service Worker storage, bookmarks, and logins remain protected."
+      "sideEffects": "Firefox 会按需重建网页和启动缓存；离线数据、书签及登录信息不受影响。"
     },
     {
       "id": "game.steam",
-      "displayName": "Steam",
+      "displayName": "Steam 游戏平台",
       "category": "game",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -247,11 +247,11 @@
       "protectSubs": ["userdata", "steamapps\\common", "steamapps\\workshop", "config\\libraryfolders.vdf", "steamapps\\libraryfolders.vdf"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Deleting shadercache triggers shader pre-caching on next game launch; deleting downloading cancels in-progress game downloads. Steam userdata saves are strictly protected."
+      "sideEffects": "清理着色器缓存后游戏下次启动会重新编译；删除下载临时文件会中断正在进行的游戏下载；Steam 用户存档不受影响。"
     },
     {
       "id": "game.epic-launcher",
-      "displayName": "Epic Games Launcher",
+      "displayName": "Epic 游戏启动器",
       "category": "game",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -262,11 +262,11 @@
       "protectSubs": ["Saved\\SaveGames", "VaultCache"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Launcher web caches regenerate automatically; installed games and VaultCache remain untouched."
+      "sideEffects": "启动器网页缓存会自动重建；已安装游戏和素材库文件不受影响。"
     },
     {
       "id": "game.riot-and-wegame",
-      "displayName": "Riot Games / WeGame",
+      "displayName": "Riot / WeGame 游戏平台",
       "category": "game",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -277,11 +277,11 @@
       "protectSubs": ["Riot Vanguard", "Config", "Replays"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing logs and web caches leaves game binaries, replays, and anti-cheat untouched."
+      "sideEffects": "日志和网页缓存会按需重建；游戏文件、回放及反作弊组件不受影响。"
     },
     {
       "id": "game.minecraft-and-mods",
-      "displayName": "Minecraft / HMCL / Mod Managers",
+      "displayName": "Minecraft / HMCL 模组工具",
       "category": "game",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -292,11 +292,11 @@
       "protectSubs": ["saves", "mods", "config", "profiles", "resourcepacks", "shaderpacks"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Only crash reports and logs are eligible; worlds, mods, and profiles remain protected."
+      "sideEffects": "清理后日志和崩溃报告会重新生成；世界存档、模组和配置不受影响。"
     },
     {
       "id": "system.nvidia-shader-cache",
-      "displayName": "NVIDIA Driver & Shader Cache",
+      "displayName": "NVIDIA 显卡着色器缓存",
       "category": "system",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -304,11 +304,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Games and GPU apps recompile shaders on next launch (minor first-run stutter)."
+      "sideEffects": "下次启动游戏或图形应用时会重新编译着色器，首次运行可能略有卡顿。"
     },
     {
       "id": "system.directx-shader-cache",
-      "displayName": "DirectX / AMD / Intel Shader Cache",
+      "displayName": "DirectX / AMD / Intel 着色器缓存",
       "category": "system",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -316,11 +316,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "DirectX/OpenGL shader pipelines regenerate transparently on demand."
+      "sideEffects": "相关应用会在需要时自动重建着色器缓存。"
     },
     {
       "id": "updater.electron-and-app-pending",
-      "displayName": "Desktop App Updaters & Pending Installers",
+      "displayName": "桌面应用更新缓存",
       "category": "updater",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -328,11 +328,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Staged installer packages re-download automatically on the next app update check; installed app binaries in Programs and installed GoogleUpdater executables are strictly excluded."
+      "sideEffects": "下次检查更新时可能需要重新下载安装包；已安装的应用程序和 GoogleUpdater 不受影响。"
     },
     {
       "id": "system.windows-temp-and-crashdumps",
-      "displayName": "Windows Temp, CrashDumps & WER Reports",
+      "displayName": "Windows 临时与崩溃报告",
       "category": "system",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -341,11 +341,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "In-use temp files are automatically skipped by lock preflight; crash dumps are diagnostic-only unless actively debugging."
+      "sideEffects": "正在使用的临时文件会自动跳过；崩溃报告仅用于故障排查，调试时建议保留。"
     },
     {
       "id": "app.office-and-wps-cache",
-      "displayName": "WPS Office Cache",
+      "displayName": "WPS Office 缓存",
       "category": "app",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -356,11 +356,11 @@
       "protectSubs": ["backup", "templates", "documents", "addon"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "WPS regenerates cache and log files automatically; user documents, templates, and auto-backups remain protected."
+      "sideEffects": "WPS 会自动重建缓存和日志；文档、模板及自动备份不受影响。"
     },
     {
       "id": "app.microsoft-office-file-cache",
-      "displayName": "Microsoft Office Upload & Document Cache",
+      "displayName": "Office 上传与文档缓存",
       "category": "app",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -369,11 +369,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Office Document Cache may contain local edits awaiting upload to OneDrive or SharePoint; verify all cloud uploads are synced and prefer Office Upload Center settings."
+      "sideEffects": "缓存中可能有尚未同步到 OneDrive 或 SharePoint 的修改；清理前请确认上传完成，优先通过 Office 上传中心处理。"
     },
     {
       "id": "app.sogou-ime",
-      "displayName": "Sogou IME",
+      "displayName": "搜狗输入法",
       "category": "app",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -384,12 +384,12 @@
       "protectSubs": ["env", "scd", "userdict", "sgim_usr.bin"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "User custom dictionaries and phrase banks are protected; only cache/temp/log are eligible.",
-      "notes": "Fixes legacy null-subpath bug on Sogou IME."
+      "sideEffects": "自定义词库和短语不受影响；仅清理缓存、临时文件和日志。",
+      "notes": "搜狗输入法仅按明确列出的子目录清理，不能因未指定子路径而扩大清理范围。"
     },
     {
       "id": "app.media-and-cloud-cache",
-      "displayName": "Media & Cloud Drive App Caches",
+      "displayName": "音乐与网盘应用缓存",
       "category": "app",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -400,11 +400,11 @@
       "protectSubs": ["Download", "VipSongsDownload", "users", "Sync"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Streaming caches regenerate on playback; downloaded music and synced files remain untouched."
+      "sideEffects": "播放时会重新生成流媒体缓存；已下载的音乐和同步文件不受影响。"
     },
     {
       "id": "system.winsxs-and-package-cache",
-      "displayName": "Windows Component Store & Package Cache",
+      "displayName": "Windows 组件与安装缓存",
       "category": "system",
       "riskTier": "T4SystemHardStop",
       "anchors": {
@@ -413,7 +413,7 @@
       "ownerCleanupCommand": "dism.exe /Online /Cleanup-Image /AnalyzeComponentStore",
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Direct file deletion breaks Windows Update and app repair/uninstall; only read-only DISM analysis or official servicing APIs are permitted."
+      "sideEffects": "直接删除可能导致 Windows 更新、应用修复或卸载失败；请仅使用 DISM 分析或官方维护工具处理。"
     }
   ]
 }

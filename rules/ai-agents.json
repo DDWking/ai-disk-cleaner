@@ -1,11 +1,11 @@
 {
   "packId": "ai-agents",
   "version": "4.0.0",
-  "description": "Declarative AI/ML model weights, HuggingFace/Ollama/Torch/LM Studio stores, coding agent homes, and Mole safety guards against blanket model or Git worktree deletion.",
+  "description": "AI/机器学习模型、开发助手数据与 Git 工作区的识别和保护规则。",
   "rules": [
     {
       "id": "ai.huggingface-hub-models",
-      "displayName": "HuggingFace Hub Cache & Model Blobs",
+      "displayName": "Hugging Face 模型缓存",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -16,11 +16,11 @@
       "ownerCleanupCommand": "hf cache verify",
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "HuggingFace Xet and Hub blobs are shared across model snapshots and may require gated tokens to re-download; always manage via 'hf cache ls/rm/prune/verify'."
+      "sideEffects": "模型文件可能被多个版本共用，删除后或需重新下载；受限模型还需要访问授权，请使用 Hugging Face 工具管理缓存。"
     },
     {
       "id": "ai.ollama-models",
-      "displayName": "Ollama Local Model Store",
+      "displayName": "Ollama 本地模型",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -30,11 +30,11 @@
       "protectSubs": ["models", "blobs", "manifests"],
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Ollama blobs are content-addressed SHA-256 layers shared across models; delete only via 'ollama rm <model>'."
+      "sideEffects": "模型文件可能被多个模型共用；请运行 ollama rm <模型名> 删除，避免直接清理共用文件。"
     },
     {
       "id": "ai.pytorch-hub-weights",
-      "displayName": "PyTorch Hub Pretrained Weights",
+      "displayName": "PyTorch 预训练模型",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -45,11 +45,11 @@
       "protectSubs": ["hub", "checkpoints", "*.ckpt", "*.pt", "*.pth", "*.safetensors", "*.onnx"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Inductor kernel caches recompile automatically; pretrained model checkpoints under torch\\hub are protected against blanket deletion."
+      "sideEffects": "清理 Inductor 缓存后 GPU 内核会在下次运行时重新编译；torch\\hub 中的预训练模型不受影响。"
     },
     {
       "id": "ai.triton-kernel-cache",
-      "displayName": "Triton GPU Kernel Compilation Cache",
+      "displayName": "Triton GPU 编译缓存",
       "category": "ai-ml",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -57,11 +57,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Triton recompiles JIT GPU kernels on next PyTorch/CUDA invocation."
+      "sideEffects": "下次运行 PyTorch 或 CUDA 时会重新编译 Triton GPU 内核，首次运行可能更慢。"
     },
     {
       "id": "ai.lm-studio-models",
-      "displayName": "LM Studio Local Models",
+      "displayName": "LM Studio 本地模型",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -71,11 +71,11 @@
       "protectSubs": ["models", "*.gguf", "*.safetensors", "settings.json"],
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Local GGUF/MLX model weights require multi-GB re-downloads; never blanket-delete."
+      "sideEffects": "本地模型文件可能占用数 GB；删除后需要重新下载模型。"
     },
     {
       "id": "ai.comfyui-and-sd-weights",
-      "displayName": "ComfyUI / Stable Diffusion / Unsloth Models",
+      "displayName": "ComfyUI / Stable Diffusion 模型",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -85,11 +85,11 @@
       "protectSubs": ["models", "checkpoints", "loras", "vae", "output", "custom_nodes", "*.safetensors", "*.ckpt", "*.gguf", "*.onnx"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Only temp scratch directories are regenerable; checkpoints, LoRAs, workflows, and generated outputs are strictly protected."
+      "sideEffects": "仅临时文件可重新生成；模型、LoRA、工作流和生成结果不受影响。"
     },
     {
       "id": "ai.standalone-model-weights",
-      "displayName": "Local AI Model Weights (.gguf/.safetensors/.ckpt/.onnx)",
+      "displayName": "本地 AI 模型文件",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -97,11 +97,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Irreproducible or multi-GB model weight files; Mole safety guard enforces T3ProtectedAsset and neverBlanket."
+      "sideEffects": "模型文件可能无法从原处恢复且体积较大；删除后需要重新获取或重新训练。"
     },
     {
       "id": "ai.codex-agent-home",
-      "displayName": "Codex Agent Home",
+      "displayName": "Codex 助手数据",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -111,11 +111,11 @@
       "protectSubs": ["sessions", "worktrees", "plugins", "skills", "config.toml", "auth.json", "backups", "Service Worker"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Only .tmp and Electron render caches are eligible; Git worktrees, sessions, plugins, skills, and auth credentials remain protected."
+      "sideEffects": "仅清理临时目录和界面缓存；会话、Git 工作区、插件、技能及登录凭据不受影响。"
     },
     {
       "id": "ai.claude-code-home",
-      "displayName": "Claude Code / Claude Desktop",
+      "displayName": "Claude Code / 桌面版",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -125,11 +125,11 @@
       "protectSubs": ["projects", "settings.json", "credentials", "skills", "agents", "hooks", "worktrees", "Service Worker"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Electron render caches and debug logs regenerate; project transcripts, hooks, skills, worktrees, and credentials remain protected."
+      "sideEffects": "界面缓存和调试日志会自动重建；项目记录、钩子、技能、工作区及凭据不受影响。"
     },
     {
       "id": "ai.gemini-antigravity-home",
-      "displayName": "Gemini / Antigravity Agent Home",
+      "displayName": "Gemini 助手数据",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -139,11 +139,11 @@
       "protectSubs": ["brain", "config", "skills", "plugins", "settings.json", "User", "Service Worker"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Render caches regenerate automatically; conversation artifacts, skills, plugins, and config remain protected."
+      "sideEffects": "界面缓存会自动重建；对话记录、技能、插件和配置不受影响。"
     },
     {
       "id": "ai.cursor-windsurf-trae-qoder",
-      "displayName": "AI Coding IDEs (Cursor / Windsurf / Trae / Qoder)",
+      "displayName": "AI 编程 IDE（Cursor 等）",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -154,11 +154,11 @@
       "protectSubs": ["User", "globalStorage", "workspaceStorage", "extensions", "Service Worker", "Cookies", "Login Data"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Electron render caches regenerate on next launch; IDE settings, extensions, state.vscdb, and Service Workers remain protected."
+      "sideEffects": "下次启动时界面缓存会重新生成；IDE 设置、扩展、工作区数据库和离线数据不受影响。"
     },
     {
       "id": "ai.playwright-browsers",
-      "displayName": "Playwright Automation Browsers",
+      "displayName": "Playwright 浏览器引擎",
       "category": "ai-ml",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -167,11 +167,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Playwright re-downloads headless browser engines on 'playwright install' (hundreds of MB)."
+      "sideEffects": "运行 playwright install 后会重新下载浏览器组件，可能占用数百 MB 流量和磁盘空间。"
     },
     {
       "id": "ai.wandb-and-ml-experiments",
-      "displayName": "Weights & Biases / MLflow Experiment Runs",
+      "displayName": "W&B / MLflow 实验记录",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -179,11 +179,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Training run artifacts and experiment telemetry may not be synced remotely; Mole guard prohibits blanket deletion."
+      "sideEffects": "训练产物和实验记录可能尚未同步到远端；清理前请确认重要数据已备份。"
     },
     {
       "id": "ai.git-worktree-guard",
-      "displayName": "Git Worktree Guard",
+      "displayName": "Git 工作区保护",
       "category": "dev-build",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -192,11 +192,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Git worktrees may hold untracked or gitignored private state whose staleness is indeterminable; never blanket-delete worktree roots."
+      "sideEffects": "工作区可能包含未提交或被 Git 忽略的个人文件；删除可能造成数据丢失，且无法可靠判断其是否过期。"
     },
     {
       "id": "ai.desktop-agent-apps",
-      "displayName": "Desktop AI Assistant Apps",
+      "displayName": "桌面 AI 助手数据",
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -207,7 +207,7 @@
       "protectSubs": ["Local Storage", "IndexedDB", "Service Worker", "Cookies", "User Data", "db"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Only render caches and crash logs are eligible; local databases and login state remain protected."
+      "sideEffects": "仅清理界面缓存和崩溃日志；本地数据库及登录状态不受影响。"
     }
   ]
 }

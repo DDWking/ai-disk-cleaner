@@ -1,11 +1,11 @@
 {
   "packId": "dev-ecosystems",
   "version": "4.0.0",
-  "description": "Declarative developer package caches, ENV/CLI dynamic cache anchors, IDE caches, virtual disks, and nextTo/contains-verified project build artifacts.",
+  "description": "开发工具包缓存、IDE 缓存、虚拟磁盘和项目构建产物的识别与保护规则。",
   "rules": [
     {
       "id": "dev.npm-cache",
-      "displayName": "npm Package Cache",
+      "displayName": "npm 包缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -16,11 +16,11 @@
       "ownerCleanupCommand": "npm cache clean --force",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Next npm install re-downloads tarballs from registry; global CLI tools in AppData\\Roaming\\npm are completely separate."
+      "sideEffects": "下次安装依赖时，npm 会从软件源重新下载所需文件；全局命令行工具不受影响。"
     },
     {
       "id": "dev.npm-global-tools",
-      "displayName": "npm Global CLI Tools",
+      "displayName": "npm 全局命令行工具",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -28,11 +28,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Contains user-installed global CLI binaries (npm i -g); never treat as cache."
+      "sideEffects": "此处存放通过 npm i -g 安装的全局工具；删除后相关命令可能无法使用。"
     },
     {
       "id": "dev.pnpm-store",
-      "displayName": "pnpm Content-Addressable Store",
+      "displayName": "pnpm 存储",
       "category": "dev-cache",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -43,11 +43,11 @@
       "ownerCleanupCommand": "pnpm store prune",
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Store files are hardlinked into project node_modules; use 'pnpm store prune' to remove unreferenced packages safely."
+      "sideEffects": "删除仍被项目使用的包可能导致依赖无法使用；请运行 pnpm store prune 清理未引用的内容。"
     },
     {
       "id": "dev.yarn-classic-cache",
-      "displayName": "Yarn Classic v6 Cache",
+      "displayName": "Yarn Classic v6 缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -56,11 +56,11 @@
       "ownerCleanupCommand": "yarn cache clean",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Yarn Classic v6 cache re-downloads tarballs on next install; Yarn Berry PnP and custom YARN_CACHE_FOLDER paths are guarded separately."
+      "sideEffects": "下次安装依赖时会重新下载所需文件；Yarn Berry 和自定义缓存目录不在此清理范围内。"
     },
     {
       "id": "dev.yarn-berry-pnp",
-      "displayName": "Yarn Berry PnP / Custom YARN_CACHE_FOLDER",
+      "displayName": "Yarn Berry / 自定义缓存",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -70,11 +70,11 @@
       "protectSubs": ["berry\\cache", "releases", "plugins"],
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Modern Yarn PnP reads ZIP archives directly from YARN_CACHE_FOLDER / .yarn/berry/cache at runtime; never blanket-delete without verifying Classic linker mode."
+      "sideEffects": "Yarn Berry 运行时可能直接读取此处的依赖压缩包；清理后项目可能无法运行或构建。"
     },
     {
       "id": "dev.pip-cache",
-      "displayName": "pip Download Cache",
+      "displayName": "pip 下载缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -84,11 +84,11 @@
       "ownerCleanupCommand": "pip cache purge",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "pip re-downloads wheels and sdists on next package install."
+      "sideEffects": "下次安装 Python 包时，pip 会重新下载所需文件。"
     },
     {
       "id": "dev.uv-cache",
-      "displayName": "uv Python Package Cache",
+      "displayName": "uv 缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -99,11 +99,11 @@
       "ownerCleanupCommand": "uv cache prune",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Prefer 'uv cache prune' to discard unreachable entries; full clear triggers wheel re-downloads."
+      "sideEffects": "建议运行 uv cache prune 清理无引用缓存；全部清空后，安装时会重新下载软件包。"
     },
     {
       "id": "dev.cargo-home",
-      "displayName": "Cargo Registry & Toolchain Home",
+      "displayName": "Rust 工具链与 Cargo 目录",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -114,11 +114,11 @@
       "protectSubs": ["bin", "registry\\src", "git", "credentials.toml", "config.toml"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Compressed .crate archives in registry\\cache are regenerable; installed binaries (bin), extracted sources (registry\\src), and git checkouts are protected."
+      "sideEffects": "Cargo 需要时会重新下载清理掉的压缩包；已安装工具、源码和 Git 检出内容不受影响。"
     },
     {
       "id": "dev.go-build-cache",
-      "displayName": "Go Build Cache (GOCACHE)",
+      "displayName": "Go 编译缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -129,11 +129,11 @@
       "ownerCleanupCommand": "go clean -cache",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Next Go build recompiles cached packages; avoid running while parallel go builds are active."
+      "sideEffects": "下次构建 Go 项目时会重新编译缓存包；有并行构建正在运行时请勿清理。"
     },
     {
       "id": "dev.go-mod-cache",
-      "displayName": "Go Module Cache (GOMODCACHE)",
+      "displayName": "Go 模块缓存",
       "category": "dev-cache",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -144,11 +144,11 @@
       "ownerCleanupCommand": "go clean -modcache",
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Module cache files are marked read-only; prefer 'go clean -modcache' over raw directory deletion."
+      "sideEffects": "模块缓存文件可能为只读；请优先运行 go clean -modcache，避免直接删除目录。"
     },
     {
       "id": "dev.nuget-temp-caches",
-      "displayName": "NuGet Scratch Temp Cache",
+      "displayName": "NuGet 临时缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -159,11 +159,11 @@
       "ownerCleanupCommand": "dotnet nuget locals temp --clear",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "NuGet regenerates scratch temp cache transparently on next restore."
+      "sideEffects": "NuGet 会在下次还原依赖时自动重建临时缓存。"
     },
     {
       "id": "dev.nuget-http-cache",
-      "displayName": "NuGet HTTP & Plugin Caches",
+      "displayName": "NuGet 下载缓存",
       "category": "dev-cache",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -174,11 +174,11 @@
       "ownerCleanupCommand": "dotnet nuget locals http-cache --clear",
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "NuGet re-fetches feed index metadata on next restore."
+      "sideEffects": "下次还原依赖时，NuGet 会重新获取软件源索引信息。"
     },
     {
       "id": "dev.nuget-global-packages",
-      "displayName": "NuGet Global Packages Store",
+      "displayName": "NuGet 全局包存储",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -187,11 +187,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Global packages store (~/.nuget/packages) is directly referenced by offline .NET builds (Mole rule: never blanket-delete)."
+      "sideEffects": "离线 .NET 构建可能直接依赖此目录；清理后需要重新下载软件包，离线构建可能失败。"
     },
     {
       "id": "dev.gradle-user-home",
-      "displayName": "Gradle User Home",
+      "displayName": "Gradle 用户目录",
       "category": "dev-cache",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -202,11 +202,11 @@
       "protectSubs": ["gradle.properties", "init.d", "wrapper"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "Clearing Gradle transform/module caches increases next build duration; stop Gradle daemon before cleaning."
+      "sideEffects": "下次构建需要重新生成模块和转换缓存，耗时可能增加；清理前请先停止 Gradle。"
     },
     {
       "id": "dev.maven-and-ivy-repo",
-      "displayName": "Maven / Ivy Local Repository",
+      "displayName": "Maven / Ivy 本地仓库",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -214,11 +214,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Local JVM artifact store consumed directly by offline builds and custom local installs; never blanket-delete."
+      "sideEffects": "离线构建或本地安装可能依赖此仓库；删除后相关项目可能无法构建，不能整仓清理。"
     },
     {
       "id": "dev.conda-pkgs",
-      "displayName": "Conda Package Cache",
+      "displayName": "Conda 包缓存",
       "category": "dev-cache",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -227,11 +227,11 @@
       "ownerCleanupCommand": "conda clean --yes --index-cache --tarballs --logfiles",
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Conda pkgs directories serve as hardlink sources for active environments; use owner command rather than blanket delete."
+      "sideEffects": "Conda 环境可能仍在使用这里的包文件；请运行 conda clean 清理，避免直接删除。"
     },
     {
       "id": "dev.build.node-modules",
-      "displayName": "Node.js Dependencies (node_modules)",
+      "displayName": "Node.js 项目依赖",
       "category": "dev-build",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -241,11 +241,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Requires running npm/pnpm/yarn install to restore; verified via sibling package.json and mtime staleness (never atime)."
+      "sideEffects": "删除后需在项目中重新安装依赖才能运行或构建；仅处理项目目录中的依赖文件夹。"
     },
     {
       "id": "dev.build.rust-java-target",
-      "displayName": "Rust / Maven / SBT Build Target",
+      "displayName": "Rust / Maven / SBT 构建产物",
       "category": "dev-build",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -255,11 +255,11 @@
       "ownerCleanupCommand": "cargo clean",
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Next cargo/maven build recompiles workspace from scratch; verified via sibling Cargo.toml/pom.xml/build.sbt and mtime staleness."
+      "sideEffects": "下次 Cargo、Maven 或 SBT 构建需要从头编译，耗时会增加。"
     },
     {
       "id": "dev.build.python-venv",
-      "displayName": "Python Virtual Environment",
+      "displayName": "Python 虚拟环境",
       "category": "dev-build",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -268,11 +268,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Requires recreating virtual environment from lockfile/requirements; pyvenv.cfg home interpreter is verified for live vs broken orphan state."
+      "sideEffects": "删除后需根据锁定文件或依赖清单重建环境；误删仍在使用的环境会导致项目无法运行。"
     },
     {
       "id": "dev.build.python-caches",
-      "displayName": "Python Bytecode & Tool Caches",
+      "displayName": "Python 字节码与工具缓存",
       "category": "dev-build",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -282,11 +282,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Python, pytest, mypy, and ruff regenerate bytecode and lint caches automatically on next invocation."
+      "sideEffects": "Python、pytest、mypy 和 ruff 会在下次运行时自动重建字节码与检查缓存。"
     },
     {
       "id": "dev.build.js-framework-caches",
-      "displayName": "JS/TS Framework Build Caches (.next/.nuxt/.turbo)",
+      "displayName": "JS/TS 构建缓存（.next 等）",
       "category": "dev-build",
       "riskTier": "T1SafeRegenerable",
       "anchors": {
@@ -295,11 +295,11 @@
       },
       "directDeleteAllowed": true,
       "neverBlanket": false,
-      "sideEffects": "Frontend build and incremental bundler caches regenerate on next dev/build run; requires sibling project manifest and mtime staleness."
+      "sideEffects": "下次启动开发服务或构建时会重新生成前端缓存，首次构建可能更慢。"
     },
     {
       "id": "dev.build.dotnet-bin-obj",
-      "displayName": ".NET Build Artifacts (bin/obj)",
+      "displayName": ".NET 构建产物（bin/obj）",
       "category": "dev-build",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -310,11 +310,11 @@
       "ownerCleanupCommand": "dotnet clean",
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Rebuilt by dotnet build; requires sibling .csproj/.fsproj/.sln or internal project.assets.json to prevent matching non-.NET bin directories."
+      "sideEffects": "下次运行 dotnet build 会重建这些文件，首次构建会更慢。"
     },
     {
       "id": "dev.build.gradle-project",
-      "displayName": "Gradle Project Build Output",
+      "displayName": "Gradle 项目构建产物",
       "category": "dev-build",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -323,11 +323,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Regenerated on next Gradle build; verified against sibling build.gradle(.kts)."
+      "sideEffects": "下次 Gradle 构建会重新生成这些文件，耗时可能增加。"
     },
     {
       "id": "dev.build.cmake-artifacts",
-      "displayName": "CMake Build Directory",
+      "displayName": "CMake 构建目录",
       "category": "dev-build",
       "riskTier": "T2ReviewConfirm",
       "anchors": {
@@ -337,11 +337,11 @@
       },
       "directDeleteAllowed": false,
       "neverBlanket": false,
-      "sideEffects": "Requires re-running CMake configure and native build; verified via CMakeCache.txt or sibling CMakeLists.txt."
+      "sideEffects": "清理后需重新运行 CMake 配置和本地构建，首次构建会更久。"
     },
     {
       "id": "dev.ide.vscode-and-jetbrains",
-      "displayName": "VS Code & JetBrains IDEs",
+      "displayName": "VS Code / JetBrains 缓存",
       "category": "app",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -352,12 +352,12 @@
       "protectSubs": ["User", "globalStorage", "workspaceStorage", "options", "plugins", "extensions", "Service Worker"],
       "directDeleteAllowed": true,
       "neverBlanket": true,
-      "sideEffects": "IDE re-indexes caches on next start; settings, plugins, keymaps, and workspace storage remain protected.",
-      "notes": "Fixes legacy null-subpath bug on JetBrains."
+      "sideEffects": "下次启动时 IDE 会重新索引缓存；设置、插件、快捷键和工作区数据不受影响。",
+      "notes": "JetBrains 仅按明确列出的子目录清理，不能因未指定子路径而扩大清理范围。"
     },
     {
       "id": "dev.docker-and-wsl-vhdx",
-      "displayName": "Docker Desktop & WSL2 Virtual Disks",
+      "displayName": "Docker / WSL2 虚拟磁盘",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -366,11 +366,11 @@
       "protectSubs": ["ext4.vhdx", "docker_data.vhdx", "data"],
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Active WSL2/Docker virtual disks hold full Linux filesystems and containers; compact via guided VHDX playbook instead of deletion."
+      "sideEffects": "虚拟磁盘包含 Linux 文件系统和容器数据；直接删除会丢失数据，请通过专门流程压缩释放空间。"
     },
     {
       "id": "dev.android-sdk-and-avd",
-      "displayName": "Android SDK & Emulator AVDs",
+      "displayName": "Android SDK 与模拟器",
       "category": "dev-cache",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
@@ -380,7 +380,7 @@
       "protectSubs": ["avd", "platforms", "build-tools", "ndk", "system-images"],
       "directDeleteAllowed": false,
       "neverBlanket": true,
-      "sideEffects": "Android SDK and AVD snapshots contain multi-GB toolchains and emulator user state; manage via Android Studio SDK Manager."
+      "sideEffects": "SDK 和模拟器快照包含大型工具链及模拟器数据；删除后需重新安装，建议通过 Android Studio 的 SDK 管理器维护。"
     }
   ]
 }

@@ -450,6 +450,7 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
         string? rawStop = null;
         bool seenValidEvent = false;
         bool seenTerminal = false;
+        bool stopStream = false;
 
         await foreach (var frame in SseFrameReader.ReadFramesAsync(stream, ct).ConfigureAwait(false))
         {
@@ -631,8 +632,14 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
                     case "message_stop":
                         seenValidEvent = true;
                         seenTerminal = true;
+                        stopStream = true;
                         break;
                 }
+            }
+
+            if (stopStream)
+            {
+                break;
             }
         }
 

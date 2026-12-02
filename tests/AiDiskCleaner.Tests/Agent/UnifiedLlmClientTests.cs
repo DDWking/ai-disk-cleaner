@@ -868,4 +868,118 @@ public sealed class UnifiedLlmClientTests
         Assert.False(anthDoc.RootElement.TryGetProperty("thinking", out _));
         Assert.Equal(512, anthDoc.RootElement.GetProperty("max_tokens").GetInt32());
     }
+
+    [Fact]
+    public async Task OpenAiResponses_ThinkingDisabledSendsLowEffortForToggleModelsAndDowngradesOn400()
+    {
+        var handler = new ScriptedHttpMessageHandler((_, idx) => idx == 0
+            ? JsonResponse("{\"error\":{\"message\":\"Unsupported parameter: 'reasoning'\"}}", HttpStatusCode.BadRequest)
+            : SseResponse("event: response.output_text.delta\ndata: {\"output_index\":0,\"delta\":\"ok\"}\n\nevent: response.completed\ndata: {\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n"));
+
+        var client = new UnifiedLlmClient(handler, InstantRateGate());
+        var config = new SingleModelConfig(
+            "https://api.example.test/v1",
+            SyntheticApiKey,
+            "commandcode/deepseek/deepseek-v4.1-flash",
+            LlmWireProtocol.OpenAiResponses,
+            EnableThinking: false,
+            ReasoningEffort: null);
+        var req = new UnifiedLlmRequest(
+            "sys",
+            Array.Empty<UnifiedToolDefinition>(),
+            string.Empty,
+            [new UnifiedChatMessage("user", [new UnifiedContentPart(UnifiedPartKind.Text, Text: "ping")])],
+            EnableThinking: false);
+
+        var res = await client.CompleteAsync(config, req, CancellationToken.None);
+        Assert.Equal("ok", res.AssistantMessage.Parts[0].Text);
+        Assert.Equal(2, handler.Calls.Count);
+
+        using var firstDoc = JsonDocument.Parse(handler.Calls[0].Body);
+        Assert.Equal("low", firstDoc.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+        Assert.False(firstDoc.RootElement.TryGetProperty("include", out _));
+
+        using var secondDoc = JsonDocument.Parse(handler.Calls[1].Body);
+        Assert.False(secondDoc.RootElement.TryGetProperty("reasoning", out _));
+    }
+
+    [Fact]
+    public async Task SseAdapters_ExitImmediatelyOnTerminalEvent_WhenKeepAliveStreamNeverCloses()
+    {
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+
+        // 1. OpenAI Responses: returns immediately on response.completed without [DONE] or EOF
+        const string responsesSse =
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"ok\"}\n\n" +
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n";
+        using var responsesHttp = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new HangingTailSseContent(responsesSse),
+        };
+        var responsesAdapter = new OpenAiResponsesAdapter();
+        var respCfg = new SingleModelConfig("https://api.example.test/v1", SyntheticApiKey, "gpt-5.1", LlmWireProtocol.OpenAiResponses);
+        var respParsed = await responsesAdapter.ParseResponseAsync(responsesHttp, respCfg, timeoutCts.Token);
+        Assert.Equal("ok", respParsed.AssistantMessage.Parts[0].Text);
+
+        // 2. Anthropic Messages: returns immediately on message_stop without EOF
+        const string anthropicSse =
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n" +
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        using var anthropicHttp = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new HangingTailSseContent(anthropicSse),
+        };
+        var anthropicAdapter = new AnthropicMessagesAdapter();
+        var anthCfg = new SingleModelConfig("https://api.anthropic.example.test/v1", SyntheticApiKey, "claude-sonnet-4-5", LlmWireProtocol.AnthropicMessages);
+        var anthParsed = await anthropicAdapter.ParseResponseAsync(anthropicHttp, anthCfg, timeoutCts.Token);
+        Assert.Equal("done", anthParsed.AssistantMessage.Parts[0].Text);
+    }
+
+    private sealed class HangingTailSseContent(string ssePayload) : HttpContent
+    {
+        private readonly byte[] _bytes = Encoding.UTF8.GetBytes(ssePayload);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => stream.WriteAsync(_bytes).AsTask();
+
+        protected override Task<Stream> CreateContentReadStreamAsync()
+            => Task.FromResult<Stream>(new HangingTailStream(_bytes));
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+    }
+
+    private sealed class HangingTailStream(byte[] payload) : Stream
+    {
+        private int _offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _offset; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_offset < payload.Length)
+            {
+                int n = Math.Min(buffer.Length, payload.Length - _offset);
+                payload.AsSpan(_offset, n).CopyTo(buffer.Span);
+                _offset += n;
+                return n;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+    }
 }

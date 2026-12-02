@@ -21,6 +21,7 @@ public enum AgentUiEventKind
     ToolStarted = 11,
     ReviewStarted = 12,
     SessionCompleted = 13,
+    CardRevoked = 14,
 }
 
 public sealed record AgentPartitionProgress(

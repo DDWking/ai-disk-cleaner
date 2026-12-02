@@ -352,6 +352,22 @@ public sealed class ScanArena
     public long GetSlotLogicalBytes(int fileSlot) => _logicalSize[fileSlot];
     public int GetSlotObservedLinks(int fileSlot) => _observedLinks[fileSlot];
     public bool IsSlotLinkCountKnown(int fileSlot) => (_fileFlags[fileSlot] & FlagLinkCountKnown) != 0;
+    public bool IsReparsePointNode(int nodeIdx) => (_fileFlags[_nodeFileSlot[nodeIdx]] & FlagIsReparsePoint) != 0;
+    public bool IsCloudPlaceholderNode(int nodeIdx) => (_fileFlags[_nodeFileSlot[nodeIdx]] & FlagIsCloudPlaceholder) != 0;
+    public uint GetNodeAttributes(int nodeIdx) => _fileAttributes[_nodeFileSlot[nodeIdx]];
+    public uint GetNodeReparseTag(int nodeIdx) => _reparseTag[_nodeFileSlot[nodeIdx]];
+    public long GetNodeMtimeUtcTicks(int nodeIdx) => _mtimeUtcTicks[_nodeFileSlot[nodeIdx]];
+    public (ulong Low, ulong High) GetSlotFileId(int fileSlot) => (_fileIdLow[fileSlot], _fileIdHigh[fileSlot]);
+    public bool IsSlotDirectory(int fileSlot) => (_fileFlags[fileSlot] & FlagIsDirectory) != 0;
+    public bool IsSlotSystemMeta(int fileSlot) => (_fileFlags[fileSlot] & FlagIsSystemMeta) != 0;
+    public long GetSlotCloudLogicalBytes(int fileSlot) => _cloudLogicalSize[fileSlot];
+    public long GetRollupAllocatedBytes(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupAllocated[nodeIdx]; }
+    public long? GetRollupExclusiveFreeableBytes(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupExclusiveKnown[nodeIdx] ? _rollupExclusive[nodeIdx] : null; }
+    public long GetRollupHardlinkSharedBytes(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupShared[nodeIdx]; }
+    public long GetRollupCloudLogicalBytes(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupCloudLogical[nodeIdx]; }
+    public int GetRollupFileCount(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupFileCount[nodeIdx]; }
+    public int GetRollupDirCount(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupDirCount[nodeIdx]; }
+    public long GetRollupMaxMtimeUtcTicks(int nodeIdx) { if (!_rollupsComputed) ComputeRollups(); return _rollupMaxMtime[nodeIdx]; }
 
     public string GetNodeName(int nodeIdx)
     {
