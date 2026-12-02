@@ -19,10 +19,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="Integration/V4EndpointCredentialTests.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\..\src\AiDiskCleaner\AiDiskCleaner.csproj" />
   </ItemGroup>
 

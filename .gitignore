@@ -58,3 +58,21 @@ _session_extract/
 $null
 scan-timing.log
 ui-timing.log
+
+# ===== v4-next 隐私、SQLite 扫描库与隔离仓防线（PUBLIC 仓库禁入）=====
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-*
+.AiDiskCleaner.Quarantine/
+quarantine/
+*.quarantine.json
+*.local.json
+*.secrets.json
+appsettings.Local.json
+local-llm-test.json
+TestResults/
+_scratch/
+*.dmp

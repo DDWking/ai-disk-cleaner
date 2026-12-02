@@ -91,6 +91,45 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
     }
 
     [Fact]
+    public void VerifyContinuousMftCoverage_AcceptsContiguousMultiExtentRuns()
+    {
+        var runs = new (long Vcn, long Lcn, long Clusters)[]
+        {
+            (0L, 1000L, 4L),
+            (4L, 5000L, 4L),
+        };
+
+        InMemoryVolumeScanService.VerifyContinuousMftCoverage(runs, 8L * 4096L, 4096);
+    }
+
+    [Fact]
+    public void VerifyContinuousMftCoverage_ThrowsOnVcnGap()
+    {
+        var runs = new (long Vcn, long Lcn, long Clusters)[]
+        {
+            (0L, 1000L, 3L),
+            (4L, 5000L, 4L),
+        };
+
+        var ex = Assert.Throws<IOException>(() =>
+            InMemoryVolumeScanService.VerifyContinuousMftCoverage(runs, 8L * 4096L, 4096));
+        Assert.Contains("VCN gap", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VerifyContinuousMftCoverage_ThrowsOnTruncatedCoverage()
+    {
+        var runs = new (long Vcn, long Lcn, long Clusters)[]
+        {
+            (0L, 1000L, 5L),
+        };
+
+        var ex = Assert.Throws<IOException>(() =>
+            InMemoryVolumeScanService.VerifyContinuousMftCoverage(runs, 8L * 4096L, 4096));
+        Assert.Contains("required clusters", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RealCDriveMftBenchmark()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("DASHAOHUO_RUN_REAL_C_BENCH"), "1", StringComparison.Ordinal)) return;
@@ -101,24 +140,34 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
             var store = new SqliteCatalogStore(Path.Combine(temp, "catalog.db"));
             var service = new InMemoryVolumeScanService(store);
             using var process = Process.GetCurrentProcess();
+            process.Refresh();
             double workingSetBefore = process.WorkingSet64 / (double)MiB;
             var scanTimer = Stopwatch.StartNew();
             InMemoryVolumeScanResult result = await service.ScanVolumeWithArenaAsync("C:\\");
             scanTimer.Stop();
+            process.Refresh();
             double workingSetAfter = process.WorkingSet64 / (double)MiB;
-            double managedHeap = GC.GetTotalMemory(false) / (double)MiB;
+            double peakWorkingSet = process.PeakWorkingSet64 / (double)MiB;
+            double managedHeapPreGc = GC.GetTotalMemory(false) / (double)MiB;
 
             var childrenTimer = Stopwatch.StartNew();
             _ = InMemoryVolumeScanService.GetChildren(result.Arena, result.Arena.RootNodeIdx);
             childrenTimer.Stop();
+            string probePath = Directory.Exists(@"C:\Windows\System32")
+                ? @"C:\Windows\System32"
+                : result.Arena.RootCanonicalPath;
             var pathTimer = Stopwatch.StartNew();
-            _ = InMemoryVolumeScanService.ResolveNodeByPath(result.Arena, result.Arena.RootCanonicalPath);
+            _ = InMemoryVolumeScanService.ResolveNodeByPath(result.Arena, probePath);
             pathTimer.Stop();
+
+            double managedHeapPostGc = GC.GetTotalMemory(true) / (double)MiB;
+            GC.KeepAlive(result.Arena);
 
             var reconciliation = result.Snapshot.Reconciliation;
             _output.WriteLine($"TierMode={result.Snapshot.TierMode}; FileSystemType={result.Snapshot.FileSystemType}; " +
                 $"ElapsedMs={scanTimer.Elapsed.TotalMilliseconds:F2}; NodeCount={result.Arena.NodeCount}; FileSlotCount={result.Arena.FileSlotCount}; " +
-                $"WorkingSetBeforeMB={workingSetBefore:F2}; WorkingSetAfterMB={workingSetAfter:F2}; ManagedHeapMB={managedHeap:F2}; " +
+                $"WorkingSetBeforeMB={workingSetBefore:F2}; WorkingSetAfterMB={workingSetAfter:F2}; PeakWorkingSetMB={peakWorkingSet:F2}; " +
+                $"ManagedHeapPreGcMB={managedHeapPreGc:F2}; ManagedHeapPostGcMB={managedHeapPostGc:F2}; " +
                 $"GetChildrenMs={childrenTimer.Elapsed.TotalMilliseconds:F3}; ResolvePathMs={pathTimer.Elapsed.TotalMilliseconds:F3}; " +
                 $"BlockedSubtreesCount={result.Snapshot.BlockedSubtrees.Count}; TotalUsedGB={reconciliation.TotalUsedBytes / (double)MiB / 1024:F3}; " +
                 $"DedupedMftGB={reconciliation.DedupedMftAllocatedBytes / (double)MiB / 1024:F3}; " +

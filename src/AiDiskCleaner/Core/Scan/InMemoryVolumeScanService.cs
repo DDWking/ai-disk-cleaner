@@ -345,29 +345,87 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 progress.Report($"Parsing $MFT: {validCount:N0} active records ({recordNumber:N0} scanned)");
         }
 
-        var mftId = V4ScanNative.FileIdDescriptor.FromFileId64(0);
-        using SafeFileHandle mft = V4ScanNative.OpenFileById(volumeHandle, ref mftId, V4ScanNative.GENERIC_READ,
-            V4ScanNative.FILE_SHARE_ALL, IntPtr.Zero,
-            V4ScanNative.FILE_FLAG_BACKUP_SEMANTICS | V4ScanNative.FILE_FLAG_SEQUENTIAL_SCAN);
-        if (mft.IsInvalid) throw new IOException($"Unable to open raw $MFT by file ID (Win32 {Marshal.GetLastWin32Error()}).");
-
-        while (totalBytesRead < mftLength)
+        using SafeFileHandle? mftById = TryOpenMftById(volumeHandle);
+        if (mftById != null && !mftById.IsInvalid)
         {
-            ct.ThrowIfCancellationRequested();
-            int request = (int)Math.Min(buffer.Length, mftLength - totalBytesRead);
-            if (!V4ScanNative.ReadFile(mft, buffer, (uint)request, out uint read, IntPtr.Zero))
+            while (true)
             {
-                int error = Marshal.GetLastWin32Error();
-                if (error == V4ScanNative.ERROR_HANDLE_EOF) break;
-                throw new IOException($"$MFT sequential ReadFile failed at record {recordNumber} (Win32 {error}).");
+                ct.ThrowIfCancellationRequested();
+                bool ok = V4ScanNative.ReadFile(mftById, buffer, (uint)buffer.Length, out uint bytesRead, IntPtr.Zero);
+                if (!ok)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == V4ScanNative.ERROR_HANDLE_EOF)
+                    {
+                        break;
+                    }
+
+                    throw new IOException($"$MFT sequential ReadFile failed at record {recordNumber} (Win32 {err}).");
+                }
+
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                uint aligned = bytesRead - (bytesRead % (uint)recordSize);
+                if (aligned == 0)
+                {
+                    throw new IOException($"$MFT read returned unaligned {bytesRead} bytes (< recordSize {recordSize}).");
+                }
+
+                totalBytesRead += aligned;
+                ParseChunk((int)aligned);
             }
-            if (read == 0) break;
-            if (read % recordSize != 0)
-                throw new IOException($"$MFT read returned unaligned {read} bytes (< recordSize {recordSize}).");
-            totalBytesRead += read;
-            ParseChunk((int)read);
         }
-        if (totalBytesRead < mftLength)
+        else
+        {
+            var runs = ResolveMftRuns(volumeHandle, volume);
+            VerifyContinuousMftCoverage(runs, mftLength, bytesPerCluster);
+
+            foreach (var (_, lcn, clusters) in runs)
+            {
+                long remaining = clusters * (long)bytesPerCluster;
+                long offset = lcn * (long)bytesPerCluster;
+                if (!V4ScanNative.SetFilePointerEx(volumeHandle, offset, out _, 0u))
+                {
+                    throw new IOException($"SetFilePointerEx failed at LCN {lcn} (Win32 {Marshal.GetLastWin32Error()}).");
+                }
+
+                while (remaining > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int toRead = (int)Math.Min(buffer.Length, remaining);
+                    toRead -= toRead % recordSize;
+                    if (toRead < recordSize)
+                    {
+                        break;
+                    }
+
+                    bool ok = V4ScanNative.ReadFile(volumeHandle, buffer, (uint)toRead, out uint bytesRead, IntPtr.Zero);
+                    if (!ok)
+                    {
+                        throw new IOException($"Raw volume ReadFile failed at LCN {lcn} (Win32 {Marshal.GetLastWin32Error()}).");
+                    }
+
+                    if (bytesRead == 0)
+                    {
+                        throw new IOException($"Premature EOF reading $MFT extent at LCN {lcn} ({remaining} bytes remaining).");
+                    }
+
+                    uint aligned = bytesRead - (bytesRead % (uint)recordSize);
+                    if (aligned == 0)
+                    {
+                        throw new IOException($"Unaligned raw $MFT read ({bytesRead} bytes) at LCN {lcn}.");
+                    }
+
+                    totalBytesRead += aligned;
+                    ParseChunk((int)aligned);
+                    remaining -= aligned;
+                }
+            }
+        }
+        if (mftLength > 0 && totalBytesRead < mftLength)
             throw new IOException($"Incomplete $MFT read: read {totalBytesRead:N0} of {mftLength:N0} expected bytes.");
 
         int totalRecords = (int)Math.Min((ulong)records.Length, recordNumber);
@@ -444,6 +502,290 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         }
         arena.ComputeRollups();
         return arena;
+    }
+
+    private static SafeFileHandle? TryOpenMftById(SafeFileHandle volumeHandle)
+    {
+        var id = V4ScanNative.FileIdDescriptor.FromFileId64(0UL);
+        var handle = V4ScanNative.OpenFileById(
+            volumeHandle,
+            ref id,
+            V4ScanNative.GENERIC_READ,
+            V4ScanNative.FILE_SHARE_ALL,
+            IntPtr.Zero,
+            V4ScanNative.FILE_FLAG_BACKUP_SEMANTICS | V4ScanNative.FILE_FLAG_SEQUENTIAL_SCAN);
+
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            return null;
+        }
+
+        return handle;
+    }
+
+    private static List<(long Vcn, long Lcn, long Clusters)> ResolveMftRuns(
+        SafeFileHandle volumeHandle,
+        V4ScanNative.NtfsVolumeData vol)
+    {
+        var runs = TryGetKernelMftRuns(volumeHandle);
+        if (runs.Count > 0)
+        {
+            return MergeRuns(runs);
+        }
+
+        int recordSize = vol.BytesPerFileRecordSegment;
+        int bytesPerCluster = vol.BytesPerCluster;
+        long mftOffset = vol.MftStartLcn * (long)bytesPerCluster;
+        var header = new byte[recordSize * 16];
+
+        if (!V4ScanNative.SetFilePointerEx(volumeHandle, mftOffset, out _, 0u) ||
+            !V4ScanNative.ReadFile(volumeHandle, header, (uint)header.Length, out uint read, IntPtr.Zero) ||
+            read < (uint)recordSize)
+        {
+            throw new IOException($"Unable to read $MFT header record 0 (Win32 {Marshal.GetLastWin32Error()}).");
+        }
+
+        int hdrRecs = (int)(read / (uint)recordSize);
+        if (!MftRecordParser.ApplyUsaFixup(header.AsSpan(0, recordSize)))
+        {
+            throw new IOException("$MFT record 0 failed USA fixup validation.");
+        }
+
+        runs.AddRange(MftRecordParser.ExtractUnnamedDataRuns(header.AsSpan(0, recordSize)));
+
+        if (MftRecordParser.TryExtractAttributeList(
+                header.AsSpan(0, recordSize),
+                out byte[]? residentList,
+                out var nonResListRuns,
+                out long nonResListSize))
+        {
+            byte[]? attrListPayload = residentList;
+            if (attrListPayload == null && nonResListRuns is { Count: > 0 } && nonResListSize > 0)
+            {
+                attrListPayload = TryReadVolumeRuns(volumeHandle, nonResListRuns, bytesPerCluster, nonResListSize);
+            }
+
+            if (attrListPayload != null)
+            {
+                var extRecNums = new List<ulong>();
+                MftRecordParser.ParseAttributeListDataRecords(attrListPayload, extRecNums);
+                foreach (ulong extRec in extRecNums)
+                {
+                    if (extRec == 0)
+                    {
+                        continue;
+                    }
+
+                    byte[]? extBytes;
+                    if (extRec < (ulong)hdrRecs)
+                    {
+                        extBytes = header.AsSpan((int)extRec * recordSize, recordSize).ToArray();
+                        if (!MftRecordParser.ApplyUsaFixup(extBytes))
+                        {
+                            extBytes = TryReadSingleNtfsRecord(volumeHandle, extRec, recordSize);
+                        }
+                    }
+                    else
+                    {
+                        extBytes = TryReadSingleNtfsRecord(volumeHandle, extRec, recordSize);
+                    }
+
+                    if (extBytes == null)
+                    {
+                        throw new IOException($"Unable to read $MFT extension record {extRec} for fragmented $MFT.");
+                    }
+
+                    runs.AddRange(MftRecordParser.ExtractUnnamedDataRuns(extBytes));
+                }
+            }
+        }
+
+        if (runs.Count == 0)
+        {
+            long clusters = (vol.MftValidDataLength + bytesPerCluster - 1) / bytesPerCluster;
+            runs.Add((0L, vol.MftStartLcn, Math.Max(1L, clusters)));
+        }
+
+        return MergeRuns(runs);
+    }
+
+    internal static void VerifyContinuousMftCoverage(
+        IReadOnlyList<(long Vcn, long Lcn, long Clusters)> mergedRuns,
+        long mftValidDataLength,
+        int bytesPerCluster)
+    {
+        if (mftValidDataLength <= 0 || bytesPerCluster <= 0)
+        {
+            return;
+        }
+
+        long requiredClusters = (mftValidDataLength + bytesPerCluster - 1) / bytesPerCluster;
+        long expectedVcn = 0L;
+
+        for (int i = 0; i < mergedRuns.Count; i++)
+        {
+            var r = mergedRuns[i];
+            if (r.Vcn > expectedVcn)
+            {
+                throw new IOException($"Fragmented $MFT extent map has a VCN gap at VCN {expectedVcn} (next run starts at {r.Vcn}).");
+            }
+
+            long runEnd = r.Vcn + r.Clusters;
+            if (runEnd > expectedVcn)
+            {
+                expectedVcn = runEnd;
+            }
+
+            if (expectedVcn >= requiredClusters)
+            {
+                return;
+            }
+        }
+
+        throw new IOException($"Fragmented $MFT extent map covers only {expectedVcn:N0} of {requiredClusters:N0} required clusters.");
+    }
+
+    private static byte[]? TryReadVolumeRuns(
+        SafeFileHandle volumeHandle,
+        List<(long Vcn, long Lcn, long Clusters)> runs,
+        int bytesPerCluster,
+        long dataSize)
+    {
+        if (runs.Count == 0 || dataSize <= 0 || dataSize > 16 * 1024 * 1024)
+        {
+            return null;
+        }
+
+        var buf = new byte[dataSize];
+        int dest = 0;
+        foreach (var (_, lcn, clusters) in runs)
+        {
+            if (dest >= buf.Length)
+            {
+                break;
+            }
+
+            int toRead = (int)Math.Min(clusters * (long)bytesPerCluster, buf.Length - dest);
+            var chunk = new byte[toRead];
+            if (!V4ScanNative.SetFilePointerEx(volumeHandle, lcn * (long)bytesPerCluster, out _, 0u) ||
+                !V4ScanNative.ReadFile(volumeHandle, chunk, (uint)toRead, out uint read, IntPtr.Zero) ||
+                read == 0)
+            {
+                return null;
+            }
+
+            Buffer.BlockCopy(chunk, 0, buf, dest, (int)read);
+            dest += (int)read;
+        }
+
+        return dest >= buf.Length ? buf : null;
+    }
+
+    private static List<(long Vcn, long Lcn, long Clusters)> TryGetKernelMftRuns(SafeFileHandle volumeHandle)
+    {
+        var runs = new List<(long, long, long)>();
+        var id = V4ScanNative.FileIdDescriptor.FromFileId64(0UL);
+        using SafeFileHandle mft = V4ScanNative.OpenFileById(
+            volumeHandle,
+            ref id,
+            V4ScanNative.FILE_READ_ATTRIBUTES,
+            V4ScanNative.FILE_SHARE_ALL,
+            IntPtr.Zero,
+            V4ScanNative.FILE_FLAG_BACKUP_SEMANTICS);
+
+        if (mft.IsInvalid)
+        {
+            return runs;
+        }
+
+        long startingVcn = 0L;
+        var buf = new byte[64 * 1024];
+
+        while (true)
+        {
+            bool ok = V4ScanNative.DeviceIoControlLongIn(
+                mft,
+                V4ScanNative.FSCTL_GET_RETRIEVAL_POINTERS,
+                ref startingVcn,
+                8u,
+                buf,
+                (uint)buf.Length,
+                out uint returned,
+                IntPtr.Zero);
+
+            int err = Marshal.GetLastWin32Error();
+            if (!ok && err != V4ScanNative.ERROR_MORE_DATA && err != V4ScanNative.ERROR_HANDLE_EOF)
+            {
+                break;
+            }
+
+            if (returned < 16)
+            {
+                break;
+            }
+
+            int extentCount = BitConverter.ToInt32(buf, 0);
+            long prevVcn = BitConverter.ToInt64(buf, 8);
+            int pos = 16;
+
+            int limitBytes = (int)Math.Min(returned, (uint)buf.Length);
+            for (int i = 0; i < extentCount && pos + 16 <= limitBytes; i++)
+            {
+                long nextVcn = BitConverter.ToInt64(buf, pos);
+                long lcn = BitConverter.ToInt64(buf, pos + 8);
+                pos += 16;
+
+                long clusters = nextVcn - prevVcn;
+                if (clusters > 0 && lcn >= 0)
+                {
+                    runs.Add((prevVcn, lcn, clusters));
+                }
+
+                prevVcn = nextVcn;
+            }
+
+            if (ok || err == V4ScanNative.ERROR_HANDLE_EOF || extentCount == 0)
+            {
+                break;
+            }
+
+            startingVcn = prevVcn;
+        }
+
+        return runs;
+    }
+
+    private static List<(long Vcn, long Lcn, long Clusters)> MergeRuns(
+        List<(long Vcn, long Lcn, long Clusters)> runs)
+    {
+        var merged = new List<(long Vcn, long Lcn, long Clusters)>();
+        foreach (var r in runs.OrderBy(x => x.Vcn))
+        {
+            if (r.Clusters <= 0)
+            {
+                continue;
+            }
+
+            if (merged.Count > 0)
+            {
+                var last = merged[^1];
+                if (r.Vcn < last.Vcn + last.Clusters)
+                {
+                    continue;
+                }
+
+                if (last.Vcn + last.Clusters == r.Vcn && last.Lcn + last.Clusters == r.Lcn)
+                {
+                    merged[^1] = (last.Vcn, last.Lcn, last.Clusters + r.Clusters);
+                    continue;
+                }
+            }
+
+            merged.Add(r);
+        }
+
+        return merged;
     }
 
     private static byte[]? TryReadSingleNtfsRecord(SafeFileHandle volumeHandle, ulong recordNumber, int recordSize)
