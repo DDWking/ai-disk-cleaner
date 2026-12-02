@@ -1,0 +1,386 @@
+{
+  "packId": "dev-ecosystems",
+  "version": "4.0.0",
+  "description": "Declarative developer package caches, ENV/CLI dynamic cache anchors, IDE caches, virtual disks, and nextTo/contains-verified project build artifacts.",
+  "rules": [
+    {
+      "id": "dev.npm-cache",
+      "displayName": "npm Package Cache",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\npm-cache"],
+        "envVars": ["NPM_CONFIG_CACHE", "npm_config_cache"],
+        "ownerProbeCommand": "npm config get cache"
+      },
+      "ownerCleanupCommand": "npm cache clean --force",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Next npm install re-downloads tarballs from registry; global CLI tools in AppData\\Roaming\\npm are completely separate."
+    },
+    {
+      "id": "dev.npm-global-tools",
+      "displayName": "npm Global CLI Tools",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["AppData\\Roaming\\npm"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Contains user-installed global CLI binaries (npm i -g); never treat as cache."
+    },
+    {
+      "id": "dev.pnpm-store",
+      "displayName": "pnpm Content-Addressable Store",
+      "category": "dev-cache",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": [".pnpm-store", "pnpm\\store", "pnpm\\content-v2"],
+        "envVars": ["PNPM_HOME", "PNPM_STORE_DIR"],
+        "ownerProbeCommand": "pnpm store path"
+      },
+      "ownerCleanupCommand": "pnpm store prune",
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Store files are hardlinked into project node_modules; use 'pnpm store prune' to remove unreferenced packages safely."
+    },
+    {
+      "id": "dev.yarn-classic-cache",
+      "displayName": "Yarn Classic v6 Cache",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\Yarn\\Cache\\v6"]
+      },
+      "ownerCleanupCommand": "yarn cache clean",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Yarn Classic v6 cache re-downloads tarballs on next install; Yarn Berry PnP and custom YARN_CACHE_FOLDER paths are guarded separately."
+    },
+    {
+      "id": "dev.yarn-berry-pnp",
+      "displayName": "Yarn Berry PnP / Custom YARN_CACHE_FOLDER",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".yarn\\berry\\cache", ".yarn\\releases", ".yarn"],
+        "envVars": ["YARN_CACHE_FOLDER"]
+      },
+      "protectSubs": ["berry\\cache", "releases", "plugins"],
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Modern Yarn PnP reads ZIP archives directly from YARN_CACHE_FOLDER / .yarn/berry/cache at runtime; never blanket-delete without verifying Classic linker mode."
+    },
+    {
+      "id": "dev.pip-cache",
+      "displayName": "pip Download Cache",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\pip\\Cache", "AppData\\Local\\pip\\http", "AppData\\Local\\pip\\wheels"],
+        "envVars": ["PIP_CACHE_DIR"]
+      },
+      "ownerCleanupCommand": "pip cache purge",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "pip re-downloads wheels and sdists on next package install."
+    },
+    {
+      "id": "dev.uv-cache",
+      "displayName": "uv Python Package Cache",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\uv\\cache"],
+        "envVars": ["UV_CACHE_DIR"],
+        "ownerProbeCommand": "uv cache dir"
+      },
+      "ownerCleanupCommand": "uv cache prune",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Prefer 'uv cache prune' to discard unreachable entries; full clear triggers wheel re-downloads."
+    },
+    {
+      "id": "dev.cargo-home",
+      "displayName": "Cargo Registry & Toolchain Home",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".cargo"],
+        "envVars": ["CARGO_HOME"]
+      },
+      "safeSubs": ["registry\\cache"],
+      "protectSubs": ["bin", "registry\\src", "git", "credentials.toml", "config.toml"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Compressed .crate archives in registry\\cache are regenerable; installed binaries (bin), extracted sources (registry\\src), and git checkouts are protected."
+    },
+    {
+      "id": "dev.go-build-cache",
+      "displayName": "Go Build Cache (GOCACHE)",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\go-build"],
+        "envVars": ["GOCACHE"],
+        "ownerProbeCommand": "go env GOCACHE"
+      },
+      "ownerCleanupCommand": "go clean -cache",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Next Go build recompiles cached packages; avoid running while parallel go builds are active."
+    },
+    {
+      "id": "dev.go-mod-cache",
+      "displayName": "Go Module Cache (GOMODCACHE)",
+      "category": "dev-cache",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["go\\pkg\\mod", "Go\\mod"],
+        "envVars": ["GOMODCACHE", "GOPATH"],
+        "ownerProbeCommand": "go env GOMODCACHE"
+      },
+      "ownerCleanupCommand": "go clean -modcache",
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Module cache files are marked read-only; prefer 'go clean -modcache' over raw directory deletion."
+    },
+    {
+      "id": "dev.nuget-temp-caches",
+      "displayName": "NuGet Scratch Temp Cache",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\Temp\\NuGetScratch"],
+        "envVars": ["NUGET_SCRATCH"],
+        "ownerProbeCommand": "dotnet nuget locals temp"
+      },
+      "ownerCleanupCommand": "dotnet nuget locals temp --clear",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "NuGet regenerates scratch temp cache transparently on next restore."
+    },
+    {
+      "id": "dev.nuget-http-cache",
+      "displayName": "NuGet HTTP & Plugin Caches",
+      "category": "dev-cache",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\NuGet\\v3-cache", "AppData\\Local\\NuGet\\plugins-cache"],
+        "envVars": ["NUGET_HTTP_CACHE_PATH"],
+        "ownerProbeCommand": "dotnet nuget locals http-cache"
+      },
+      "ownerCleanupCommand": "dotnet nuget locals http-cache --clear",
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "NuGet re-fetches feed index metadata on next restore."
+    },
+    {
+      "id": "dev.nuget-global-packages",
+      "displayName": "NuGet Global Packages Store",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".nuget\\packages"],
+        "envVars": ["NUGET_PACKAGES"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Global packages store (~/.nuget/packages) is directly referenced by offline .NET builds (Mole rule: never blanket-delete)."
+    },
+    {
+      "id": "dev.gradle-user-home",
+      "displayName": "Gradle User Home",
+      "category": "dev-cache",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": [".gradle"],
+        "envVars": ["GRADLE_USER_HOME"]
+      },
+      "safeSubs": ["caches\\modules-2", "caches\\transforms-3", "caches\\transforms-4", "daemon"],
+      "protectSubs": ["gradle.properties", "init.d", "wrapper"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing Gradle transform/module caches increases next build duration; stop Gradle daemon before cleaning."
+    },
+    {
+      "id": "dev.maven-and-ivy-repo",
+      "displayName": "Maven / Ivy Local Repository",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".m2\\repository", ".ivy2\\cache"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Local JVM artifact store consumed directly by offline builds and custom local installs; never blanket-delete."
+    },
+    {
+      "id": "dev.conda-pkgs",
+      "displayName": "Conda Package Cache",
+      "category": "dev-cache",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["miniconda3\\pkgs", "anaconda3\\pkgs", "conda\\pkgs"]
+      },
+      "ownerCleanupCommand": "conda clean --yes --index-cache --tarballs --logfiles",
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Conda pkgs directories serve as hardlink sources for active environments; use owner command rather than blanket delete."
+    },
+    {
+      "id": "dev.build.node-modules",
+      "displayName": "Node.js Dependencies (node_modules)",
+      "category": "dev-build",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["node_modules"],
+        "nextTo": ["package.json"],
+        "contains": [".package-lock.json", ".pnpm", ".bin"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Requires running npm/pnpm/yarn install to restore; verified via sibling package.json and mtime staleness (never atime)."
+    },
+    {
+      "id": "dev.build.rust-java-target",
+      "displayName": "Rust / Maven / SBT Build Target",
+      "category": "dev-build",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["target"],
+        "nextTo": ["Cargo.toml", "pom.xml", "build.sbt"]
+      },
+      "ownerCleanupCommand": "cargo clean",
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Next cargo/maven build recompiles workspace from scratch; verified via sibling Cargo.toml/pom.xml/build.sbt and mtime staleness."
+    },
+    {
+      "id": "dev.build.python-venv",
+      "displayName": "Python Virtual Environment",
+      "category": "dev-build",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": [".venv", "venv", "env"],
+        "contains": ["pyvenv.cfg"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Requires recreating virtual environment from lockfile/requirements; pyvenv.cfg home interpreter is verified for live vs broken orphan state."
+    },
+    {
+      "id": "dev.build.python-caches",
+      "displayName": "Python Bytecode & Tool Caches",
+      "category": "dev-build",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
+        "nextTo": ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pytest.ini"],
+        "contains": ["CACHEDIR.TAG", "*.pyc"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Python, pytest, mypy, and ruff regenerate bytecode and lint caches automatically on next invocation."
+    },
+    {
+      "id": "dev.build.js-framework-caches",
+      "displayName": "JS/TS Framework Build Caches (.next/.nuxt/.turbo)",
+      "category": "dev-build",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": [".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache", ".vite"],
+        "nextTo": ["package.json", "turbo.json", "turbo.jsonc", "next.config.*", "nuxt.config.*"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Frontend build and incremental bundler caches regenerate on next dev/build run; requires sibling project manifest and mtime staleness."
+    },
+    {
+      "id": "dev.build.dotnet-bin-obj",
+      "displayName": ".NET Build Artifacts (bin/obj)",
+      "category": "dev-build",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["bin", "obj"],
+        "nextTo": ["*.csproj", "*.fsproj", "*.vbproj", "*.sln"],
+        "contains": ["project.assets.json"]
+      },
+      "ownerCleanupCommand": "dotnet clean",
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Rebuilt by dotnet build; requires sibling .csproj/.fsproj/.sln or internal project.assets.json to prevent matching non-.NET bin directories."
+    },
+    {
+      "id": "dev.build.gradle-project",
+      "displayName": "Gradle Project Build Output",
+      "category": "dev-build",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": [".gradle", "build"],
+        "nextTo": ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Regenerated on next Gradle build; verified against sibling build.gradle(.kts)."
+    },
+    {
+      "id": "dev.build.cmake-artifacts",
+      "displayName": "CMake Build Directory",
+      "category": "dev-build",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["CMakeFiles", "cmake-build-*"],
+        "nextTo": ["CMakeLists.txt", "CMakeCache.txt"],
+        "contains": ["CMakeCache.txt"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Requires re-running CMake configure and native build; verified via CMakeCache.txt or sibling CMakeLists.txt."
+    },
+    {
+      "id": "dev.ide.vscode-and-jetbrains",
+      "displayName": "VS Code & JetBrains IDEs",
+      "category": "app",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["AppData\\Roaming\\Code", "AppData\\Local\\JetBrains", "AppData\\Roaming\\JetBrains"],
+        "registryUninstallPatterns": ["*Visual Studio Code*", "*JetBrains*", "*IntelliJ*", "*Rider*", "*PyCharm*"]
+      },
+      "safeSubs": ["Cache", "CachedData", "Code Cache", "GPUCache", "DawnCache", "logs", "caches"],
+      "protectSubs": ["User", "globalStorage", "workspaceStorage", "options", "plugins", "extensions", "Service Worker"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "IDE re-indexes caches on next start; settings, plugins, keymaps, and workspace storage remain protected.",
+      "notes": "Fixes legacy null-subpath bug on JetBrains."
+    },
+    {
+      "id": "dev.docker-and-wsl-vhdx",
+      "displayName": "Docker Desktop & WSL2 Virtual Disks",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Docker\\wsl", "AppData\\Local\\Docker", "WSL", "Lxss"]
+      },
+      "protectSubs": ["ext4.vhdx", "docker_data.vhdx", "data"],
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Active WSL2/Docker virtual disks hold full Linux filesystems and containers; compact via guided VHDX playbook instead of deletion."
+    },
+    {
+      "id": "dev.android-sdk-and-avd",
+      "displayName": "Android SDK & Emulator AVDs",
+      "category": "dev-cache",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Android\\Sdk", "android-sdk", ".android\\avd"],
+        "envVars": ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+      },
+      "protectSubs": ["avd", "platforms", "build-tools", "ndk", "system-images"],
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Android SDK and AVD snapshots contain multi-GB toolchains and emulator user state; manage via Android Studio SDK Manager."
+    }
+  ]
+}

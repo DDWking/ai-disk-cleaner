@@ -1,0 +1,419 @@
+{
+  "packId": "windows-apps",
+  "version": "4.0.0",
+  "description": "Declarative Windows desktop apps, IM clients, browsers, games, shaders, updaters, and OS cache/protection rules with strict safeSubs vs protectSubs separation.",
+  "rules": [
+    {
+      "id": "im.qq-tencent-files",
+      "displayName": "QQ / QQ NT",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Tencent Files", "Tencent\\QQ", "nt_qq"],
+        "registryUninstallPatterns": ["*Tencent*QQ*", "*QQ*"]
+      },
+      "safeSubs": ["Cache", "VideoCache", "Thumb", "nt_temp", "AppWebCache", "log", "temp"],
+      "protectSubs": ["nt_msg", "nt_db", "FileRecv", "Image", "Msg*.db", "Audio", "Video", "CustomFace"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing Cache/VideoCache/Thumb/nt_temp triggers thumbnail and preview re-decoding when scrolling old chats.",
+      "notes": "Strict split fixing legacy null-subpath bug: only explicit cache/temp subdirs are T1; nt_msg, nt_db, FileRecv, and Msg*.db are protected."
+    },
+    {
+      "id": "im.wechat-3x",
+      "displayName": "WeChat 3.x",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["WeChat Files", "Tencent\\WeChat"],
+        "registryUninstallPatterns": ["*WeChat*", "*微信*"]
+      },
+      "safeSubs": ["FileStorage\\Cache", "cache", "temp", "radium", "log"],
+      "protectSubs": ["Msg", "FileStorage\\File", "FileStorage\\Video", "FileStorage\\Image", "FileStorage\\MsgAttach", "FileStorage\\CustomEmotion", "FileStorage\\General", "db_storage"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing FileStorage\\Cache, cache, temp, or radium forces thumbnail regeneration; chat history and received files remain untouched.",
+      "notes": "WeChat 3.x strict split: Msg and db_storage are T4 hard-deny; FileStorage\\File/Video/Image/MsgAttach are T3 protected; never blanket-delete WeChat Files."
+    },
+    {
+      "id": "im.wechat-4x",
+      "displayName": "WeChat 4.x (xwechat)",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["xwechat_files", "Tencent\\xwechat"],
+        "registryUninstallPatterns": ["*Weixin*", "*WeChat*", "*微信*"]
+      },
+      "safeSubs": ["cache", "temp", "radium", "update", "log"],
+      "protectSubs": ["db_storage", "msg\\attach", "msg\\file", "msg\\video", "msg\\voice", "msg\\migrate", "msg", "old_backup", "xplugin"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing cache/temp/radium/update/log frees regenerable cache and updater files while preserving 100% of chat databases and media.",
+      "notes": "WeChat 4.x strict split: db_storage is T4 hard-deny; msg\\video, msg\\file, msg\\attach, and old_backup are protected; use WeChat built-in Storage Management for chat media."
+    },
+    {
+      "id": "im.wecom-wxwork",
+      "displayName": "WeCom (Enterprise WeChat)",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["WXWork", "Tencent\\WXWork"],
+        "registryUninstallPatterns": ["*WXWork*", "*WeCom*", "*企业微信*"]
+      },
+      "safeSubs": ["Cache", "Temp", "Log", "Update"],
+      "protectSubs": ["Data", "File", "Video", "Image", "Msg", "db"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing Cache/Temp/Log only removes temporary preview files; enterprise chat archives and work documents remain protected.",
+      "notes": "Fixes legacy null-subpath bug on WXWork."
+    },
+    {
+      "id": "im.dingtalk",
+      "displayName": "DingTalk",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["DingTalk*", "DingDing", "DingLive"],
+        "registryUninstallPatterns": ["*DingTalk*", "*钉钉*"]
+      },
+      "safeSubs": ["cache", "log", "temp", "Code Cache", "GPUCache", "DawnCache"],
+      "protectSubs": ["data", "db", "storage", "files", "main\\current", "main\\current_new", "Service Worker"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing cache/log/temp preserves DingTalk chat storage and active runtime binaries.",
+      "notes": "Supports version-suffixed DingTalk directories (e.g. DingTalk_133) via segment wildcard matching."
+    },
+    {
+      "id": "im.feishu-lark",
+      "displayName": "Feishu / Lark",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["LarkShell", "Feishu", "Lark"],
+        "registryUninstallPatterns": ["*Feishu*", "*Lark*", "*飞书*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "logs", "temp"],
+      "protectSubs": ["Service Worker", "Local Storage", "IndexedDB", "Cookies", "Login Data", "Web Data", "sdk_storage"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing Chromium render caches preserves login state, SDK chat storage, and Service Workers."
+    },
+    {
+      "id": "im.discord",
+      "displayName": "Discord",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Discord", "discordptb", "discordcanary"],
+        "registryUninstallPatterns": ["*Discord*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache", "Crashpad"],
+      "protectSubs": ["Service Worker", "Local Storage", "Session Storage", "IndexedDB", "Cookies", "settings.json"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Cached channel images and compiled JS caches re-download on next visit; login token in Local Storage is untouched."
+    },
+    {
+      "id": "im.microsoft-teams",
+      "displayName": "Microsoft Teams",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Microsoft\\Teams", "Packages\\MSTeams_*"],
+        "registryUninstallPatterns": ["*Teams*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "blob_storage", "tmp"],
+      "protectSubs": ["Service Worker", "Local Storage", "IndexedDB", "Cookies", "Login Data", "databases"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Teams reloads web assets and avatars on next launch; auth state and Service Workers remain intact."
+    },
+    {
+      "id": "im.slack",
+      "displayName": "Slack",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Slack"],
+        "registryUninstallPatterns": ["*Slack*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "logs"],
+      "protectSubs": ["Service Worker", "Local Storage", "IndexedDB", "Cookies", "storage"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Slack reloads static workspace assets on next open; workspace sessions and Service Workers remain protected."
+    },
+    {
+      "id": "im.telegram-desktop",
+      "displayName": "Telegram Desktop",
+      "category": "im",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Telegram Desktop"],
+        "registryUninstallPatterns": ["*Telegram*"]
+      },
+      "safeSubs": ["tdata\\user_data\\cache", "tdata\\user_data\\media_cache", "tdata\\emoji", "log.txt"],
+      "protectSubs": ["tdata\\key_datas", "tdata\\settings", "tdata\\D877F783D5D3EF8C"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Cached Telegram media re-downloads from cloud on demand; session keys remain protected."
+    },
+    {
+      "id": "browser.chrome",
+      "displayName": "Google Chrome",
+      "category": "browser",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Google\\Chrome\\User Data"],
+        "registryUninstallPatterns": ["*Google Chrome*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache", "GrShaderCache", "GraphiteDawnCache"],
+      "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB", "Session Storage", "Sessions", "Local Extension Settings"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Web pages re-fetch static resources on next load; Service Workers, PWA offline storage, bookmarks, cookies, and saved logins are explicitly protected.",
+      "notes": "Fixes legacy bug that included Service Worker in safe browser caches."
+    },
+    {
+      "id": "browser.edge",
+      "displayName": "Microsoft Edge",
+      "category": "browser",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Microsoft\\Edge\\User Data"],
+        "registryUninstallPatterns": ["*Microsoft Edge*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache", "GrShaderCache"],
+      "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB", "Sessions"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Web assets re-fetch on next visit; Service Workers, profiles, cookies, and saved passwords remain untouched."
+    },
+    {
+      "id": "browser.brave",
+      "displayName": "Brave Browser",
+      "category": "browser",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["BraveSoftware\\Brave-Browser\\User Data"],
+        "registryUninstallPatterns": ["*Brave*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "GrShaderCache"],
+      "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Web assets re-fetch on next load; Brave Wallet, Service Workers, and auth databases remain protected."
+    },
+    {
+      "id": "browser.arc",
+      "displayName": "Arc Browser",
+      "category": "browser",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Arc\\User Data", "Packages\\TheBrowserCompany.Arc_*"],
+        "registryUninstallPatterns": ["*Arc*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "GrShaderCache"],
+      "protectSubs": ["Service Worker", "Login Data", "Login Data For Account", "Cookies", "Network\\Cookies", "Web Data", "Bookmarks", "History", "Extensions", "Local Storage", "IndexedDB"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Web assets re-fetch on next load; Arc Spaces, Service Workers, and auth stores remain protected."
+    },
+    {
+      "id": "browser.firefox",
+      "displayName": "Mozilla Firefox",
+      "category": "browser",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Mozilla\\Firefox\\Profiles", "Mozilla\\Firefox"],
+        "registryUninstallPatterns": ["*Firefox*"]
+      },
+      "safeSubs": ["cache2", "startupCache", "jumpListCache", "shader-cache", "thumbnails"],
+      "protectSubs": ["serviceworker", "storage", "logins.json", "key4.db", "cookies.sqlite", "places.sqlite", "cert9.db", "extensions"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Firefox rebuilds HTTP and startup caches automatically; Service Worker storage, bookmarks, and logins remain protected."
+    },
+    {
+      "id": "game.steam",
+      "displayName": "Steam",
+      "category": "game",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Steam", "SteamLibrary"],
+        "registryUninstallPatterns": ["*Steam*"]
+      },
+      "safeSubs": ["steamapps\\shadercache", "steamapps\\downloading", "steamapps\\temp", "appcache\\httpcache", "logs", "dumps"],
+      "protectSubs": ["userdata", "steamapps\\common", "steamapps\\workshop", "config\\libraryfolders.vdf", "steamapps\\libraryfolders.vdf"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Deleting shadercache triggers shader pre-caching on next game launch; deleting downloading cancels in-progress game downloads. Steam userdata saves are strictly protected."
+    },
+    {
+      "id": "game.epic-launcher",
+      "displayName": "Epic Games Launcher",
+      "category": "game",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["EpicGamesLauncher", "Epic Games"],
+        "registryUninstallPatterns": ["*Epic Games*"]
+      },
+      "safeSubs": ["Saved\\webcache*", "Saved\\Logs", "Saved\\Crashes"],
+      "protectSubs": ["Saved\\SaveGames", "VaultCache"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Launcher web caches regenerate automatically; installed games and VaultCache remain untouched."
+    },
+    {
+      "id": "game.riot-and-wegame",
+      "displayName": "Riot Games / WeGame",
+      "category": "game",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Riot Games", "WeGame", "WeGameApps"],
+        "registryUninstallPatterns": ["*Riot*", "*WeGame*", "*League of Legends*"]
+      },
+      "safeSubs": ["Logs", "CrashReports", "Cache", "WebCache"],
+      "protectSubs": ["Riot Vanguard", "Config", "Replays"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Clearing logs and web caches leaves game binaries, replays, and anti-cheat untouched."
+    },
+    {
+      "id": "game.minecraft-and-mods",
+      "displayName": "Minecraft / HMCL / Mod Managers",
+      "category": "game",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".minecraft", "HMCL", "r2modmanPlus-local"],
+        "registryUninstallPatterns": ["*Minecraft*", "*r2modman*"]
+      },
+      "safeSubs": ["logs", "crash-reports", "cache"],
+      "protectSubs": ["saves", "mods", "config", "profiles", "resourcepacks", "shaderpacks"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Only crash reports and logs are eligible; worlds, mods, and profiles remain protected."
+    },
+    {
+      "id": "system.nvidia-shader-cache",
+      "displayName": "NVIDIA Driver & Shader Cache",
+      "category": "system",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["NVIDIA\\DXCache", "NVIDIA\\GLCache", "NVIDIA Corporation\\NV_Cache", "NVIDIA Corporation\\Downloader"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Games and GPU apps recompile shaders on next launch (minor first-run stutter)."
+    },
+    {
+      "id": "system.directx-shader-cache",
+      "displayName": "DirectX / AMD / Intel Shader Cache",
+      "category": "system",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\D3DSCache", "AMD\\DxCache", "AMD\\GLCache", "Intel\\ShaderCache"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "DirectX/OpenGL shader pipelines regenerate transparently on demand."
+    },
+    {
+      "id": "updater.electron-and-app-pending",
+      "displayName": "Desktop App Updaters & Pending Installers",
+      "category": "updater",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\*-updater", "Google\\Update\\Download", "BaiduNetdisk\\AutoUpdate", "WeGameInstaller"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Staged installer packages re-download automatically on the next app update check; installed app binaries in Programs and installed GoogleUpdater executables are strictly excluded."
+    },
+    {
+      "id": "system.windows-temp-and-crashdumps",
+      "displayName": "Windows Temp, CrashDumps & WER Reports",
+      "category": "system",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": ["AppData\\Local\\Temp", "Windows\\Temp", "AppData\\Local\\CrashDumps", "Windows\\WER\\ReportArchive", "Windows\\WER\\ReportQueue", "Windows\\SoftwareDistribution\\Download", "Windows\\Minidump"],
+        "envVars": ["TEMP", "TMP"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "In-use temp files are automatically skipped by lock preflight; crash dumps are diagnostic-only unless actively debugging."
+    },
+    {
+      "id": "app.office-and-wps-cache",
+      "displayName": "WPS Office Cache",
+      "category": "app",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Kingsoft\\WPS", "Kingsoft\\office6"],
+        "registryUninstallPatterns": ["*WPS Office*"]
+      },
+      "safeSubs": ["cache", "log", "temp"],
+      "protectSubs": ["backup", "templates", "documents", "addon"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "WPS regenerates cache and log files automatically; user documents, templates, and auto-backups remain protected."
+    },
+    {
+      "id": "app.microsoft-office-file-cache",
+      "displayName": "Microsoft Office Upload & Document Cache",
+      "category": "app",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["Microsoft\\Office\\OfficeFileCache"],
+        "registryUninstallPatterns": ["*Microsoft Office*", "*Microsoft 365*"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Office Document Cache may contain local edits awaiting upload to OneDrive or SharePoint; verify all cloud uploads are synced and prefer Office Upload Center settings."
+    },
+    {
+      "id": "app.sogou-ime",
+      "displayName": "Sogou IME",
+      "category": "app",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["SogouInput", "SogouPY"],
+        "registryUninstallPatterns": ["*Sogou*"]
+      },
+      "safeSubs": ["cache", "temp", "log"],
+      "protectSubs": ["env", "scd", "userdict", "sgim_usr.bin"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "User custom dictionaries and phrase banks are protected; only cache/temp/log are eligible.",
+      "notes": "Fixes legacy null-subpath bug on Sogou IME."
+    },
+    {
+      "id": "app.media-and-cloud-cache",
+      "displayName": "Media & Cloud Drive App Caches",
+      "category": "app",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["NetEase\\CloudMusic", "QQMusic", "Spotify", "BaiduNetdisk"],
+        "registryUninstallPatterns": ["*CloudMusic*", "*QQMusic*", "*Spotify*", "*BaiduNetdisk*"]
+      },
+      "safeSubs": ["Cache", "WebData", "GPUCache", "Code Cache", "AutoUpdate"],
+      "protectSubs": ["Download", "VipSongsDownload", "users", "Sync"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Streaming caches regenerate on playback; downloaded music and synced files remain untouched."
+    },
+    {
+      "id": "system.winsxs-and-package-cache",
+      "displayName": "Windows Component Store & Package Cache",
+      "category": "system",
+      "riskTier": "T4SystemHardStop",
+      "anchors": {
+        "pathSegments": ["Windows\\WinSxS", "ProgramData\\Package Cache", "Windows\\Installer"]
+      },
+      "ownerCleanupCommand": "dism.exe /Online /Cleanup-Image /AnalyzeComponentStore",
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Direct file deletion breaks Windows Update and app repair/uninstall; only read-only DISM analysis or official servicing APIs are permitted."
+    }
+  ]
+}

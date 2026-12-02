@@ -36,4 +36,7 @@ public static class AppPaths
 
     /// <summary>用户对文件夹用途的手动纠正（明文，不含任何机密：只有路径与用途名）。</summary>
     public static string FolderPurposeFile => Path.Combine(ConfigDirectory, "folder-purpose.json");
+
+    /// <summary>v4 SQLite 状态库（仅存 4 张轻量持久化表：volumes、user_decisions、quarantine_ledger、audit_log）。</summary>
+    public static string CatalogDbFile => Path.Combine(ConfigDirectory, "catalog-v4.db");
 }

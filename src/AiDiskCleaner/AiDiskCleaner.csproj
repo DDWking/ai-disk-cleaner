@@ -8,16 +8,25 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>AiDiskCleaner</RootNamespace>
     <AssemblyName>AiDiskCleaner</AssemblyName>
-    <Version>3.0.1</Version>
-    <FileVersion>3.0.1.0</FileVersion>
-    <InformationalVersion>3.0.1</InformationalVersion>
+    <Version>4.0.0</Version>
+    <FileVersion>4.0.0.0</FileVersion>
+    <InformationalVersion>4.0.0</InformationalVersion>
     <Product>大扫货</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>AiDiskCleaner.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+  <ItemGroup>
     <Resource Include="Assets\logo-256.png" />
     <Resource Include="Assets\app.ico" />
+    <Content Include="..\..\rules\**\*" Link="rules\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\vendor\Bulk-Crap-Uninstaller\source\UninstallTools\UninstallTools.csproj" />
@@ -37,9 +46,11 @@
 
   <!-- Non-reference helper executables still need their managed entry assemblies. -->
   <Target Name="IncludeHelperEntryAssemblies" AfterTargets="ResolveProjectReferences">
-    <MSBuild Projects="@(ProjectReference)"
+    <MSBuild Projects="@(_MSBuildProjectReferenceExistent)"
              Targets="GetTargetPath"
-             Condition="'%(ProjectReference.ReferenceOutputAssembly)' == 'false'">
+             Properties="%(_MSBuildProjectReferenceExistent.SetConfiguration);%(_MSBuildProjectReferenceExistent.SetPlatform)"
+             RemoveProperties="%(_MSBuildProjectReferenceExistent.GlobalPropertiesToRemove)"
+             Condition="'%(_MSBuildProjectReferenceExistent.ReferenceOutputAssembly)' == 'false'">
       <Output TaskParameter="TargetOutputs" ItemName="_HelperEntryAssemblies" />
     </MSBuild>
     <ItemGroup>

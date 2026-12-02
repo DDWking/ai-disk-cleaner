@@ -1,0 +1,213 @@
+{
+  "packId": "ai-agents",
+  "version": "4.0.0",
+  "description": "Declarative AI/ML model weights, HuggingFace/Ollama/Torch/LM Studio stores, coding agent homes, and Mole safety guards against blanket model or Git worktree deletion.",
+  "rules": [
+    {
+      "id": "ai.huggingface-hub-models",
+      "displayName": "HuggingFace Hub Cache & Model Blobs",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".cache\\huggingface", "huggingface\\hub", "hf-cache"],
+        "envVars": ["HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"]
+      },
+      "protectSubs": ["hub", "blobs", "snapshots", "xet", "*.safetensors", "*.gguf", "*.onnx", "*.ckpt"],
+      "ownerCleanupCommand": "hf cache verify",
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "HuggingFace Xet and Hub blobs are shared across model snapshots and may require gated tokens to re-download; always manage via 'hf cache ls/rm/prune/verify'."
+    },
+    {
+      "id": "ai.ollama-models",
+      "displayName": "Ollama Local Model Store",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".ollama\\models", ".ollama"],
+        "envVars": ["OLLAMA_MODELS"]
+      },
+      "protectSubs": ["models", "blobs", "manifests"],
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Ollama blobs are content-addressed SHA-256 layers shared across models; delete only via 'ollama rm <model>'."
+    },
+    {
+      "id": "ai.pytorch-hub-weights",
+      "displayName": "PyTorch Hub Pretrained Weights",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".cache\\torch"],
+        "envVars": ["TORCH_HOME"]
+      },
+      "safeSubs": ["inductor"],
+      "protectSubs": ["hub", "checkpoints", "*.ckpt", "*.pt", "*.pth", "*.safetensors", "*.onnx"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Inductor kernel caches recompile automatically; pretrained model checkpoints under torch\\hub are protected against blanket deletion."
+    },
+    {
+      "id": "ai.triton-kernel-cache",
+      "displayName": "Triton GPU Kernel Compilation Cache",
+      "category": "ai-ml",
+      "riskTier": "T1SafeRegenerable",
+      "anchors": {
+        "pathSegments": [".triton\\cache"]
+      },
+      "directDeleteAllowed": true,
+      "neverBlanket": false,
+      "sideEffects": "Triton recompiles JIT GPU kernels on next PyTorch/CUDA invocation."
+    },
+    {
+      "id": "ai.lm-studio-models",
+      "displayName": "LM Studio Local Models",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".lmstudio", ".cache\\lm-studio", "LM Studio"],
+        "envVars": ["LM_STUDIO_MODELS", "LM_STUDIO_HOME"]
+      },
+      "protectSubs": ["models", "*.gguf", "*.safetensors", "settings.json"],
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Local GGUF/MLX model weights require multi-GB re-downloads; never blanket-delete."
+    },
+    {
+      "id": "ai.comfyui-and-sd-weights",
+      "displayName": "ComfyUI / Stable Diffusion / Unsloth Models",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["ComfyUI", "stable-diffusion-webui", "Unsloth\\models"]
+      },
+      "safeSubs": ["temp"],
+      "protectSubs": ["models", "checkpoints", "loras", "vae", "output", "custom_nodes", "*.safetensors", "*.ckpt", "*.gguf", "*.onnx"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Only temp scratch directories are regenerable; checkpoints, LoRAs, workflows, and generated outputs are strictly protected."
+    },
+    {
+      "id": "ai.standalone-model-weights",
+      "displayName": "Local AI Model Weights (.gguf/.safetensors/.ckpt/.onnx)",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["*.gguf", "*.safetensors", "*.ckpt", "*.onnx"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Irreproducible or multi-GB model weight files; Mole safety guard enforces T3ProtectedAsset and neverBlanket."
+    },
+    {
+      "id": "ai.codex-agent-home",
+      "displayName": "Codex Agent Home",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".codex", "AppData\\Roaming\\Codex"]
+      },
+      "safeSubs": [".tmp", "Cache", "Code Cache", "GPUCache", "DawnCache", "logs"],
+      "protectSubs": ["sessions", "worktrees", "plugins", "skills", "config.toml", "auth.json", "backups", "Service Worker"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Only .tmp and Electron render caches are eligible; Git worktrees, sessions, plugins, skills, and auth credentials remain protected."
+    },
+    {
+      "id": "ai.claude-code-home",
+      "displayName": "Claude Code / Claude Desktop",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".claude", "AppData\\Roaming\\Claude"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "logs", "debug"],
+      "protectSubs": ["projects", "settings.json", "credentials", "skills", "agents", "hooks", "worktrees", "Service Worker"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Electron render caches and debug logs regenerate; project transcripts, hooks, skills, worktrees, and credentials remain protected."
+    },
+    {
+      "id": "ai.gemini-antigravity-home",
+      "displayName": "Gemini / Antigravity Agent Home",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": [".gemini", "AppData\\Roaming\\Antigravity"]
+      },
+      "safeSubs": ["Cache", "CachedData", "Code Cache", "GPUCache", "DawnCache", "logs"],
+      "protectSubs": ["brain", "config", "skills", "plugins", "settings.json", "User", "Service Worker"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Render caches regenerate automatically; conversation artifacts, skills, plugins, and config remain protected."
+    },
+    {
+      "id": "ai.cursor-windsurf-trae-qoder",
+      "displayName": "AI Coding IDEs (Cursor / Windsurf / Trae / Qoder)",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["AppData\\Roaming\\Cursor", "AppData\\Local\\Cursor", "AppData\\Roaming\\Windsurf", "AppData\\Roaming\\Trae", "AppData\\Roaming\\Qoder"],
+        "registryUninstallPatterns": ["*Cursor*", "*Windsurf*", "*Trae*", "*Qoder*"]
+      },
+      "safeSubs": ["Cache", "CachedData", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "logs"],
+      "protectSubs": ["User", "globalStorage", "workspaceStorage", "extensions", "Service Worker", "Cookies", "Login Data"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Electron render caches regenerate on next launch; IDE settings, extensions, state.vscdb, and Service Workers remain protected."
+    },
+    {
+      "id": "ai.playwright-browsers",
+      "displayName": "Playwright Automation Browsers",
+      "category": "ai-ml",
+      "riskTier": "T2ReviewConfirm",
+      "anchors": {
+        "pathSegments": ["ms-playwright", "playwright-browsers"],
+        "envVars": ["PLAYWRIGHT_BROWSERS_PATH"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": false,
+      "sideEffects": "Playwright re-downloads headless browser engines on 'playwright install' (hundreds of MB)."
+    },
+    {
+      "id": "ai.wandb-and-ml-experiments",
+      "displayName": "Weights & Biases / MLflow Experiment Runs",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["wandb", ".cache\\wandb", "mlruns"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Training run artifacts and experiment telemetry may not be synced remotely; Mole guard prohibits blanket deletion."
+    },
+    {
+      "id": "ai.git-worktree-guard",
+      "displayName": "Git Worktree Guard",
+      "category": "dev-build",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["worktrees", ".codex\\worktrees", ".claude\\worktrees"],
+        "contains": [".git"]
+      },
+      "directDeleteAllowed": false,
+      "neverBlanket": true,
+      "sideEffects": "Git worktrees may hold untracked or gitignored private state whose staleness is indeterminable; never blanket-delete worktree roots."
+    },
+    {
+      "id": "ai.desktop-agent-apps",
+      "displayName": "Desktop AI Assistant Apps",
+      "category": "ai-ml",
+      "riskTier": "T3ProtectedAsset",
+      "anchors": {
+        "pathSegments": ["Doubao", "GenieWorkBuddy", "t3code", "Open DeepTutor"],
+        "registryUninstallPatterns": ["*Doubao*", "*WorkBuddy*", "*t3code*", "*DeepTutor*"]
+      },
+      "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "logs", "Crashpad"],
+      "protectSubs": ["Local Storage", "IndexedDB", "Service Worker", "Cookies", "User Data", "db"],
+      "directDeleteAllowed": true,
+      "neverBlanket": true,
+      "sideEffects": "Only render caches and crash logs are eligible; local databases and login state remain protected."
+    }
+  ]
+}

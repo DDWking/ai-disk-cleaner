@@ -1,0 +1,615 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Scan;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace AiDiskCleaner.Tests.Scan;
+
+public sealed class LiveAnchorTests : IDisposable
+{
+    private readonly ITestOutputHelper _output;
+    private readonly string _tempDir;
+
+    public LiveAnchorTests(ITestOutputHelper output)
+    {
+        _output = output;
+        _tempDir = Path.Combine(Path.GetTempPath(), "AiDiskCleaner_LiveAnchor_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+        {
+            Directory.Delete(_tempDir, recursive: true);
+        }
+    }
+
+    // =========================================================================
+    // BinaryShellLinkParser Tests
+    // =========================================================================
+
+    [Fact]
+    public void BinaryShellLinkParser_ParsesValidAnsiLinkInfoAndStringData()
+    {
+        byte[] lnkBytes = BuildSyntheticLnk(
+            unicodeLinkInfo: false,
+            unicodeStrings: false,
+            includeIdList: false,
+            localBasePath: @"C:\Program Files\ContosoApp\",
+            commonPathSuffix: @"\bin\contoso.exe",
+            networkShareName: null,
+            description: "Contoso Desktop Client",
+            relativePath: @"..\ContosoApp\bin\contoso.exe",
+            workingDirectory: @"C:\Program Files\ContosoApp\bin",
+            arguments: "--profile default --silent",
+            iconLocation: @"C:\Program Files\ContosoApp\bin\contoso.exe",
+            envVariableTarget: null);
+
+        bool ok = BinaryShellLinkParser.TryParse(lnkBytes, out ParsedShellLink? parsed);
+
+        Assert.True(ok);
+        Assert.NotNull(parsed);
+        Assert.Equal(@"C:\Program Files\ContosoApp\bin\contoso.exe", parsed.TargetPath);
+        Assert.Equal(@"..\ContosoApp\bin\contoso.exe", parsed.RelativePath);
+        Assert.Equal(@"C:\Program Files\ContosoApp\bin", parsed.WorkingDirectory);
+        Assert.Equal("--profile default --silent", parsed.Arguments);
+        Assert.Equal(@"C:\Program Files\ContosoApp\bin\contoso.exe", parsed.IconLocation);
+        Assert.Equal("Contoso Desktop Client", parsed.Description);
+        Assert.False(parsed.IsNetworkTarget);
+    }
+
+    [Fact]
+    public void BinaryShellLinkParser_ParsesUnicodeLinkInfoWithIdListSkipAndUnicodeStringData()
+    {
+        byte[] lnkBytes = BuildSyntheticLnk(
+            unicodeLinkInfo: true,
+            unicodeStrings: true,
+            includeIdList: true,
+            localBasePath: @"D:\工具集合\演示应用",
+            commonPathSuffix: @"启动器.exe",
+            networkShareName: null,
+            description: "测试应用快捷方式",
+            relativePath: @"演示应用\启动器.exe",
+            workingDirectory: @"D:\工具集合\演示应用",
+            arguments: "--lang zh-CN --mode fast",
+            iconLocation: @"D:\工具集合\演示应用\app.ico",
+            envVariableTarget: null);
+
+        bool ok = BinaryShellLinkParser.TryParse(lnkBytes, out ParsedShellLink? parsed);
+
+        Assert.True(ok);
+        Assert.NotNull(parsed);
+        Assert.Equal(@"D:\工具集合\演示应用\启动器.exe", parsed.TargetPath);
+        Assert.Equal("测试应用快捷方式", parsed.Description);
+        Assert.Equal(@"演示应用\启动器.exe", parsed.RelativePath);
+        Assert.Equal(@"D:\工具集合\演示应用", parsed.WorkingDirectory);
+        Assert.Equal("--lang zh-CN --mode fast", parsed.Arguments);
+        Assert.Equal(@"D:\工具集合\演示应用\app.ico", parsed.IconLocation);
+        Assert.False(parsed.IsNetworkTarget);
+    }
+
+    [Fact]
+    public void BinaryShellLinkParser_FallsBackToEnvironmentVariableDataBlock_WhenLinkInfoAbsent()
+    {
+        byte[] lnkBytes = BuildSyntheticLnk(
+            unicodeLinkInfo: false,
+            unicodeStrings: true,
+            includeIdList: false,
+            localBasePath: null,
+            commonPathSuffix: null,
+            networkShareName: null,
+            description: null,
+            relativePath: null,
+            workingDirectory: @"%SystemRoot%\System32",
+            arguments: null,
+            iconLocation: null,
+            envVariableTarget: @"%SystemRoot%\System32\notepad.exe");
+
+        bool ok = BinaryShellLinkParser.TryParse(lnkBytes, out ParsedShellLink? parsed);
+
+        Assert.True(ok);
+        Assert.NotNull(parsed);
+        string expected = Environment.ExpandEnvironmentVariables(@"%SystemRoot%\System32\notepad.exe");
+        Assert.Equal(expected, parsed.TargetPath);
+        Assert.False(parsed.IsNetworkTarget);
+
+        // Also verify ANSI-only fallback when Unicode buffer in EnvironmentVariableDataBlock is empty
+        byte[] ansiOnlyEnvLnk = BuildSyntheticLnk(
+            unicodeLinkInfo: false,
+            unicodeStrings: false,
+            includeIdList: false,
+            localBasePath: null,
+            commonPathSuffix: null,
+            networkShareName: null,
+            description: null,
+            relativePath: null,
+            workingDirectory: null,
+            arguments: null,
+            iconLocation: null,
+            envVariableTarget: @"%SystemRoot%\System32\calc.exe",
+            omitUnicodeInEnvBlock: true);
+
+        Assert.True(BinaryShellLinkParser.TryParse(ansiOnlyEnvLnk, out ParsedShellLink? ansiParsed));
+        Assert.NotNull(ansiParsed);
+        Assert.Equal(Environment.ExpandEnvironmentVariables(@"%SystemRoot%\System32\calc.exe"), ansiParsed.TargetPath);
+    }
+
+    [Fact]
+    public void BinaryShellLinkParser_FlagsUncNetworkTarget()
+    {
+        byte[] lnkBytes = BuildSyntheticLnk(
+            unicodeLinkInfo: false,
+            unicodeStrings: false,
+            includeIdList: false,
+            localBasePath: null,
+            commonPathSuffix: @"tools\deploy.exe",
+            networkShareName: @"\\fileserver\shared",
+            description: "Network Tool",
+            relativePath: null,
+            workingDirectory: null,
+            arguments: null,
+            iconLocation: null,
+            envVariableTarget: null);
+
+        bool ok = BinaryShellLinkParser.TryParse(lnkBytes, out ParsedShellLink? parsed);
+
+        Assert.True(ok);
+        Assert.NotNull(parsed);
+        Assert.True(parsed.IsNetworkTarget);
+        Assert.Equal(@"\\fileserver\shared\tools\deploy.exe", parsed.TargetPath);
+    }
+
+    [Fact]
+    public void BinaryShellLinkParser_TryParseFile_ResolvesRelativePathWhenTargetMissing()
+    {
+        string lnkSubDir = Path.Combine(_tempDir, "shortcuts");
+        Directory.CreateDirectory(lnkSubDir);
+        string lnkFile = Path.Combine(lnkSubDir, "demo.lnk");
+
+        byte[] lnkBytes = BuildSyntheticLnk(
+            unicodeLinkInfo: false,
+            unicodeStrings: true,
+            includeIdList: false,
+            localBasePath: null,
+            commonPathSuffix: null,
+            networkShareName: null,
+            description: null,
+            relativePath: @"..\bin\tool.exe",
+            workingDirectory: null,
+            arguments: null,
+            iconLocation: null,
+            envVariableTarget: null);
+
+        File.WriteAllBytes(lnkFile, lnkBytes);
+
+        bool ok = BinaryShellLinkParser.TryParseFile(lnkFile, out ParsedShellLink? parsed);
+
+        Assert.True(ok);
+        Assert.NotNull(parsed);
+        string expected = Path.GetFullPath(Path.Combine(_tempDir, "bin", "tool.exe"));
+        Assert.Equal(expected, parsed.TargetPath);
+    }
+
+    [Fact]
+    public void BinaryShellLinkParser_RejectsCorruptTruncatedAndOversizedInputsSafely()
+    {
+        Assert.False(BinaryShellLinkParser.TryParse(ReadOnlySpan<byte>.Empty, out _));
+        Assert.False(BinaryShellLinkParser.TryParse(new byte[32], out _));
+
+        // Wrong HeaderSize
+        byte[] badHeaderSize = BuildMinimalValidHeader(0u);
+        BinaryPrimitives.WriteUInt32LittleEndian(badHeaderSize.AsSpan(0, 4), 0x40u);
+        Assert.False(BinaryShellLinkParser.TryParse(badHeaderSize, out _));
+
+        // Wrong LinkCLSID
+        byte[] badClsid = BuildMinimalValidHeader(0u);
+        badClsid[4] ^= 0xFF;
+        Assert.False(BinaryShellLinkParser.TryParse(badClsid, out _));
+
+        // Truncated IDList
+        byte[] truncatedIdList = BuildMinimalValidHeader(0x01u);
+        byte[] truncatedIdPayload = new byte[truncatedIdList.Length + 4];
+        truncatedIdList.CopyTo(truncatedIdPayload, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(truncatedIdPayload.AsSpan(76, 2), 500);
+        Assert.False(BinaryShellLinkParser.TryParse(truncatedIdPayload, out _));
+
+        // Truncated StringData
+        byte[] truncatedString = BuildMinimalValidHeader(0x20u | 0x80u);
+        byte[] truncatedStrPayload = new byte[truncatedString.Length + 4];
+        truncatedString.CopyTo(truncatedStrPayload, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(truncatedStrPayload.AsSpan(76, 2), 100);
+        Assert.False(BinaryShellLinkParser.TryParse(truncatedStrPayload, out _));
+
+        // Missing file and oversized file
+        Assert.False(BinaryShellLinkParser.TryParseFile(Path.Combine(_tempDir, "missing.lnk"), out _));
+        string hugeFile = Path.Combine(_tempDir, "oversized.lnk");
+        using (var fs = new FileStream(hugeFile, FileMode.Create, FileAccess.Write))
+        {
+            fs.SetLength(BinaryShellLinkParser.MaxLnkFileBytes + 1024);
+        }
+
+        Assert.False(BinaryShellLinkParser.TryParseFile(hugeFile, out _));
+    }
+
+    // =========================================================================
+    // Ghost Registry Detection & Command Path Extraction Tests
+    // =========================================================================
+
+    [Fact]
+    public void ExtractExecutablePath_ParsesQuotedUnquotedIconIndexAndArguments()
+    {
+        Assert.Null(LiveAnchorCollector.ExtractExecutablePath(null));
+        Assert.Null(LiveAnchorCollector.ExtractExecutablePath("   "));
+
+        Assert.Equal(
+            @"C:\Program Files\Contoso App\unins000.exe",
+            LiveAnchorCollector.ExtractExecutablePath("\"C:\\Program Files\\Contoso App\\unins000.exe\" /SILENT"));
+
+        Assert.Equal(
+            @"C:\Program Files\Contoso App\app.exe",
+            LiveAnchorCollector.ExtractExecutablePath("\"C:\\Program Files\\Contoso App\\app.exe\",0"));
+
+        Assert.Equal(
+            @"C:\Program Files\Contoso App\app.exe",
+            LiveAnchorCollector.ExtractExecutablePath(@"C:\Program Files\Contoso App\app.exe,-101"));
+
+        Assert.Equal(
+            @"C:\Program Files\Contoso App\setup.exe",
+            LiveAnchorCollector.ExtractExecutablePath(@"C:\Program Files\Contoso App\setup.exe /uninstall /quiet"));
+
+        Assert.Equal(
+            @"C:\Program Files\Contoso App\app.exe",
+            LiveAnchorCollector.ExtractExecutablePath(@"C:\Program Files\Contoso App\app.exe"));
+    }
+
+    [Fact]
+    public void EvaluateGhostStatus_DetectsMissingTargetsWithoutFalsePositiveOnPureMsiexec()
+    {
+        var existingDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"C:\Program Files\ExistingApp",
+        };
+        var existingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"C:\Program Files\IconOnlyApp\app.exe",
+        };
+
+        // 1. Missing InstallLocation + missing DisplayIcon/UninstallString binary -> Ghost
+        Assert.True(LiveAnchorCollector.EvaluateGhostStatus(
+            @"C:\Program Files\DeletedApp",
+            @"C:\Program Files\DeletedApp\app.exe,0",
+            "\"C:\\Program Files\\DeletedApp\\unins000.exe\" /SILENT",
+            existingDirs.Contains,
+            existingFiles.Contains));
+
+        // 2. Empty InstallLocation + missing non-msiexec UninstallString -> Ghost
+        Assert.True(LiveAnchorCollector.EvaluateGhostStatus(
+            null,
+            null,
+            @"C:\Program Files\DeletedApp\uninstall.exe /S",
+            existingDirs.Contains,
+            existingFiles.Contains));
+
+        // 3. Existing InstallLocation -> NOT Ghost
+        Assert.False(LiveAnchorCollector.EvaluateGhostStatus(
+            @"C:\Program Files\ExistingApp",
+            @"C:\Program Files\ExistingApp\missing.ico,0",
+            null,
+            existingDirs.Contains,
+            existingFiles.Contains));
+
+        // 4. Missing InstallLocation but existing DisplayIcon binary -> NOT Ghost
+        Assert.False(LiveAnchorCollector.EvaluateGhostStatus(
+            @"C:\Program Files\MovedOldPath",
+            "\"C:\\Program Files\\IconOnlyApp\\app.exe\",0",
+            null,
+            existingDirs.Contains,
+            existingFiles.Contains));
+
+        // 5. Pure msiexec.exe with empty InstallLocation and no DisplayIcon -> NOT Ghost
+        Assert.False(LiveAnchorCollector.EvaluateGhostStatus(
+            "",
+            null,
+            @"C:\Windows\System32\msiexec.exe /X{11111111-2222-3333-4444-555555555555}",
+            existingDirs.Contains,
+            existingFiles.Contains));
+
+        Assert.False(LiveAnchorCollector.EvaluateGhostStatus(
+            null,
+            null,
+            "MsiExec.exe /I{11111111-2222-3333-4444-555555555555}",
+            existingDirs.Contains,
+            existingFiles.Contains));
+    }
+
+    // =========================================================================
+    // LiveAnchorMap Index & Path Matching Tests
+    // =========================================================================
+
+    [Fact]
+    public void LiveAnchorMap_BuildsIndexesAndMatchesExactAndAncestorPathsWithSegmentBoundaries()
+    {
+        var anchors = new List<LiveAnchorRecord>
+        {
+            new(
+                AnchorId: "anc_app_1",
+                Kind: AnchorKind.Win32RegistryUninstall,
+                DisplayName: "Contoso App",
+                Publisher: "Contoso",
+                Version: "2.1.0",
+                InstallPath: @"C:\Program Files\ContosoApp\",
+                ExecutablePath: @"C:\Program Files\ContosoApp\bin\contoso.exe",
+                IsRunning: true,
+                IsGhostRegistry: false),
+            new(
+                AnchorId: "anc_ghost_1",
+                Kind: AnchorKind.Win32RegistryUninstall,
+                DisplayName: "Legacy Ghost Tool",
+                Publisher: "Contoso",
+                Version: "1.0.0",
+                InstallPath: @"C:\Program Files\LegacyGhost",
+                ExecutablePath: null,
+                IsRunning: false,
+                IsGhostRegistry: true),
+        };
+
+        LiveAnchorMap map = LiveAnchorMap.Build(anchors);
+
+        Assert.Equal(2, map.Anchors.Count);
+        Assert.Single(map.GhostEntries);
+        Assert.Equal("anc_ghost_1", map.GhostEntries[0].AnchorId);
+        Assert.Contains(@"C:\Program Files\ContosoApp\bin", map.ActiveProcessDirectories);
+        Assert.True(map.ByNormalizedInstallPath.ContainsKey(@"c:\program files\contosoapp"));
+
+        // Exact and nested child path match
+        Assert.True(map.TryMatchPath(@"C:\Program Files\ContosoApp", out LiveAnchorRecord? exactMatch));
+        Assert.NotNull(exactMatch);
+        Assert.Equal("anc_app_1", exactMatch.AnchorId);
+
+        Assert.True(map.TryMatchPath("c:/program files/contosoapp/cache/temp.bin", out LiveAnchorRecord? childMatch));
+        Assert.NotNull(childMatch);
+        Assert.Equal("anc_app_1", childMatch.AnchorId);
+
+        // Segment boundary must NOT falsely match ContosoApp2
+        Assert.False(map.TryMatchPath(@"C:\Program Files\ContosoApp2\cache\temp.bin", out _));
+        Assert.False(map.TryMatchPath(@"D:\Unrelated\Folder", out _));
+
+        // Exact executable match MUST take precedence over shared install-directory ancestor!
+        var sharedDirMap = LiveAnchorMap.Build(new[]
+        {
+            new LiveAnchorRecord("anc_a", AnchorKind.Win32RegistryUninstall, "Tool A", null, null,
+                @"C:\Program Files\SharedSuite", @"C:\Program Files\SharedSuite\a.exe"),
+            new LiveAnchorRecord("anc_b", AnchorKind.RunningProcess, "Tool B", null, null,
+                @"C:\Program Files\SharedSuite", @"C:\Program Files\SharedSuite\b.exe", IsRunning: true),
+        });
+        Assert.True(sharedDirMap.TryMatchPath(@"C:\Program Files\SharedSuite\b.exe", out LiveAnchorRecord? exeMatch));
+        Assert.Equal("anc_b", exeMatch!.AnchorId);
+    }
+
+    // =========================================================================
+    // Live Integration Test
+    // =========================================================================
+
+    [Fact]
+    public async Task LiveAnchorCollector_CollectsLiveAnchorsWithCurrentProcessAndUniqueIdsWithinBudget()
+    {
+        var collector = new LiveAnchorCollector();
+        Assert.Equal("V4LiveAnchorCollector", collector.Name);
+
+        var sw = Stopwatch.StartNew();
+        IReadOnlyList<LiveAnchorRecord> anchors = await collector.CollectAnchorsAsync(CancellationToken.None);
+        sw.Stop();
+
+        _output.WriteLine($"LiveAnchorCollector collected {anchors.Count} anchors in {sw.ElapsedMilliseconds} ms.");
+
+        Assert.NotEmpty(anchors);
+        Assert.All(anchors, a =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(a.AnchorId));
+            Assert.False(string.IsNullOrWhiteSpace(a.DisplayName));
+        });
+
+        int uniqueIdCount = anchors.Select(a => a.AnchorId).Distinct(StringComparer.Ordinal).Count();
+        Assert.Equal(anchors.Count, uniqueIdCount);
+
+        string? currentExe = Environment.ProcessPath;
+        Assert.False(string.IsNullOrWhiteSpace(currentExe));
+        string normalizedCurrentExe = LiveAnchorMap.NormalizePath(currentExe);
+
+        Assert.Contains(anchors, a =>
+            a.IsRunning &&
+            !string.IsNullOrWhiteSpace(a.ExecutablePath) &&
+            string.Equals(
+                LiveAnchorMap.NormalizePath(a.ExecutablePath),
+                normalizedCurrentExe,
+                StringComparison.OrdinalIgnoreCase));
+
+        Assert.True(
+            sw.ElapsedMilliseconds < 5000,
+            $"LiveAnchorCollector took {sw.ElapsedMilliseconds} ms, exceeding 5000 ms CI budget.");
+    }
+
+    // =========================================================================
+    // Synthetic MS-SHLLINK Binary Builder
+    // =========================================================================
+
+    private static byte[] BuildMinimalValidHeader(uint linkFlags)
+    {
+        byte[] header = new byte[0x4C];
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x00, 4), 0x4Cu);
+        var clsid = new Guid(0x00021401u, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+        clsid.TryWriteBytes(header.AsSpan(0x04, 16));
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x14, 4), linkFlags);
+        return header;
+    }
+
+    private static byte[] BuildSyntheticLnk(
+        bool unicodeLinkInfo,
+        bool unicodeStrings,
+        bool includeIdList,
+        string? localBasePath,
+        string? commonPathSuffix,
+        string? networkShareName,
+        string? description,
+        string? relativePath,
+        string? workingDirectory,
+        string? arguments,
+        string? iconLocation,
+        string? envVariableTarget,
+        bool omitUnicodeInEnvBlock = false)
+    {
+        uint flags = 0;
+        if (includeIdList) flags |= 0x01u;
+        bool hasLinkInfo = localBasePath != null || commonPathSuffix != null || networkShareName != null;
+        if (hasLinkInfo) flags |= 0x02u;
+        if (description != null) flags |= 0x04u;
+        if (relativePath != null) flags |= 0x08u;
+        if (workingDirectory != null) flags |= 0x10u;
+        if (arguments != null) flags |= 0x20u;
+        if (iconLocation != null) flags |= 0x40u;
+        if (unicodeStrings) flags |= 0x80u;
+
+        using var ms = new MemoryStream();
+        ms.Write(BuildMinimalValidHeader(flags));
+
+        if (includeIdList)
+        {
+            byte[] dummyIdList = new byte[] { 0x04, 0x00, 0x14, 0x00, 0x1F, 0x50 };
+            Span<byte> sizeBuf = stackalloc byte[2];
+            BinaryPrimitives.WriteUInt16LittleEndian(sizeBuf, (ushort)dummyIdList.Length);
+            ms.Write(sizeBuf);
+            ms.Write(dummyIdList);
+        }
+
+        if (hasLinkInfo)
+        {
+            ms.Write(BuildLinkInfo(unicodeLinkInfo, localBasePath, commonPathSuffix, networkShareName));
+        }
+
+        WriteStringDataIfPresent(ms, description, unicodeStrings);
+        WriteStringDataIfPresent(ms, relativePath, unicodeStrings);
+        WriteStringDataIfPresent(ms, workingDirectory, unicodeStrings);
+        WriteStringDataIfPresent(ms, arguments, unicodeStrings);
+        WriteStringDataIfPresent(ms, iconLocation, unicodeStrings);
+
+        if (!string.IsNullOrEmpty(envVariableTarget))
+        {
+            byte[] envBlock = new byte[0x314];
+            BinaryPrimitives.WriteUInt32LittleEndian(envBlock.AsSpan(0, 4), 0x314u);
+            BinaryPrimitives.WriteUInt32LittleEndian(envBlock.AsSpan(4, 4), 0xA0000001u);
+
+            byte[] ansiBytes = Encoding.ASCII.GetBytes(envVariableTarget);
+            ansiBytes.AsSpan(0, Math.Min(ansiBytes.Length, 259)).CopyTo(envBlock.AsSpan(8));
+
+            if (!omitUnicodeInEnvBlock)
+            {
+                byte[] uniBytes = Encoding.Unicode.GetBytes(envVariableTarget);
+                uniBytes.AsSpan(0, Math.Min(uniBytes.Length, 518)).CopyTo(envBlock.AsSpan(268));
+            }
+
+            ms.Write(envBlock);
+        }
+
+        // TerminalBlock
+        ms.Write(new byte[4]);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildLinkInfo(
+        bool unicode,
+        string? localBasePath,
+        string? commonPathSuffix,
+        string? networkShareName)
+    {
+        uint headerSize = unicode ? 0x24u : 0x1Cu;
+        uint linkInfoFlags = 0u;
+        if (localBasePath != null) linkInfoFlags |= 0x01u;
+        if (networkShareName != null) linkInfoFlags |= 0x02u;
+
+        using var body = new MemoryStream();
+        uint localOffset = 0u;
+        uint localUnicodeOffset = 0u;
+        uint netOffset = 0u;
+        uint suffixOffset = 0u;
+        uint suffixUnicodeOffset = 0u;
+
+        if (localBasePath != null)
+        {
+            if (unicode)
+            {
+                localUnicodeOffset = headerSize + (uint)body.Position;
+                body.Write(Encoding.Unicode.GetBytes(localBasePath + '\0'));
+            }
+            else
+            {
+                localOffset = headerSize + (uint)body.Position;
+                body.Write(Encoding.ASCII.GetBytes(localBasePath + '\0'));
+            }
+        }
+
+        if (networkShareName != null)
+        {
+            netOffset = headerSize + (uint)body.Position;
+            byte[] netBytes = Encoding.ASCII.GetBytes(networkShareName + '\0');
+            uint netSize = 0x14u + (uint)netBytes.Length;
+            byte[] netHeader = new byte[0x14];
+            BinaryPrimitives.WriteUInt32LittleEndian(netHeader.AsSpan(0x00, 4), netSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(netHeader.AsSpan(0x04, 4), 0x02u);
+            BinaryPrimitives.WriteUInt32LittleEndian(netHeader.AsSpan(0x08, 4), 0x14u);
+            BinaryPrimitives.WriteUInt32LittleEndian(netHeader.AsSpan(0x10, 4), 0x00020000u);
+            body.Write(netHeader);
+            body.Write(netBytes);
+        }
+
+        string suffixValue = commonPathSuffix ?? string.Empty;
+        if (unicode)
+        {
+            suffixUnicodeOffset = headerSize + (uint)body.Position;
+            body.Write(Encoding.Unicode.GetBytes(suffixValue + '\0'));
+        }
+        else
+        {
+            suffixOffset = headerSize + (uint)body.Position;
+            body.Write(Encoding.ASCII.GetBytes(suffixValue + '\0'));
+        }
+
+        uint totalSize = headerSize + (uint)body.Length;
+        byte[] header = new byte[headerSize];
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x00, 4), totalSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x04, 4), headerSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x08, 4), linkInfoFlags);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x10, 4), localOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x14, 4), netOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x18, 4), suffixOffset);
+
+        if (unicode)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x1C, 4), localUnicodeOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x20, 4), suffixUnicodeOffset);
+        }
+
+        byte[] result = new byte[totalSize];
+        header.CopyTo(result, 0);
+        body.ToArray().CopyTo(result, (int)headerSize);
+        return result;
+    }
+
+    private static void WriteStringDataIfPresent(MemoryStream ms, string? value, bool unicode)
+    {
+        if (value == null)
+        {
+            return;
+        }
+
+        Span<byte> lenBuf = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(lenBuf, (ushort)value.Length);
+        ms.Write(lenBuf);
+        byte[] payload = unicode ? Encoding.Unicode.GetBytes(value) : Encoding.ASCII.GetBytes(value);
+        ms.Write(payload);
+    }
+}
