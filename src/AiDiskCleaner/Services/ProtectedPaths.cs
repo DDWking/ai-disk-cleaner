@@ -1,5 +1,3 @@
-using AiDiskCleaner.Models;
-
 namespace AiDiskCleaner.Services;
 
 /// <summary>某个路径的防护结论。</summary>
@@ -29,14 +27,6 @@ public readonly record struct PathGuardResult(PathGuard Guard, string Reason, st
 /// </summary>
 public static class ProtectedPaths
 {
-    /// <summary>旧口径：磁盘根下这些名字永远不删（保持既有行为）。</summary>
-    private static readonly string[] LegacyProtectedNames =
-    {
-        "windows", "system32", "syswow64", "system volume information",
-        "$mft", "$logfile", "$volume", "$attrdef", "$bitmap", "$boot",
-        "$badclus", "$secure", "$upcase", "$extend", "pagefile.sys",
-        "hiberfil.sys", "swapfile.sys", "bootmgr",
-    };
 
     /// <summary>路径里任意一段命中即硬拦截的目录名（不区分大小写）。</summary>
     private static readonly string[] BlockedSegments =
@@ -69,10 +59,6 @@ public static class ProtectedPaths
 
     /// <summary>
     /// `C:\Windows\` 下**任何深度**都硬拦截的子目录。
-    ///
-    /// 这几个以前只写在 <see cref="KnownPaths"/> 的显示名里（「Windows 安装缓存（别乱删）」），
-    /// 并没有真的拦住 —— 结果界面上的名字说别删，实际却能勾、能删。
-    /// 现在按真实状态拦住，名字和资格就一致了。
     /// </summary>
     private static readonly string[] BlockedWindowsSubdirs =
     {
@@ -81,54 +67,6 @@ public static class ProtectedPaths
 
     /// <summary>任意深度都硬拦截的独特目录名（不放在 BlockedSegments 里的是为了避免误伤同名普通目录）。</summary>
     private static readonly string[] BlockedAnywhereSegments = { "windowsapps" };
-
-    /// <summary>
-    /// **清理资格的唯一判据**：能不能进「可操作的清理候选」。
-    ///
-    /// 以前清理列表用 <see cref="IsProtectedEntry"/>（老口径），删除时用 <see cref="Classify"/>，
-    /// 两套不一致，于是出现两种坏情况：
-    /// <list type="bullet">
-    /// <item>界面能勾选，点确认时被拦（「系统还原点」）；</item>
-    /// <item>名字写着别删，实际既没拦住也没提示（「Windows 安装缓存」）。</item>
-    /// </list>
-    /// 这里把两边合成一处：**清理列表只收真正能删的东西**。
-    /// 方向永远是收窄，不会让原本不能删的变得能删。
-    /// </summary>
-    public static bool IsCleanupBlocked(FileEntry? e)
-    {
-        if (e == null) return true;
-        if (IsProtectedEntry(e)) return true;
-        return Classify(e.FullPath).Guard == PathGuard.Blocked;
-    }
-
-    /// <summary>路径是否属于「只读、不进清理候选」的位置，并给出原因（文件浏览器里用锁图标展示）。</summary>
-    public static string CleanupBlockReason(FileEntry? e)
-    {
-        if (e == null) return "路径无效";
-        var byPath = Classify(e.FullPath);
-        if (byPath.Guard == PathGuard.Blocked) return byPath.Reason;
-        if (IsProtectedEntry(e)) return "受保护的位置";
-        return "";
-    }
-
-    /// <summary>
-    /// 老口径的条目级保护。CleanAnalyzer 依赖它，行为必须保持原样。
-    /// </summary>
-    public static bool IsProtectedEntry(FileEntry? e)
-    {
-        if (e == null) return true;
-        if (e.IsFilesGroup) return true;
-        if (e.Parent == null) return true; // 盘符根
-        string name = (e.Name ?? "").TrimEnd('\\');
-        if (LegacyProtectedNames.Contains(name, StringComparer.OrdinalIgnoreCase)) return true;
-        string path = (e.FullPath ?? "").Replace('/', '\\');
-        var parts = path.Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length >= 2 && parts[1].Equals("Windows", StringComparison.OrdinalIgnoreCase)
-            && parts.Length <= 3)
-            return true;
-        if (name.StartsWith('$') && e.Parent?.Parent == null) return true;
-        return false;
-    }
 
     /// <summary>把路径切成段（去掉盘符）。</summary>
     public static string[] Segments(string path)

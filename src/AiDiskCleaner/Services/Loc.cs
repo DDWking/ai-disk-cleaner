@@ -1,4 +1,3 @@
-using AiDiskCleaner.Models;
 using UninstallTools.Junk.Confidence;
 
 namespace AiDiskCleaner.Services;
@@ -423,28 +422,6 @@ public static class Loc
             ? $"{recycled:N0} of {total:N0} moved to Recycle Bin · freed about {freed}"
             : $"已移入回收站 {recycled:N0} / {total:N0} 项 · 释放约 {freed}";
 
-    /// <summary>按结局分组的明细行：原因 · 条数 · 前几个名字。</summary>
-    public static string DeleteResultGroup(DeletionOutcome outcome, int count, string names)
-    {
-        string label = outcome switch
-        {
-            DeletionOutcome.NotFound => IsEn ? "already gone" : "已经不在了",
-            DeletionOutcome.PathChanged => IsEn ? "path changed" : "路径已变化",
-            DeletionOutcome.Modified => IsEn ? "changed since scan" : "扫描后被改过",
-            DeletionOutcome.AccessDenied => IsEn ? "no permission" : "权限不足",
-            DeletionOutcome.Protected => IsEn ? "protected" : "受保护",
-            DeletionOutcome.InUse => IsEn ? "in use" : "正在使用",
-            DeletionOutcome.SkippedByUser => IsEn ? "skipped" : "已跳过",
-            DeletionOutcome.RedundantChild => IsEn ? "already covered by parent" : "父目录已包含",
-            DeletionOutcome.Failed => IsEn ? "failed" : "失败",
-            DeletionOutcome.Recycled => IsEn ? "deleted" : "已删除",
-            _ => DeletionText.Outcome(outcome),
-        };
-        return IsEn
-            ? $"{label} ({count:N0}): {names}"
-            : $"{label}（{count:N0}）：{names}";
-    }
-
     /// <summary>预检摘要：确认框里告诉用户「这一批里有多少项其实删不了/要小心」。</summary>
     public static string DeletePreflightNote(int ready, int blocked, int missing, int changed, int inUse, int sensitive)
     {
@@ -468,21 +445,6 @@ public static class Loc
     public static string MoreFiles(int n) => IsEn ? $"+ {n:N0} more files" : $"还有 {n:N0} 个文件";
     public static string FilesIn(int n, string path) =>
         IsEn ? $"{n:N0} files in {path}" : $"{n:N0} 个文件在 {path}";
-    public static string PropBody(FileEntry e)
-    {
-        var lines = new[]
-        {
-            e.FullPath,
-            "",
-            (IsEn ? "Size: " : "大小：") + FileEntry.FormatSize(e.Size),
-            (IsEn ? "Allocated: " : "分配：") + FileEntry.FormatSize(e.Allocated),
-            e.IsDirectory
-                ? FileDirCount(e.FileCount, e.FolderCount)
-                : (IsEn ? "Type: " : "类型：") + e.Category,
-            e.Modified == DateTime.MinValue ? "" : (IsEn ? "Modified: " : "修改：") + e.ModifiedText,
-        };
-        return string.Join(Environment.NewLine, lines.Where(s => s != null));
-    }
 
 
     /// <summary>2.11：这一页的语义是「按文件夹删除」，不再是「整理」。</summary>
@@ -836,9 +798,6 @@ public static class Loc
     public static string OrganizeIntro => IsEn
         ? "Locally decidable folders are already named. Only what stays unknown needs AI."
         : "本地能判断的已经认出来了；剩下看不出来的才需要 AI。";
-    public static string OrganizeTotals(int objects, long bytes) => IsEn
-        ? $"{objects:N0} folders · {FileEntry.FormatSize(bytes)}"
-        : $"{objects:N0} 个文件夹 · {FileEntry.FormatSize(bytes)}";
 
     public static string OrganizeIdentifyAll => IsEn ? "Identify these folders" : "识别这些文件夹";
     public static string OrganizeIdentifyScope(int count) => IsEn

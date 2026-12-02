@@ -170,7 +170,7 @@ public sealed class AppUninstallItem : INotifyPropertyChanged
     public ImageSource? Icon { get; set; }
     public ApplicationUninstallerEntry? Entry { get; set; }
 
-    public string SizeText => SizeBytes <= 0 ? "—" : FileEntry.FormatSize(SizeBytes);
+    public string SizeText => SizeBytes <= 0 ? "—" : AiDiskCleaner.ViewModels.FormatSizeHelper.FormatBytes(SizeBytes);
 
     /// <summary>
     /// 占用那一格：只写数字（或「未知」）。来源进悬停，不占格子 ——
@@ -265,10 +265,10 @@ public sealed class AppUninstallItem : INotifyPropertyChanged
         ? ""
         : string.Join(Environment.NewLine, new[]
         {
-            Loc.FootprintInstall(FileEntry.FormatSize(_installDirBytes)),
-            Loc.FootprintUserData(FileEntry.FormatSize(_userDataBytes)),
-            Loc.FootprintCache(FileEntry.FormatSize(_cacheBytes)),
-            Loc.FootprintReclaimable(FileEntry.FormatSize(ReclaimableBytes)),
+            Loc.FootprintInstall(AiDiskCleaner.ViewModels.FormatSizeHelper.FormatBytes(_installDirBytes)),
+            Loc.FootprintUserData(AiDiskCleaner.ViewModels.FormatSizeHelper.FormatBytes(_userDataBytes)),
+            Loc.FootprintCache(AiDiskCleaner.ViewModels.FormatSizeHelper.FormatBytes(_cacheBytes)),
+            Loc.FootprintReclaimable(AiDiskCleaner.ViewModels.FormatSizeHelper.FormatBytes(ReclaimableBytes)),
         });
 
     private void NotifyFootprint()

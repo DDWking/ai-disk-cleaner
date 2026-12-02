@@ -68,7 +68,7 @@ public static class BcuUninstallService
         // 实测依据：本机 mstsc 那条 `Microsoft® Windows® Operating System` 的
         // BCU SystemComponent/IsProtected 都是 false，但卸装命令与安装位置都在 C:\Windows 下。
         bool inbox = false;
-        try { inbox = AppRecommendationService.IsInboxComponent(e.UninstallString, e.InstallLocation); }
+        try { inbox = IsInboxComponent(e.UninstallString, e.InstallLocation); }
         catch (Exception ex) { AppLog.Record("Uninstall", ex, "inbox component check"); }
         int group = e.IsProtected ? 3 : feature ? 2 : steam ? 1 : 0;
         string pub = e.PublisherTrimmed ?? "";
@@ -235,4 +235,36 @@ public static class BcuUninstallService
         }
         return (ok, fail);
     }
+
+    private static bool IsInboxComponent(string? uninstallString, string? installLocation)
+    {
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
+        if (win.Length == 0) return false;
+        string exe = UninstallExecutable(uninstallString);
+        if (exe.Length > 0 && IsPathWithin(exe, win)) return true;
+        string location = NormalizePath(installLocation);
+        return location.Length > 0 && IsPathWithin(location, win);
+    }
+
+    private static string UninstallExecutable(string? command)
+    {
+        string s = (command ?? "").Trim();
+        if (s.Length == 0) return "";
+        if (s[0] == '"')
+        {
+            int end = s.IndexOf('"', 1);
+            return end > 1 ? s[1..end].Trim() : "";
+        }
+        int sp = s.IndexOf(' ');
+        return (sp > 0 ? s[..sp] : s).Trim();
+    }
+
+    private static string NormalizePath(string? path)
+        => (path ?? "").Trim().Trim('"').Replace('/', '\\').TrimEnd('\\');
+
+    private static bool IsPathWithin(string path, string location)
+        => path.Equals(location, StringComparison.OrdinalIgnoreCase)
+            || (path.Length > location.Length
+                && path.StartsWith(location, StringComparison.OrdinalIgnoreCase)
+                && path[location.Length] == '\\');
 }

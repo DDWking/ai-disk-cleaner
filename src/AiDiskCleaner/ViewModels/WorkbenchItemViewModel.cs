@@ -1,0 +1,59 @@
+using AiDiskCleaner.Core.Contracts;
+
+namespace AiDiskCleaner.ViewModels;
+
+public sealed class WorkbenchItemViewModel : ObservableObject
+{
+    private readonly Action<WorkbenchItemViewModel>? _onSelectionChanged;
+    private bool _isSelected = false;
+
+    public WorkbenchItemViewModel(DecisionCardV2 card, Action<WorkbenchItemViewModel>? onSelectionChanged = null)
+    {
+        Card = card ?? throw new ArgumentNullException(nameof(card));
+        _onSelectionChanged = onSelectionChanged;
+    }
+
+    public DecisionCardV2 Card { get; }
+    public string CardId => Card.CardId;
+    public string Title => Card.Title;
+    public string Subtitle => Card.EntitySubtitle;
+    public string Summary => Card.DeleteConsequenceSummary;
+    public string RecreationCost => Card.RecreationCostSummary;
+    public string? UncertaintyNote => Card.UncertaintyDisclosure;
+    public bool HasUncertaintyNote => !string.IsNullOrWhiteSpace(UncertaintyNote);
+    public string? ReviewerNote => Card.RedTeamVerdictNote;
+    public bool HasReviewerNote => !string.IsNullOrWhiteSpace(ReviewerNote);
+    public bool IsSafeDirectDelete => Card.Tier == RiskTier.T1SafeRegenerable && Card.RecommendedAction == ExecutorAction.DirectDelete;
+    public bool IsQuarantineReview => !IsSafeDirectDelete;
+    public bool IsOfflineRule => Card.IsDeterministicOfflineRule;
+    public string ActionBadgeText => IsSafeDirectDelete ? "安全清理" : "同卷隔离 7 天";
+    public string SourceBadgeText => IsOfflineRule ? "本地规则" : "AI 复核";
+    public long DisplayBytes => Card.ExclusiveFreeableBytes ?? Card.TotalAllocatedBytes;
+    public string DisplaySizeText => FormatSizeHelper.FormatBytes(DisplayBytes);
+    public string TotalSizeText => FormatSizeHelper.FormatBytes(Card.TotalAllocatedBytes);
+    public string ExclusiveSizeText => Card.ExclusiveFreeableBytes is { } ex ? FormatSizeHelper.FormatBytes(ex) : "含硬链接共享空间";
+    public string? HardlinkNoteText => Card.HardlinkSharedBytes > 0 ? $"硬链接共享 {FormatSizeHelper.FormatBytes(Card.HardlinkSharedBytes)}" : null;
+    public bool HasHardlinkNote => !string.IsNullOrEmpty(HardlinkNoteText);
+    public string? CloudNoteText => Card.CloudPlaceholderBytes > 0 ? $"云端占位 {FormatSizeHelper.FormatBytes(Card.CloudPlaceholderBytes)}" : null;
+    public bool HasCloudNote => !string.IsNullOrEmpty(CloudNoteText);
+    public IReadOnlyList<string> EvidenceBullets => Card.EvidenceBullets;
+    public IReadOnlyList<string> TargetPaths => Card.TargetPaths;
+    public string PrimaryPath => Card.TargetPaths.Count > 0 ? Card.TargetPaths[0] : string.Empty;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value)) _onSelectionChanged?.Invoke(this);
+        }
+    }
+}
+
+public sealed record KeptItemViewModel(
+    string CanonicalPath,
+    string DisplayName,
+    string SizeText,
+    string ReasonText,
+    string SourceText,
+    bool IsUserPersistedKeep);

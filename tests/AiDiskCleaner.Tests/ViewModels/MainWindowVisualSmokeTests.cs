@@ -1,0 +1,642 @@
+using System.IO;
+using System.Threading.Channels;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using AiDiskCleaner.Core;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Scan;
+using AiDiskCleaner.Core.Storage;
+using AiDiskCleaner.Services;
+using AiDiskCleaner.ViewModels;
+using Xunit;
+
+namespace AiDiskCleaner.Tests.ViewModels;
+
+public sealed class MainWindowVisualSmokeTests
+{
+    private static readonly string[] BannedCopyTokens =
+    [
+        "CWE",
+        "confidence",
+        "Tier ",
+        "score",
+        "DirectDelete",
+        "QuarantineAndPurgeAfter7Days",
+        "DecisionCardV2",
+        "ScanArena",
+    ];
+
+    [Fact]
+    public void MainWindow_renders_offscreen_light_dark_and_overlays_without_prechecked_items()
+    {
+        string? shotDir = Environment.GetEnvironmentVariable("DASHAOHUO_CAPTURE_UI_SHOTS");
+        bool captureShots = !string.IsNullOrWhiteSpace(shotDir);
+
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            using var harness = new VisualHarness(dispatcher);
+            MainWindow? window = null;
+            ThemeService.Apply(AppTheme.Light);
+
+            try
+            {
+                window = new MainWindow(harness.ViewModel)
+                {
+                    Width = 1240,
+                    Height = 740,
+                    Left = -10000,
+                    Top = -10000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                };
+                harness.BindWindow(window);
+
+                window.Show();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                harness.ViewModel.StartScanCommand.Execute(null);
+                PumpUntil(dispatcher, () => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 12, TimeSpan.FromSeconds(10));
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                Assert.True(window.IsUiReady);
+                Assert.Equal(12, harness.ViewModel.AllCount);
+                Assert.Equal(0, harness.ViewModel.SelectedCount);
+                Assert.Equal(2, harness.ViewModel.KeptCount);
+
+                harness.ViewModel.SelectedItem = harness.ViewModel.FilteredItems[0];
+                Assert.NotNull(harness.ViewModel.SelectedItem);
+
+                foreach (var item in harness.ViewModel.FilteredItems)
+                {
+                    Assert.False(item.IsSelected);
+                    AssertCleanChineseCopy(item.Title);
+                    AssertCleanChineseCopy(item.Subtitle);
+                    AssertCleanChineseCopy(item.Card.DeleteConsequenceSummary);
+                    AssertCleanChineseCopy(item.Card.RecreationCostSummary);
+                }
+
+                if (!captureShots) return;
+
+                Directory.CreateDirectory(shotDir!);
+
+                // 1. Light Master-Detail (first card selected in Inspector)
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "01_main_light.png"));
+
+                // 2. Dark Master-Detail
+                ThemeService.Apply(AppTheme.Dark);
+                window.ApplyThemeRefresh();
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "02_main_dark.png"));
+
+                // 3. Light Directory Tree (right pane ScanArena browser)
+                ThemeService.Apply(AppTheme.Light);
+                window.ApplyThemeRefresh();
+                harness.ViewModel.ToggleInspectorModeCommand.Execute(null);
+                PumpUntil(dispatcher, () => harness.ViewModel.IsTreeMode && harness.ViewModel.DirectoryBrowser.Children.Count > 0, TimeSpan.FromSeconds(5));
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "03_tree_light.png"));
+
+                // Switch back to Details mode before opening overlays
+                harness.ViewModel.ToggleInspectorModeCommand.Execute(null);
+
+                // 4. Light Quarantine Drawer (3 sample entries)
+                harness.ViewModel.OpenQuarantineDrawerCommand.Execute(null);
+                PumpUntil(dispatcher, () => harness.ViewModel.IsQuarantineDrawerOpen
+                    && !harness.ViewModel.QuarantineDrawer.IsBusy
+                    && harness.ViewModel.QuarantineDrawer.Entries.Count == 3, TimeSpan.FromSeconds(5));
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "04_quarantine_light.png"));
+
+                // 5. Dark Model Settings Modal
+                harness.ViewModel.CloseQuarantineDrawerCommand.Execute(null);
+                ThemeService.Apply(AppTheme.Dark);
+                window.ApplyThemeRefresh();
+                harness.ViewModel.OpenSettingsCommand.Execute(null);
+                PumpUntil(dispatcher, () => harness.ViewModel.IsSettingsDialogOpen, TimeSpan.FromSeconds(5));
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "05_settings_dark.png"));
+            }
+            finally
+            {
+                window?.Close();
+                ThemeService.Apply(AppTheme.Light);
+            }
+        });
+    }
+
+    private static void AssertCleanChineseCopy(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        foreach (string token in BannedCopyTokens)
+        {
+            Assert.DoesNotContain(token, text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static void CaptureWindowPng(Window window, Dispatcher dispatcher, string outputPath)
+    {
+        window.UpdateLayout();
+        PumpDispatcher(dispatcher, DispatcherPriority.Render);
+        PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+        const int width = 1240;
+        const int height = 740;
+        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+
+        var bgVisual = new DrawingVisual();
+        using (var dc = bgVisual.RenderOpen())
+        {
+            dc.DrawRectangle(ThemeService.Brush("Bg"), null, new Rect(0, 0, width, height));
+        }
+        rtb.Render(bgVisual);
+        rtb.Render(window);
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        using var stream = File.Create(outputPath);
+        encoder.Save(stream);
+    }
+
+    private static void PumpDispatcher(Dispatcher dispatcher, DispatcherPriority priority)
+    {
+        var frame = new DispatcherFrame();
+        dispatcher.BeginInvoke(priority, new DispatcherOperationCallback(_ =>
+        {
+            frame.Continue = false;
+            return null;
+        }), null);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void PumpUntil(Dispatcher dispatcher, Func<bool> predicate, TimeSpan timeout)
+    {
+        if (predicate()) return;
+        var deadline = DateTime.UtcNow + timeout;
+        while (!predicate())
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new TimeoutException($"WPF visual smoke condition timed out after {timeout.TotalSeconds:0.##}s.");
+            }
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(15), DispatcherPriority.Background, (_, _) =>
+            {
+                if (predicate() || DateTime.UtcNow >= deadline)
+                {
+                    frame.Continue = false;
+                }
+            }, dispatcher);
+            timer.Start();
+            try
+            {
+                Dispatcher.PushFrame(frame);
+            }
+            finally
+            {
+                timer.Stop();
+            }
+        }
+    }
+
+    private static class StaWpfHost
+    {
+        private static readonly Lazy<Dispatcher> DispatcherHost = new(StartHost, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        public static void Invoke(Action<Dispatcher> action)
+        {
+            Dispatcher dispatcher = Application.Current?.Dispatcher ?? DispatcherHost.Value;
+            Exception? captured = null;
+            dispatcher.Invoke(() =>
+            {
+                if (Application.Current is not null && !Application.Current.Resources.Contains("SearchHintText"))
+                {
+                    Application.Current.Resources["SearchHintText"] = "搜索路径 / 文件名";
+                }
+                try
+                {
+                    action(dispatcher);
+                }
+                catch (Exception ex)
+                {
+                    captured = ex;
+                }
+            });
+            if (captured is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captured).Throw();
+            }
+        }
+
+        private static Dispatcher StartHost()
+        {
+            using var ready = new ManualResetEventSlim(false);
+            Dispatcher? dispatcher = null;
+            var thread = new Thread(() =>
+            {
+                dispatcher = Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+                if (Application.Current is null)
+                {
+                    var app = new Application
+                    {
+                        ShutdownMode = ShutdownMode.OnExplicitShutdown,
+                    };
+                    ThemeService.Apply(AppTheme.Light);
+                    app.Resources["SearchHintText"] = "搜索路径 / 文件名";
+                }
+                ready.Set();
+                Dispatcher.Run();
+            });
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            ready.Wait();
+            return dispatcher!;
+        }
+    }
+
+    private sealed class VisualHarness : IDisposable
+    {
+        private readonly string _root = Directory.CreateTempSubdirectory("AiDiskCleaner_UiSmoke_").FullName;
+        private readonly InMemoryVolumeScanResult _scanResult;
+        private readonly SemanticAggregationResult _aggregation;
+        private readonly FastAiAnalysisResult _analysis;
+        private MainWindow? _window;
+
+        public VisualHarness(Dispatcher dispatcher)
+        {
+            Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+            Catalog.InitializeSchema();
+            var modelStore = new V4ModelConfigStore(Path.Combine(_root, "model"));
+            Assert.True(modelStore.Save(new SingleModelConfig("https://offline.invalid", "sk-offline-demo", "gpt-6.2-sol"), out _));
+
+            _scanResult = BuildSyntheticScan();
+            var cards = BuildRealisticCards();
+            var kept = BuildKeptItems();
+
+            const long gib = 1024L * 1024L * 1024L;
+            var accounting = new ZoneAccountingSummary(
+                Zone0ProtectedBytes: 245L * gib,
+                Zone1KnownRuleAndActiveBytes: 16L * gib + 512L * 1024 * 1024,
+                Zone2AiCandidateBytes: 24L * gib + 512L * 1024 * 1024,
+                Zone3MicroClusterBytes: 44L * gib,
+                TotalIndexedAllocatedBytes: 330L * gib);
+
+            _aggregation = new SemanticAggregationResult(
+                "scan-visual-c",
+                accounting,
+                cards.Where(static c => c.IsDeterministicOfflineRule).ToArray(),
+                kept,
+                [],
+                [],
+                [],
+                string.Empty,
+                0,
+                0);
+
+            _analysis = new FastAiAnalysisResult(
+                "scan-visual-c",
+                cards.Where(static c => !c.IsDeterministicOfflineRule).ToArray(),
+                [],
+                [],
+                UnifiedTokenUsage.Zero,
+                2,
+                2,
+                2,
+                120,
+                420);
+
+            ViewModel = new MainWorkbenchViewModel(
+                (_, progress, _) =>
+                {
+                    progress?.Report("正在快速构建磁盘内存目录树…");
+                    return Task.FromResult(_scanResult);
+                },
+                _ => Task.FromResult<IReadOnlyList<LiveAnchorRecord>>([]),
+                (scanId, _, _, _, _, _) => Task.FromResult(_aggregation with { ScanId = scanId }),
+                new FakeAnalyzer(_analysis),
+                new FakeExecutor(),
+                new FakeVault(),
+                Catalog,
+                modelStore,
+                new FakeLlm(),
+                new WpfUiDispatcher(),
+                () =>
+                [
+                    new DriveOptionItem("C:\\", "本地磁盘 (C:)", "NTFS", 512L * gib, 148L * gib, "", 0.71),
+                    new DriveOptionItem("D:\\", "工作数据 (D:)", "NTFS", 1024L * gib, 460L * gib, "", 0.55),
+                ],
+                _ => { },
+                _ => new RevealResult(RevealKind.OpenedDirectory, "", ""),
+                () => ThemeService.CurrentTheme == AppTheme.Dark,
+                dark =>
+                {
+                    ThemeService.Apply(dark ? AppTheme.Dark : AppTheme.Light);
+                    _window?.ApplyThemeRefresh();
+                });
+        }
+
+        public MainWorkbenchViewModel ViewModel { get; }
+        public SqliteCatalogStore Catalog { get; }
+
+        public void BindWindow(MainWindow window) => _window = window;
+
+        public void Dispose()
+        {
+            SqliteCatalogStore.ClearConnectionPools();
+            try { Directory.Delete(_root, recursive: true); } catch (DirectoryNotFoundException) { }
+        }
+
+        private static InMemoryVolumeScanResult BuildSyntheticScan()
+        {
+            const long gib = 1024L * 1024L * 1024L;
+            const long mib = 1024L * 1024L;
+            var arena = new ScanArena("VOL-C", "C:", "C:\\");
+            int root = arena.AddRootNode();
+
+            int usersDir = AddDir(arena, root, 100, "Users");
+            int adminDir = AddDir(arena, usersDir, 101, "Admin");
+            int appDataDir = AddDir(arena, adminDir, 102, "AppData");
+            int localDir = AddDir(arena, appDataDir, 103, "Local");
+            int npmDir = AddDir(arena, localDir, 104, "npm-cache");
+            AddFile(arena, npmDir, 105, "cacache-bundle.bin", 3L * gib + 220 * mib);
+            int tempDir = AddDir(arena, localDir, 106, "Temp");
+            AddFile(arena, tempDir, 107, "build-staging.tmp", 1L * gib + 420 * mib);
+
+            int docsDir = AddDir(arena, adminDir, 108, "Documents");
+            int wechatDir = AddDir(arena, docsDir, 109, "WeChat Files");
+            int wechatCache = AddDir(arena, wechatDir, 110, "Cache");
+            AddFile(arena, wechatCache, 111, "media-cache.dat", 4L * gib + 640 * mib);
+
+            int modelsDir = AddDir(arena, adminDir, 112, "Models");
+            AddFile(arena, modelsDir, 113, "qwen2.5-14b-q4.gguf", 8L * gib + 920 * mib);
+
+            int progDataDir = AddDir(arena, root, 120, "ProgramData");
+            int nvidiaDir = AddDir(arena, progDataDir, 121, "NVIDIA Corporation");
+            int downloaderDir = AddDir(arena, nvidiaDir, 122, "Downloader");
+            AddFile(arena, downloaderDir, 123, "driver-archive.exe", 2L * gib + 940 * mib);
+            int pkgCacheDir = AddDir(arena, progDataDir, 124, "Package Cache");
+            AddFile(arena, pkgCacheDir, 125, "vs_installer_cache.cab", 1L * gib + 930 * mib);
+
+            int progFilesDir = AddDir(arena, root, 130, "Program Files");
+            AddFile(arena, progFilesDir, 131, "visualstudio-core.pak", 98L * gib);
+
+            int windowsDir = AddDir(arena, root, 140, "Windows");
+            int softDistDir = AddDir(arena, windowsDir, 141, "SoftwareDistribution");
+            int downloadDir = AddDir(arena, softDistDir, 142, "Download");
+            AddFile(arena, downloadDir, 143, "cumulative-update.esd", 1L * gib + 840 * mib);
+            AddFile(arena, windowsDir, 144, "WinSxS.dat", 42L * gib);
+
+            AddFile(arena, root, 150, "hiberfil.sys", 16L * gib);
+
+            arena.ComputeRollups();
+            var reconciliation = new VolumeReconciliation("VOL-C", "C:", 512L * gib, 364L * gib, 148L * gib, 330L * gib, 34L * gib, 0);
+            var snapshot = new VolumeScanSnapshot("scan-visual-c", reconciliation, "NTFS", ScanTierMode.MftPrivileged,
+                0, 0, DateTimeOffset.UtcNow, arena.BuildRootAndTopNodes(static index => index, 16), []) { HasCompleteNodeIndex = true };
+            return new InMemoryVolumeScanResult(snapshot, arena);
+        }
+
+        private static int AddDir(ScanArena arena, int parentIndex, ulong frn, string name)
+        {
+            int slot = arena.GetOrAddFileSlot(frn, 0, true, true, 0, 0, 0, 0, 0, 0x10, 0, 1, true, false, false, false);
+            return arena.AddTreeLink(parentIndex, slot, name);
+        }
+
+        private static void AddFile(ScanArena arena, int parentIndex, ulong frn, string name, long bytes)
+        {
+            int slot = arena.GetOrAddFileSlot(frn, 0, true, false, bytes, bytes, 0, 0, 0, 0, 0, 1, true, false, false, false);
+            arena.AddTreeLink(parentIndex, slot, name);
+        }
+
+        private static IReadOnlyList<DecisionCardV2> BuildRealisticCards()
+        {
+            const long gib = 1024L * 1024L * 1024L;
+            const long mib = 1024L * 1024L;
+            var dockerEdge = new DependencyEdgeRecord(1, "card-07", null, @"C:\Users\Admin\.docker\config.json",
+                DependencyEdgeKind.ConfigPointer, "Docker Desktop 配置文件指向此本地虚拟磁盘镜像。", false);
+            var wechatEdge = new DependencyEdgeRecord(2, "card-06", null, @"C:\Program Files\Tencent\Weixin\Weixin.exe",
+                DependencyEdgeKind.LiveProcessOrLock, "检测到桌面端通信程序近期曾访问该媒体缓存目录。", false);
+
+            return
+            [
+                MakeCard("card-01", "npm 全局包缓存", "开发工具包管理器离线缓存", RiskTier.T1SafeRegenerable,
+                    [@"C:\Users\Admin\AppData\Local\npm-cache"], 3L * gib + 220 * mib,
+                    ["命中标准开发者缓存目录规则", "目录内全部为包索引与压缩归档副本"], [],
+                    "删除仅清除本地下载缓存，不影响现有项目中的 node_modules。", "再次安装依赖时会自动按需联网重新拉取。", null,
+                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-npm-cache"),
+                MakeCard("card-02", "NVIDIA 驱动安装包残留", "历史显卡安装程序解压目录", RiskTier.T1SafeRegenerable,
+                    [@"C:\ProgramData\NVIDIA Corporation\Downloader"], 2L * gib + 940 * mib,
+                    ["当前驱动已完成安装，旧版安装镜像处于静置状态", "全部文件超过 45 天未被访问"], [],
+                    "不影响当前显卡驱动运行、控制面板或游戏性能。", "若未来需要回滚旧版驱动，可从官网重新下载安装包。", null,
+                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-nvidia-installer"),
+                MakeCard("card-03", "Windows 更新下载临时缓存", "已安装补丁遗留的分发文件", RiskTier.T1SafeRegenerable,
+                    [@"C:\Windows\SoftwareDistribution\Download"], 1L * gib + 840 * mib,
+                    ["系统更新记录显示历史补丁已应用完成", "未检测到正在进行的系统更新会话"], [],
+                    "释放更新下载目录占用的空间，不会卸载已安装补丁。", "后续检查系统更新时系统会自动重建所需索引。", null,
+                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-wu-download"),
+                MakeCard("card-04", "Visual Studio 安装程序包缓存", "组件安装后保留的本地校验包", RiskTier.T1SafeRegenerable,
+                    [@"C:\ProgramData\Package Cache\vs_installer_cache"], 1L * gib + 930 * mib,
+                    ["属于已落地安装包的冗余副本目录"], [],
+                    "清理后不影响日常编码和编译，部分离线修复功能需联网。", "修改工作负载或离线修复时由安装器按需补下。", null,
+                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-vs-cache"),
+                MakeCard("card-05", "编译构建临时目录", "研发构建过程创建的过期暂存区", RiskTier.T1SafeRegenerable,
+                    [@"C:\Users\Admin\AppData\Local\Temp\BuildStaging"], 1L * gib + 420 * mib,
+                    ["文件命名与时间戳均属于临时构建产出"], [],
+                    "直接移出本地暂存，不影响源码仓库和已构建产物。", "再次运行对应打包脚本时会在数秒内重建。", null,
+                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-build-temp"),
+
+                MakeCard("card-06", "微信本地图片与视频缓存", "即时通讯自动接收的媒体副本", RiskTier.T2ReviewConfirm,
+                    [@"C:\Users\Admin\Documents\WeChat Files\Cache"], 4L * gib + 640 * mib,
+                    ["目录体积持续增长且绝大多数为压缩预览图与媒体缓存"], [wechatEdge],
+                    "将移入 7 天本地隔离区；到期前可随时一键还原到原位置。", "过往未手动另存的历史图片缩略图可能无法再次加载。",
+                    "可能包含近期未单独导出的聊天图片或小视频，建议先确认关键文件。",
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                MakeCard("card-07", "Docker 桌面版虚拟磁盘镜像", "本地容器与镜像共用存储卷", RiskTier.T2ReviewConfirm,
+                    [@"C:\Users\Admin\AppData\Local\Docker\wsl\disk\docker_data.vhdx"], 12L * gib + 400 * mib,
+                    ["发现单个超大容量虚拟磁盘镜像文件"], [dockerEdge],
+                    "移入隔离区后容器工作区将暂不可用，7 天内可完整还原。", "若清理该镜像，本地尚未推送的容器镜像与数据卷会一同移除。",
+                    "检测到本地配置仍在引用该虚拟磁盘，请先确认容器数据已备份。",
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                MakeCard("card-08", "企业微信离线消息缓存", "历史办公沟通文件与缩略图缓存", RiskTier.T2ReviewConfirm,
+                    [@"C:\Users\Admin\Documents\WXWork\Cache"], 2L * gib + 110 * mib,
+                    ["仅包含本地离线索引与临时媒体副本"], [],
+                    "先放入 7 天安全隔离区，确认聊天记录正常后自动释放。", "较早期企业群消息的本地附件预览需要重新从服务器拉取。",
+                    "近期尚未下载完成的工作文件可能随缓存一起迁移至隔离区。",
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                MakeCard("card-09", "浏览器图形着色器缓存", "Chrome 页面硬件加速预编译缓存", RiskTier.T2ReviewConfirm,
+                    [@"C:\Users\Admin\AppData\Local\Google\Chrome\User Data\Default\Code Cache"], 920L * mib,
+                    ["网页渲染产生的脚本与着色器中间缓存"], [],
+                    "先移入隔离区观察 7 天，不影响已登录账号、书签或扩展。", "首次打开复杂网页时会略微重新编译静态脚本缓存。",
+                    null,
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                MakeCard("card-10", "Steam 游戏着色器预缓存", "本地游玩预编译的管线着色器", RiskTier.T2ReviewConfirm,
+                    [@"C:\Program Files (x86)\Steam\steamapps\shadercache"], 3L * gib + 450 * mib,
+                    ["由图形驱动与游戏平台按游戏 ID 分目录存放"], [],
+                    "不影响游戏存档与主程序文件，7 天内可原地恢复。", "启动已安装大型游戏时可能触发一次着色器重新编译。",
+                    "近期仍在游玩的游戏清理后首次载入耗时可能短暂增加。",
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+
+                MakeCard("card-11", "大型语言模型本地权重文件", "大体积离线推理模型文件", RiskTier.T3ProtectedAsset,
+                    [@"C:\Users\Admin\Models\qwen2.5-14b-q4.gguf"], 8L * gib + 920 * mib,
+                    ["扩展名识别为本地离线大模型权重文件"], [],
+                    "强烈建议先通过隔离区缓冲保留；清理后本地离线模型无法加载。", "重新获取近 9 GB 模型权重需耗费较长下载时间。",
+                    "请确认您不再需要此模型文件后再执行隔离或清理。",
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                MakeCard("card-12", "旧系统升级回滚镜像快照", "版本更新后留存的本地恢复映像", RiskTier.T3ProtectedAsset,
+                    [@"C:\Recovery\ImageSnapshot\install.wim"], 5L * gib + 240 * mib,
+                    ["体积较大的系统映像归档文件"], [],
+                    "进入 7 天隔离区缓冲，不会立即破坏当前系统的正常运行。", "清理后若需回退历史系统版本，将需要准备外部安装介质。",
+                    "系统关键恢复组件受保护提示：操作前请确保当前系统运行稳定。",
+                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+            ];
+        }
+
+        private static DecisionCardV2 MakeCard(
+            string cardId,
+            string title,
+            string subtitle,
+            RiskTier tier,
+            IReadOnlyList<string> paths,
+            long bytes,
+            IReadOnlyList<string> evidence,
+            IReadOnlyList<DependencyEdgeRecord> edges,
+            string deleteConsequence,
+            string recreationCost,
+            string? uncertainty,
+            ExecutorAction action,
+            bool offlineRule,
+            string? ruleId)
+        {
+            const string options = "{}";
+            string actionLabel = action == ExecutorAction.DirectDelete ? "直接安全删除" : "移入 7 天隔离区";
+            string impactNote = action == ExecutorAction.DirectDelete
+                ? "直接送入回收站或清理释放空间"
+                : "零拷贝转入同盘隔离区，保留 7 天内一键还原";
+
+            return new DecisionCardV2(
+                cardId,
+                "scan-visual-c",
+                cardId,
+                title,
+                subtitle,
+                tier,
+                paths,
+                bytes,
+                bytes,
+                action == ExecutorAction.DirectDelete ? bytes : 0,
+                bytes,
+                0,
+                0,
+                EntityLifecycleStatus.ActiveInstalled,
+                evidence,
+                edges,
+                deleteConsequence,
+                recreationCost,
+                uncertainty,
+                action,
+                [new DecisionCardActionOption(action, actionLabel, true, action == ExecutorAction.DirectDelete ? bytes : 0, bytes, null, impactNote)],
+                false,
+                offlineRule,
+                ruleId,
+                ReviewSignatureCodec.Compute("scan-visual-c", action, paths, actionOptionsJson: options),
+                true,
+                "已核对路径与依赖关系。",
+                options);
+        }
+
+        private static IReadOnlyList<KeptTrustItem> BuildKeptItems()
+        {
+            const long gib = 1024L * 1024L * 1024L;
+            return
+            [
+                new KeptTrustItem(@"C:\Windows\WinSxS", "Windows 系统组件存储", 14L * gib,
+                    "受操作系统关键目录硬保护策略守护，绝不纳入清理队列。", "系统保护", DateTimeOffset.UtcNow),
+                new KeptTrustItem(@"C:\Users\Admin\.ssh", "本地安全密钥与凭据目录", 24L * 1024 * 1024,
+                    "属于用户高敏安全目录，自动加入长期保留名单。", "安全策略", DateTimeOffset.UtcNow),
+            ];
+        }
+    }
+
+    private sealed class FakeAnalyzer(FastAiAnalysisResult result) : IFastDiskAiAnalyzer
+    {
+        public string Name => "visual-smoke-analyzer";
+
+        public Task<FastAiAnalysisResult> AnalyzeAsync(
+            SingleModelConfig modelConfig,
+            SemanticAggregationResult aggregation,
+            IReadOnlyDictionary<string, ScanArena> liveArenas,
+            ChannelWriter<AgentUiEvent>? uiEvents,
+            CancellationToken ct)
+            => Task.FromResult(result with { ScanId = aggregation.ScanId });
+    }
+
+    private sealed class FakeExecutor : IV4CleanupExecutor
+    {
+        public string Name => "visual-smoke-executor";
+        public bool SupportsAction(ExecutorAction action) => true;
+
+        public Task<CleanupBatchReport> ExecuteOrdersAsync(
+            IReadOnlyList<SignedCleanupOrder> orders,
+            bool dryRunOnly,
+            IProgress<string>? progress,
+            CancellationToken ct)
+            => Task.FromResult(new CleanupBatchReport("txn-smoke", "scan-visual-c", 0, 0, 0, 0, [], DateTimeOffset.UtcNow));
+    }
+
+    private sealed class FakeVault : IQuarantineVaultService
+    {
+        private readonly IReadOnlyList<QuarantineEntryRecord> _entries;
+
+        public FakeVault()
+        {
+            const long gib = 1024L * 1024L * 1024L;
+            const long mib = 1024L * 1024L;
+            var now = DateTimeOffset.UtcNow;
+            _entries =
+            [
+                new QuarantineEntryRecord("txn-01", "hash-01", "VOL-C",
+                    @"C:\Users\Admin\AppData\Local\Adobe\Common\Media Cache Files",
+                    @"C:\.AiDiskCleaner.Quarantine\txn-01\Media Cache Files",
+                    2L * gib + 310 * mib, ExecutorAction.QuarantineVault, "sig-01",
+                    now.AddDays(-1), now.AddDays(6), "Active"),
+                new QuarantineEntryRecord("txn-02", "hash-02", "VOL-C",
+                    @"C:\Users\Admin\AppData\Local\JetBrains\Toolbox\download",
+                    @"C:\.AiDiskCleaner.Quarantine\txn-02\download",
+                    1L * gib + 140 * mib, ExecutorAction.QuarantineVault, "sig-02",
+                    now.AddDays(-2), now.AddDays(5), "Active"),
+                new QuarantineEntryRecord("txn-03", "hash-03", "VOL-C",
+                    @"C:\Users\Admin\Documents\WeChat Files\OldVideoTemp",
+                    @"C:\.AiDiskCleaner.Quarantine\txn-03\OldVideoTemp",
+                    680L * mib, ExecutorAction.QuarantineVault, "sig-03",
+                    now.AddDays(-5), now.AddDays(2), "Active"),
+            ];
+        }
+
+        public string Name => "visual-smoke-vault";
+
+        public Task<QuarantineEntryRecord> MoveToQuarantineAsync(string originalPath, string transactionId, ExecutorAction originAction, string reviewSignature, CancellationToken ct)
+            => throw new NotSupportedException();
+
+        public Task<bool> RestoreFromQuarantineAsync(string transactionId, string itemHash, CancellationToken ct)
+            => Task.FromResult(true);
+
+        public Task<long> PurgeExpiredOrSelectedAsync(IReadOnlyList<(string TransactionId, string ItemHash)>? targets, bool purgeAllExpired, CancellationToken ct)
+            => Task.FromResult(0L);
+
+        public Task<IReadOnlyList<QuarantineEntryRecord>> ListActiveEntriesAsync(string? driveLetter, CancellationToken ct)
+            => Task.FromResult(_entries);
+
+        public Task<long> GetPendingQuarantineBytesAsync(string driveLetter, CancellationToken ct)
+            => Task.FromResult(_entries.Sum(static e => e.AllocatedBytes));
+    }
+
+    private sealed class FakeLlm : IUnifiedLlmClient
+    {
+        public string Name => "visual-smoke-llm";
+        public string DisplayName => Name;
+        public Task<bool> ProbeConnectivityAsync(CancellationToken ct) => Task.FromResult(true);
+        public Task<GatewayProbeResult> ProbeSingleModelAsync(SingleModelConfig config, CancellationToken ct)
+            => Task.FromResult(new GatewayProbeResult(true, LlmWireProtocol.OpenAiCompletions, false, false, 1, ""));
+        public Task<UnifiedLlmResponse> CompleteAsync(SingleModelConfig config, UnifiedLlmRequest request, CancellationToken ct)
+            => throw new NotSupportedException();
+    }
+}
