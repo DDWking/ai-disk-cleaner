@@ -87,26 +87,36 @@ public sealed class FilterTabEqualsConverter : IValueConverter
 public partial class MainWindow : Window
 {
     private readonly MainWorkbenchViewModel _vm;
+    private readonly bool _showStartupElevationPrompt;
     private Action? _modalConfirmAction;
     private bool _syncingApiKey;
     private bool _apiKeyRevealed;
 
-    public MainWindow() : this(new MainWorkbenchViewModel())
+    public MainWindow() : this(new MainWorkbenchViewModel(), showStartupElevationPrompt: true)
     {
     }
 
-    public MainWindow(MainWorkbenchViewModel viewModel)
+    public MainWindow(MainWorkbenchViewModel viewModel, bool showStartupElevationPrompt = false)
     {
         _vm = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+        _showStartupElevationPrompt = showStartupElevationPrompt;
         InitializeComponent();
         DataContext = _vm;
 
         _vm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(MainWorkbenchViewModel.IsSettingsDialogOpen) && _vm.IsSettingsDialogOpen)
+            if (e.PropertyName == nameof(MainWorkbenchViewModel.IsAiConfigDialogOpen) && _vm.IsAiConfigDialogOpen)
             {
                 SyncApiKeyToInputs();
             }
+        };
+        _vm.ElevationRestartSucceeded += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                Close();
+                Application.Current?.Shutdown();
+            });
         };
 
         StateChanged += (_, _) =>
@@ -135,6 +145,14 @@ public partial class MainWindow : Window
 
     public MainWorkbenchViewModel ViewModel => _vm;
 
+    private void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_showStartupElevationPrompt)
+        {
+            _vm.ShowStartupElevationPromptIfNeeded();
+        }
+    }
+
     public void ShowCrash(string text)
         => ShowAlert("大扫货", LogRedactor.ScrubAll(text ?? string.Empty));
 
@@ -152,6 +170,7 @@ public partial class MainWindow : Window
             ThemeToggleIcon.Data = icon;
         }
         _vm.ModelSettings.IsDarkTheme = isDark;
+        _vm.NotifyThemeChanged();
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -160,6 +179,12 @@ public partial class MainWindow : Window
         if (ModalAlertOverlay.Visibility == Visibility.Visible)
         {
             CloseModalAlert();
+            e.Handled = true;
+            return;
+        }
+        if (_vm.IsElevationPromptOpen && _vm.DismissElevationPromptCommand.CanExecute(null))
+        {
+            _vm.DismissElevationPromptCommand.Execute(null);
             e.Handled = true;
             return;
         }
@@ -175,9 +200,15 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (_vm.IsSettingsDialogOpen)
+        if (_vm.IsAiConfigDialogOpen)
         {
-            _vm.CloseSettingsCommand.Execute(null);
+            _vm.CloseAiConfigCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (_vm.IsAppSettingsDialogOpen)
+        {
+            _vm.CloseAppSettingsCommand.Execute(null);
             e.Handled = true;
         }
     }

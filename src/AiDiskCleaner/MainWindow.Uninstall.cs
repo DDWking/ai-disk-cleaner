@@ -24,12 +24,117 @@ public partial class MainWindow
     private bool _deletingJunk;
     private bool _showingJunk;
     private string _uninstallResultNote = string.Empty;
+    private string _uninstallSearchQuery = string.Empty;
+
+    public static readonly DependencyProperty UninstallSelectAllStateProperty = DependencyProperty.Register(
+        nameof(UninstallSelectAllState), typeof(bool?), typeof(MainWindow), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty JunkSelectAllStateProperty = DependencyProperty.Register(
+        nameof(JunkSelectAllState), typeof(bool?), typeof(MainWindow), new PropertyMetadata(false));
+
+    public bool? UninstallSelectAllState
+    {
+        get => (bool?)GetValue(UninstallSelectAllStateProperty);
+        set => SetValue(UninstallSelectAllStateProperty, value);
+    }
+
+    public bool? JunkSelectAllState
+    {
+        get => (bool?)GetValue(JunkSelectAllStateProperty);
+        set => SetValue(JunkSelectAllStateProperty, value);
+    }
 
     private void EnsureAppsLoaded()
     {
         if (_uninstallVisited) return;
         _uninstallVisited = true;
         _ = LoadAppsAsync();
+    }
+
+    internal void SetSampleAppsForVisualTest(IReadOnlyList<AppUninstallItem> apps)
+    {
+        _uninstallVisited = true;
+        AttachAppSelectionHooks(apps);
+        _apps.Clear();
+        _apps.AddRange(apps);
+        _junk.Clear();
+        ShowAppList();
+    }
+
+    private void UninstallSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _uninstallSearchQuery = (UninstallSearchBox.Text ?? string.Empty).Trim();
+        ApplyUninstallFilter();
+    }
+
+    private void ApplyUninstallFilter()
+    {
+        if (_showingJunk)
+        {
+            if (JunkGrid.ItemsSource is ICollectionView junkView)
+            {
+                junkView.Filter = string.IsNullOrWhiteSpace(_uninstallSearchQuery)
+                    ? null
+                    : item => item is JunkItem junk && MatchesUninstallQuery(junk.AppName, junk.Category, junk.Path);
+            }
+            UpdateJunkSelHint();
+            UpdateUninstallEmptyState();
+            return;
+        }
+
+        if (UninstallGrid.ItemsSource is ICollectionView appView)
+        {
+            appView.Filter = string.IsNullOrWhiteSpace(_uninstallSearchQuery)
+                ? null
+                : item => item is AppUninstallItem app && MatchesUninstallQuery(app.Name, app.PurposeText, app.InstallLocation);
+        }
+        UpdateUninstallSelHint();
+        UpdateUninstallEmptyState();
+    }
+
+    private void UpdateUninstallEmptyState()
+    {
+        var view = _showingJunk ? JunkGrid.ItemsSource as ICollectionView : UninstallGrid.ItemsSource as ICollectionView;
+        bool hasVisible = view?.Cast<object>().Any() ?? (_showingJunk ? _junk.Count > 0 : _apps.Count > 0);
+        UninstallEmptyText.Visibility = hasVisible ? Visibility.Collapsed : Visibility.Visible;
+        UninstallEmptyText.Text = _listingApps
+            ? Loc.UninstallListing
+            : !string.IsNullOrWhiteSpace(_uninstallSearchQuery)
+                ? "没有匹配的软件项目。"
+                : _showingJunk ? Loc.JunkNone : Loc.UninstallEmpty;
+    }
+
+    private bool MatchesUninstallQuery(params string?[] fields)
+    {
+        if (string.IsNullOrWhiteSpace(_uninstallSearchQuery)) return true;
+        foreach (string? field in fields)
+        {
+            if (!string.IsNullOrWhiteSpace(field) && field.Contains(_uninstallSearchQuery, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private void UninstallSelectAllCheck_Click(object sender, RoutedEventArgs e)
+    {
+        var eligible = _apps.Where(a => a.CanUninstall && MatchesUninstallQuery(a.Name, a.PurposeText, a.InstallLocation)).ToList();
+        bool target = eligible.Count > 0 && !eligible.All(static a => a.Selected);
+        foreach (var app in eligible)
+        {
+            app.Selected = target;
+        }
+        UpdateUninstallSelHint();
+    }
+
+    private void JunkSelectAllCheck_Click(object sender, RoutedEventArgs e)
+    {
+        var eligible = _junk.Where(j => MatchesUninstallQuery(j.AppName, j.Category, j.Path)).ToList();
+        bool target = eligible.Count > 0 && !eligible.All(static j => j.Selected);
+        foreach (var junk in eligible)
+        {
+            junk.Selected = target;
+        }
+        UpdateJunkSelHint();
     }
 
     private void UninstallRefresh_Click(object sender, RoutedEventArgs e)
@@ -56,6 +161,8 @@ public partial class MainWindow
         UninstallProgressBar.IsIndeterminate = true;
         UninstallProgressText.Text = Loc.UninstallListing;
         UninstallSummary.Text = Loc.UninstallListing;
+        UninstallEmptyText.Text = Loc.UninstallListing;
+        UninstallEmptyText.Visibility = _apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         try
         {
@@ -121,6 +228,20 @@ public partial class MainWindow
         }
     }
 
+    private void AttachJunkSelectionHooks(IEnumerable<JunkItem> items)
+    {
+        foreach (var junk in items)
+        {
+            junk.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(JunkItem.Selected))
+                {
+                    Dispatcher.BeginInvoke(UpdateJunkSelHint);
+                }
+            };
+        }
+    }
+
     private void ShowAppList()
     {
         _showingJunk = false;
@@ -137,7 +258,9 @@ public partial class MainWindow
             view.SortDescriptions.Clear();
             view.SortDescriptions.Add(new SortDescription(nameof(AppUninstallItem.EffectiveFootprintBytes), ListSortDirection.Descending));
             view.SortDescriptions.Add(new SortDescription(nameof(AppUninstallItem.Name), ListSortDirection.Ascending));
-            view.Filter = null;
+            view.Filter = string.IsNullOrWhiteSpace(_uninstallSearchQuery)
+                ? null
+                : item => item is AppUninstallItem app && MatchesUninstallQuery(app.Name, app.PurposeText, app.InstallLocation);
         }
         UninstallGrid.ItemsSource = view;
         RefreshUninstallPaneText();
@@ -158,7 +281,9 @@ public partial class MainWindow
             view.SortDescriptions.Clear();
             view.SortDescriptions.Add(new SortDescription(nameof(JunkItem.ConfidenceScore), ListSortDirection.Descending));
             view.SortDescriptions.Add(new SortDescription(nameof(JunkItem.AppName), ListSortDirection.Ascending));
-            view.Filter = null;
+            view.Filter = string.IsNullOrWhiteSpace(_uninstallSearchQuery)
+                ? null
+                : item => item is JunkItem junk && MatchesUninstallQuery(junk.AppName, junk.Category, junk.Path);
         }
         JunkGrid.ItemsSource = view;
         RefreshUninstallPaneText();
@@ -183,18 +308,47 @@ public partial class MainWindow
             UninstallSummary.Text += Environment.NewLine + _uninstallResultNote;
         }
         UpdateUninstallSelHint();
+        UpdateUninstallEmptyState();
     }
 
     private void UpdateUninstallSelHint()
     {
         var picked = _apps.Where(static x => x.Selected && x.CanUninstall).ToList();
         UninstallSelHint.Text = picked.Count == 0 ? string.Empty : Loc.UninstallCount(picked.Count);
+        UninstallRunBtn.IsEnabled = picked.Count > 0 && _uninstallTask is not { Finished: false };
+        SyncUninstallSelectAllState();
     }
 
     private void UpdateJunkSelHint()
     {
         var picked = _junk.Where(static x => x.Selected).ToList();
         UninstallSelHint.Text = picked.Count == 0 ? string.Empty : Loc.UninstallCount(picked.Count);
+        JunkDeleteBtn.IsEnabled = picked.Count > 0 && !_deletingJunk;
+        SyncJunkSelectAllState();
+    }
+
+    private void SyncUninstallSelectAllState()
+    {
+        var eligible = _apps.Where(a => a.CanUninstall && MatchesUninstallQuery(a.Name, a.PurposeText, a.InstallLocation)).ToList();
+        UninstallSelectAllState = eligible.Count == 0
+            ? false
+            : eligible.All(static a => a.Selected)
+                ? true
+                : eligible.Any(static a => a.Selected)
+                    ? null
+                    : false;
+    }
+
+    private void SyncJunkSelectAllState()
+    {
+        var eligible = _junk.Where(j => MatchesUninstallQuery(j.AppName, j.Category, j.Path)).ToList();
+        JunkSelectAllState = eligible.Count == 0
+            ? false
+            : eligible.All(static j => j.Selected)
+                ? true
+                : eligible.Any(static j => j.Selected)
+                    ? null
+                    : false;
     }
 
     private AppUninstallItem? SelectedApp() => UninstallGrid.SelectedItem as AppUninstallItem;
@@ -324,7 +478,7 @@ public partial class MainWindow
         if (!task.Finished) return;
 
         _handledUninstallTask = task;
-        UninstallRunBtn.IsEnabled = true;
+        UpdateUninstallSelHint();
         int ok = task.AllUninstallersList.Count(static x => x.CurrentStatus == UninstallStatus.Completed);
         int fail = task.AllUninstallersList.Count(static x => x.CurrentStatus == UninstallStatus.Failed);
         int skip = task.AllUninstallersList.Count(static x => x.CurrentStatus is UninstallStatus.Skipped or UninstallStatus.Protected);
@@ -380,6 +534,7 @@ public partial class MainWindow
             }));
             var list = await Task.Run(() => BcuUninstallService.FindLeftovers(finished, all, progress, ct), ct);
             if (generation != _uninstallGeneration) return;
+            AttachJunkSelectionHooks(list);
             _junk.Clear();
             _junk.AddRange(list);
             ShowJunkList();
@@ -428,6 +583,7 @@ public partial class MainWindow
         var ct = ResetUninstallCts();
         int generation = ++_uninstallGeneration;
         _deletingJunk = true;
+        JunkDeleteBtn.IsEnabled = false;
         UninstallProgressPanel.Visibility = Visibility.Visible;
         UninstallProgressBar.IsIndeterminate = true;
         UninstallProgressText.Text = Loc.JunkDelete;
@@ -455,6 +611,11 @@ public partial class MainWindow
                 _deletingJunk = false;
                 UninstallProgressPanel.Visibility = Visibility.Collapsed;
                 UninstallProgressBar.IsIndeterminate = false;
+                if (_showingJunk)
+                {
+                    JunkDeleteBtn.IsEnabled = _junk.Any(static x => x.Selected);
+                    SyncJunkSelectAllState();
+                }
             }
         }
     }

@@ -20,7 +20,7 @@
         <SolidColorBrush x:Key="BrandAccentFg" Color="#FFFFFF"/>
         <SolidColorBrush x:Key="Text" Color="#161615"/>
         <SolidColorBrush x:Key="TextDim" Color="#6E6D68"/>
-        <SolidColorBrush x:Key="TextMuted" Color="#A3A19B"/>
+        <SolidColorBrush x:Key="TextMuted" Color="#7A7872"/>
         <SolidColorBrush x:Key="SelectBg" Color="#FFF2EC"/>
         <SolidColorBrush x:Key="HoverBg" Color="#F4F3EF"/>
         <SolidColorBrush x:Key="BarTrack" Color="#EAE9E4"/>
@@ -33,8 +33,8 @@
         <SolidColorBrush x:Key="Overlay" Color="#5C161615"/>
 
         <SolidColorBrush x:Key="RingOrange" Color="#FF4D00"/>
-        <SolidColorBrush x:Key="RingCharcoal" Color="#6E6D6A"/>
-        <SolidColorBrush x:Key="RingMidGray" Color="#ABA9A2"/>
+        <SolidColorBrush x:Key="RingCharcoal" Color="#4E4D48"/>
+        <SolidColorBrush x:Key="RingMidGray" Color="#B8B6AF"/>
         <SolidColorBrush x:Key="RingLightGray" Color="#E0DFDA"/>
 
         <SolidColorBrush x:Key="SectionSafeAccent" Color="#FF4D00"/>

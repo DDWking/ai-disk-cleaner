@@ -138,6 +138,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(orders);
+        using var op = AppLog.Begin("Cleanup");
+        op.Stage("start", $"dryRun={dryRunOnly} orders={orders.Count}", orders.Count);
         ct.ThrowIfCancellationRequested();
 
         var executedAtUtc = DateTimeOffset.UtcNow;
@@ -170,6 +172,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                     "Batch rejected: orders span multiple distinct ScanIds; submit orders from one scan per batch.");
             }
 
+            LogCompletion(0);
             return new CleanupBatchReport(
                 TransactionId: transactionId,
                 ScanId: "mixed_rejected",
@@ -184,9 +187,15 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         // Gate 5: Batch Recycle Bin mutual exclusion
         var batchUsesRecycleBin = orders.Any(static o => o.Action == ExecutorAction.RecycleBin);
         var previewKeeps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int totalTargets = orders.Where(o => o.Action is ExecutorAction.DirectDelete or ExecutorAction.QuarantineVault or ExecutorAction.RecycleBin)
+            .Sum(o => o.SelectedSubsetPaths.Count);
+        int visitedTargets = 0;
         foreach (var order in orders.OrderByDescending(static o => o.Action == ExecutorAction.SkipAndRememberKeep))
         {
             ct.ThrowIfCancellationRequested();
+            int targetOffset = visitedTargets;
+            if (order.Action is ExecutorAction.DirectDelete or ExecutorAction.QuarantineVault or ExecutorAction.RecycleBin)
+                visitedTargets += order.SelectedSubsetPaths.Count;
             progress?.Report($"Verifying order {order.OrderId} ({order.Action})...");
 
             // Gate 1: Authenticate the exact reviewed action, paths, command and identity-bearing options.
@@ -321,7 +330,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                             batchUsesRecycleBin,
                             dryRunOnly,
                             outcomes,
-                            ct).ConfigureAwait(false);
+                            ct, progress, targetOffset, totalTargets).ConfigureAwait(false);
                         break;
 
                     default:
@@ -352,6 +361,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             : Math.Max(0L, afterFreeBytes - beforeFreeBytes);
         var finishedAtUtc = DateTimeOffset.UtcNow;
 
+        LogCompletion(measuredReclaimedNowBytes);
         return new CleanupBatchReport(
             TransactionId: transactionId,
             ScanId: batchScanId,
@@ -361,6 +371,17 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             MovedToQuarantineBytes: movedToQuarantineBytes,
             ItemOutcomes: outcomes.ToArray(),
             ExecutedAtUtc: finishedAtUtc);
+
+        void LogCompletion(long measuredReclaimedBytes)
+        {
+            int execCount = outcomes.Count(o => o.Disposition == CleanupDisposition.Executed);
+            int quarCount = outcomes.Count(o => o.Disposition == CleanupDisposition.Quarantined);
+            int lockCount = outcomes.Count(o => o.Disposition == CleanupDisposition.SkippedLocked);
+            int protCount = outcomes.Count(o => o.Disposition == CleanupDisposition.SkippedProtected);
+            int failCount = outcomes.Count(o => o.Disposition is CleanupDisposition.FailedIoError or
+                CleanupDisposition.RejectedInvalidSignature or CleanupDisposition.RejectedScopeExpansion);
+            op.Done($"txn={transactionId} dryRun={dryRunOnly} exec={execCount} quar={quarCount} lock={lockCount} prot={protCount} fail={failCount} reclaimed={measuredReclaimedBytes}", outcomes.Count);
+        }
     }
 
     private void ExecuteSkipAndRememberKeep(
@@ -858,13 +879,19 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         bool batchUsesRecycleBin,
         bool dryRunOnly,
         List<CleanupItemOutcome> outcomes,
-        CancellationToken ct)
+        CancellationToken ct,
+        IProgress<string>? progress = null,
+        int targetOffset = 0,
+        int? totalTargets = null)
     {
         long movedToQuarantine = 0;
+        int current = targetOffset;
+        int total = totalTargets ?? order.SelectedSubsetPaths.Count;
 
         foreach (var rawPath in order.SelectedSubsetPaths)
         {
             ct.ThrowIfCancellationRequested();
+            current++;
 
             // Gate 5 path check
             if (batchUsesRecycleBin && order.Action != ExecutorAction.RecycleBin && PathMentionsRecycleBin(rawPath))
@@ -904,6 +931,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             }
 
             var canonical = fence.CanonicalPath;
+            progress?.Report($"正在清理 ({current}/{total})：{Path.GetFileName(canonical)}…");
 
             if (!ExecutionNative.TryGetAttributes(canonical, out var targetAttrs, out var attrErr))
             {
@@ -1085,6 +1113,11 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
             {
+                string detail = ex is UnauthorizedAccessException
+                    ? ex.Message.Contains("changed", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("reviewed", StringComparison.OrdinalIgnoreCase)
+                        ? $"{order.Action} blocked (target identity missing or changed since review): {ex.Message}"
+                        : $"{order.Action} blocked (path fence or OS access denied): {ex.Message}"
+                    : $"{order.Action} failed: {ex.Message}";
                 RecordOutcomeAndAudit(
                     outcomes,
                     transactionId,
@@ -1095,7 +1128,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                         Action: order.Action,
                         Disposition: ex is UnauthorizedAccessException ? CleanupDisposition.SkippedProtected : CleanupDisposition.FailedIoError,
                         EstimatedBytes: measuredBytes,
-                        DetailMessage: $"{order.Action} failed: {ex.Message}"),
+                        DetailMessage: detail),
                     measuredDeltaBytes: 0);
             }
         }

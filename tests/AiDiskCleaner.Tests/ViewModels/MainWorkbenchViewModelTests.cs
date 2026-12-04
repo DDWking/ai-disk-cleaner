@@ -61,11 +61,42 @@ public sealed class MainWorkbenchViewModelTests
         });
         using var harness = new Harness(configured: true, cards: [], analyzer: analyzer);
         harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.Analyzer.Calls == 0);
+        harness.ViewModel.StartAiAnalysisCommand.Execute(null);
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.Analyzer.Calls == 1);
 
         Assert.Empty(harness.ViewModel.FilteredItems);
         Assert.Contains("已完成", harness.ViewModel.AiProgressText);
         Assert.Null(harness.ViewModel.SelectedItem);
+    }
+
+    [Fact]
+    public async Task Repeated_ai_analysis_clears_obsolete_approvals_when_second_round_retains_target()
+    {
+        int round = 0;
+        var aiCard = Harness.MakeCard("ai-round1", ExecutorAction.DirectDelete, bytes: 80, isOfflineRule: false);
+        var analyzer = new FakeAnalyzer((_, _, _, _, _) =>
+        {
+            round++;
+            return round == 1
+                ? Task.FromResult(new FastAiAnalysisResult("scan-1", [aiCard], [], [], UnifiedTokenUsage.Zero, 1, 1, 1, 0, 0))
+                : Task.FromResult(new FastAiAnalysisResult("scan-1", [],
+                    [new KeptTrustItem("X:\\Cache\\ai-round1.tmp", "ai-round1.tmp", 80, "第二轮保留", "AI 复核", DateTimeOffset.UtcNow)],
+                    [], UnifiedTokenUsage.Zero, 1, 1, 1, 0, 0));
+        });
+        var offlineCard = Harness.MakeCard("offline-1", ExecutorAction.DirectDelete, bytes: 100, isOfflineRule: true);
+        using var harness = new Harness(configured: true, cards: [offlineCard], analyzer: analyzer);
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+
+        harness.ViewModel.StartAiAnalysisCommand.Execute(null);
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.Analyzer.Calls == 1);
+        Assert.Equal(["offline-1", "ai-round1"], harness.ViewModel.FilteredItems.Select(static i => i.CardId).ToArray());
+
+        harness.ViewModel.StartAiAnalysisCommand.Execute(null);
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.Analyzer.Calls == 2);
+        Assert.Equal(["offline-1"], harness.ViewModel.FilteredItems.Select(static i => i.CardId).ToArray());
+        Assert.Contains(harness.ViewModel.FilteredKeptItems, static kept => string.Equals(kept.CanonicalPath, "X:\\Cache\\ai-round1.tmp", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -159,6 +190,152 @@ public sealed class MainWorkbenchViewModelTests
         Assert.InRange(bar.ReviewRatio, 0, 1);
         Assert.InRange(bar.ProtectedRatio, 0, 1);
         Assert.True(bar.SafeRatio + bar.ReviewRatio + bar.ProtectedRatio + bar.FreeRatio <= 1.000001);
+        Assert.Equal(80, bar.SafeCleanableBytes);
+        Assert.Equal(0, bar.ReviewCandidateBytes);
+        Assert.Equal(320, bar.ProtectedSystemBytes);
+    }
+
+    [Fact]
+    public async Task Scan_does_not_auto_start_ai_and_explicit_ai_button_runs_or_prompts_config()
+    {
+        var aiCard = Harness.MakeCard("ai-one", ExecutorAction.QuarantineVault, RiskTier.T2ReviewConfirm);
+        using var unconfigured = new Harness(configured: false, analyzer: new FakeAnalyzer((_, _, _, _, _) =>
+            Task.FromResult(new FastAiAnalysisResult("scan-1", [aiCard], [], [], UnifiedTokenUsage.Zero, 1, 1, 1, 0, 0))));
+        unconfigured.ExecuteScan();
+        await unconfigured.WaitForAsync(() => !unconfigured.ViewModel.IsBusy && unconfigured.ScanCalls == 1);
+        Assert.Equal(0, unconfigured.Analyzer.Calls);
+
+        unconfigured.ViewModel.StartAiAnalysisCommand.Execute(null);
+        Assert.Equal(0, unconfigured.Analyzer.Calls);
+        Assert.True(unconfigured.ViewModel.IsAiConfigDialogOpen);
+
+        using var configured = new Harness(configured: true, analyzer: new FakeAnalyzer((_, _, _, _, _) =>
+            Task.FromResult(new FastAiAnalysisResult("scan-1", [aiCard], [], [], UnifiedTokenUsage.Zero, 1, 1, 1, 0, 0))));
+        configured.ExecuteScan();
+        await configured.WaitForAsync(() => !configured.ViewModel.IsBusy && configured.ScanCalls == 1);
+        Assert.Equal(0, configured.Analyzer.Calls);
+        Assert.Single(configured.ViewModel.FilteredItems);
+
+        configured.ViewModel.StartAiAnalysisCommand.Execute(null);
+        await configured.WaitForAsync(() => !configured.ViewModel.IsBusy && configured.Analyzer.Calls == 1);
+        Assert.Equal(2, configured.ViewModel.AllCount);
+        Assert.Equal(80, configured.ViewModel.StorageBar.SafeCleanableBytes);
+        Assert.Equal(80, configured.ViewModel.StorageBar.ReviewCandidateBytes);
+    }
+
+    [Fact]
+    public async Task FilteredItems_sort_descending_by_size_and_tri_state_select_all_toggles_cleanly()
+    {
+        var small = Harness.MakeCard("a-small", ExecutorAction.DirectDelete, bytes: 100);
+        var large = Harness.MakeCard("z-large", ExecutorAction.DirectDelete, bytes: 5000);
+        var mid = Harness.MakeCard("m-mid", ExecutorAction.DirectDelete, bytes: 900);
+        using var harness = new Harness(configured: false, cards: [small, large, mid]);
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+
+        Assert.Equal(["z-large", "m-mid", "a-small"], harness.ViewModel.FilteredItems.Select(i => i.CardId).ToArray());
+        Assert.Equal("z-large", harness.ViewModel.SelectedItem?.CardId);
+        Assert.False(harness.ViewModel.IsAllFilteredSelected);
+
+        harness.ViewModel.FilteredItems[0].IsSelected = true;
+        Assert.Null(harness.ViewModel.IsAllFilteredSelected);
+
+        harness.ViewModel.IsAllFilteredSelected = true;
+        Assert.True(harness.ViewModel.IsAllFilteredSelected);
+        Assert.Equal(3, harness.ViewModel.SelectedCount);
+
+        harness.ViewModel.ToggleSortModeCommand.Execute(null);
+        Assert.Equal(["a-small", "m-mid", "z-large"], harness.ViewModel.FilteredItems.Select(i => i.CardId).ToArray());
+        Assert.Equal("z-large", harness.ViewModel.SelectedItem?.CardId);
+
+        harness.ViewModel.IsAllFilteredSelected = false;
+        Assert.False(harness.ViewModel.IsAllFilteredSelected);
+        Assert.Equal(0, harness.ViewModel.SelectedCount);
+    }
+
+    [Fact]
+    public async Task Separate_modals_elevation_prompt_and_drive_session_caching_work_independently()
+    {
+        bool restarted = false;
+        using var harness = new Harness(configured: false, isElevated: false, restartAsAdmin: () => (false, "cancelled"));
+        Assert.False(harness.ViewModel.IsElevated);
+        harness.ViewModel.OpenElevationPromptCommand.Execute(null);
+        Assert.True(harness.ViewModel.IsElevationPromptOpen);
+
+        harness.ViewModel.RestartAsAdminCommand.Execute(null);
+        Assert.False(restarted);
+        Assert.False(harness.ViewModel.IsElevationPromptOpen);
+        Assert.Equal("cancelled", harness.ViewModel.WarningBannerText);
+
+        harness.ViewModel.OpenAiConfigCommand.Execute(null);
+        Assert.True(harness.ViewModel.IsAiConfigDialogOpen);
+        Assert.False(harness.ViewModel.IsAppSettingsDialogOpen);
+
+        harness.ViewModel.OpenAppSettingsCommand.Execute(null);
+        Assert.True(harness.ViewModel.IsAppSettingsDialogOpen);
+        Assert.False(harness.ViewModel.IsAiConfigDialogOpen);
+        harness.ViewModel.CloseAppSettingsCommand.Execute(null);
+
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+        Assert.Single(harness.ViewModel.FilteredItems);
+
+        harness.ViewModel.SelectDriveCommand.Execute("Y:\\");
+        Assert.Equal("Y:\\", harness.ViewModel.SelectedDrive?.RootPath);
+        Assert.Equal(1, harness.ScanCalls);
+        Assert.Empty(harness.ViewModel.FilteredItems);
+
+        harness.ViewModel.SelectDriveCommand.Execute("X:\\");
+        Assert.Equal("X:\\", harness.ViewModel.SelectedDrive?.RootPath);
+        Assert.Equal(1, harness.ScanCalls);
+        Assert.Single(harness.ViewModel.FilteredItems);
+    }
+
+    [Fact]
+    public async Task KeptItems_exceeding_display_cap_are_bounded_with_truncation_notice()
+    {
+        var manyProtected = Enumerable.Range(0, 350)
+            .Select(i => new KeptTrustItem($"X:\\Protected\\Item_{i:D4}", $"Item {i}", 1024, "保护", "规则", DateTimeOffset.UtcNow))
+            .ToArray();
+        var agg = new SemanticAggregationResult("scan-1", new ZoneAccountingSummary(350 * 1024, 0, 0, 0, 350 * 1024),
+            [], manyProtected, [], [], [], string.Empty, 0, 0);
+        using var harness = new Harness(configured: false, aggregation: agg);
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+
+        Assert.Equal(350, harness.ViewModel.KeptCount);
+        Assert.Equal(300, harness.ViewModel.FilteredKeptItems.Count);
+        Assert.Contains("300", harness.ViewModel.KeptTruncatedNotice);
+        Assert.False(harness.ViewModel.ShowKeptTruncatedNotice);
+
+        harness.ViewModel.SetFilterCommand.Execute(CleanFilterTab.ProtectedKept);
+        Assert.True(harness.ViewModel.ShowKeptTruncatedNotice);
+
+        harness.ViewModel.SearchQuery = "Item_0349";
+        Assert.Single(harness.ViewModel.FilteredKeptItems);
+        Assert.Null(harness.ViewModel.KeptTruncatedNotice);
+        Assert.False(harness.ViewModel.ShowKeptTruncatedNotice);
+    }
+
+    [Theory]
+    [InlineData(ElevationMode.Elevated, true, false, false, false)]
+    [InlineData(ElevationMode.CanRequestUac, false, true, false, false)]
+    [InlineData(ElevationMode.RestrictedByParent, false, false, true, true)]
+    public void ElevationMode_drives_honest_restart_and_manual_runas_guidance(
+        ElevationMode mode, bool expectedElevated, bool expectedCanRestart, bool expectedRestrictedByParent, bool expectedManualHint)
+    {
+        using var harness = new Harness(configured: false, elevationMode: mode);
+        var vm = harness.ViewModel;
+        Assert.Equal(expectedElevated, vm.IsElevated);
+        Assert.Equal(expectedCanRestart, vm.CanRequestInAppElevation);
+        Assert.Equal(expectedRestrictedByParent, vm.IsRestrictedByParentLauncher);
+        Assert.Equal(expectedManualHint, vm.NeedManualRunAsHint);
+        Assert.Equal(expectedCanRestart, vm.RestartAsAdminCommand.CanExecute(null));
+        Assert.True(vm.RevealExecutableCommand.CanExecute(null));
+        if (expectedRestrictedByParent)
+        {
+            Assert.Contains("受限启动器", vm.ElevationPromptDetailText);
+        }
     }
 
     private sealed class Harness : IDisposable
@@ -172,7 +349,8 @@ public sealed class MainWorkbenchViewModelTests
         private int _anchorCalls;
 
         public Harness(bool configured, IReadOnlyList<DecisionCardV2>? cards = null, FakeAnalyzer? analyzer = null,
-            SemanticAggregationResult? aggregation = null, bool blockScan = false)
+            SemanticAggregationResult? aggregation = null, bool blockScan = false, bool isElevated = true,
+            Func<(bool Ok, string? Error)>? restartAsAdmin = null, ElevationMode? elevationMode = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -188,8 +366,14 @@ public sealed class MainWorkbenchViewModelTests
             ViewModel = new MainWorkbenchViewModel(_scan, CollectAnchorsAsync,
                 (scanId, _, _, _, _, _) => Task.FromResult(_aggregation with { ScanId = scanId }),
                 Analyzer, Executor, Vault, Catalog, modelStore, new FakeLlm(), new FakeDispatcher(),
-                () => [new DriveOptionItem("X:\\", "测试磁盘", "测试", 1000, 600, "", 0.4)],
-                _ => { }, _ => new RevealResult(RevealKind.OpenedDirectory, "", ""), () => false, _ => { });
+                () =>
+                [
+                    new DriveOptionItem("X:\\", "测试磁盘", "测试", 1000, 600, "", 0.4),
+                    new DriveOptionItem("Y:\\", "第二磁盘", "数据", 2000, 1500, "", 0.25),
+                ],
+                _ => { }, _ => new RevealResult(RevealKind.OpenedDirectory, "", ""), () => false, _ => { },
+                () => isElevated, restartAsAdmin,
+                elevationModeProvider: elevationMode is { } m ? () => m : null);
         }
 
         public MainWorkbenchViewModel ViewModel { get; }
@@ -249,13 +433,15 @@ public sealed class MainWorkbenchViewModelTests
             ZoneAccountingSummary? accounting = null)
             => new("scan-1", accounting ?? new ZoneAccountingSummary(0, 50, 30, 20, 100), cards, [], [], [], [], "", 0, 0);
 
-        public static DecisionCardV2 MakeCard(string id, ExecutorAction action, RiskTier tier = RiskTier.T1SafeRegenerable)
+        public static DecisionCardV2 MakeCard(string id, ExecutorAction action, RiskTier tier = RiskTier.T1SafeRegenerable,
+            long bytes = 80, bool isOfflineRule = true)
         {
             string path = $"X:\\Cache\\{id}.tmp";
             var options = "{\"identity\":\"test\"}";
-            return new DecisionCardV2(id, "scan-1", id, id, "测试项目", tier, [path], 100, 80, 80, 0, 0, 0,
+            return new DecisionCardV2(id, "scan-1", id, id, "测试项目", tier, [path], bytes, bytes,
+                action == ExecutorAction.DirectDelete ? bytes : 0, action == ExecutorAction.DirectDelete ? 0 : bytes, 0, 0,
                 EntityLifecycleStatus.OrphanLeftover, ["合成证据"], [], "删除后可重新生成。", "可再次下载。", null,
-                action, [new DecisionCardActionOption(action, "处理", true, 80, 0, null, "")], true, true,
+                action, [new DecisionCardActionOption(action, "处理", true, bytes, 0, null, "")], false, isOfflineRule,
                 "test-rule", ReviewSignatureCodec.Compute("scan-1", action, [path], actionOptionsJson: options), true,
                 "已核对。", options);
         }

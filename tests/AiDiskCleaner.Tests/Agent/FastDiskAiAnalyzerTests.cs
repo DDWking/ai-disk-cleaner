@@ -319,6 +319,101 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.InRange(result.FirstCardLatencyMs, 0L, result.TotalElapsedMs);
     }
 
+    [Theory]
+    [InlineData(SemanticUnitDomain.MicroOrphanCluster, 500)]
+    [InlineData(SemanticUnitDomain.OverflowSummary, 500)]
+    [InlineData(SemanticUnitDomain.UserCustomAndLargeFiles, 500)]
+    [InlineData(SemanticUnitDomain.MicroOrphanCluster, 2)]
+    public async Task KeptClusterSummarizesMembersAndRevokesEarlierOverlapsWithoutBlockingSiblings(SemanticUnitDomain domain, int memberCount)
+    {
+        var cluster = Unit(1, domain, @"D:\Projects\cluster") with
+        {
+            MemberPaths = Enumerable.Range(1, memberCount - 1).Select(n => $@"D:\Projects\cluster\member-{n}")
+                .Prepend(@"D:\Elsewhere\retained").ToArray(),
+        };
+        var early = Unit(0, path: @"d:\elsewhere\RETAINED\cache");
+        var sibling = Unit(2, path: Path.Combine(cluster.PrimaryPath, "independent"));
+        var proposals = new[] { Proposal(early), Proposal(sibling) };
+        var model = Script(r => r.CanonicalToolsBlock0.Count == 0 ? Reviews(proposals.Select(Approve).ToArray())
+            : Ids(r).Contains(cluster.UnitId)
+                ? Response(Call("commit_verdicts_batch", new { verdicts = Array.Empty<BatchedAiVerdictProposal>(), keptUnitIds = new[] { cluster.UnitId } }))
+                : Commit(proposals));
+        var channel = Channel.CreateUnbounded<AgentUiEvent>();
+
+        var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(cluster, early, sibling), NoArenas, channel.Writer, default);
+
+        Assert.Equal(2, result.CompletedPacks);
+        var kept = Assert.Single(result.KeptItems);
+        Assert.Equal(cluster.PrimaryPath, kept.CanonicalPath);
+        Assert.Equal(cluster.DisplayName, kept.DisplayName);
+        Assert.Equal(cluster.AllocatedBytes, kept.AllocatedBytes);
+        Assert.Equal(KeepPathScope.EntityOnly, kept.Scope);
+        Assert.Contains($"共 {memberCount:N0} 处", kept.ReasonProtected);
+        Assert.Equal(sibling.UnitId, Assert.Single(result.ApprovedCards).EntityId);
+        var events = new List<AgentUiEvent>();
+        while (channel.Reader.TryRead(out var item)) events.Add(item);
+        var shown = Assert.Single(events, e => e.Kind == AgentUiEventKind.CardApprovedByReviewer && e.Card!.EntityId == early.UnitId);
+        var withdrawn = Assert.Single(events, e => e.Kind == AgentUiEventKind.CardRevoked);
+        Assert.Same(shown.Card, withdrawn.Card);
+        Assert.NotEqual(shown.SessionId, withdrawn.SessionId);
+        Assert.Equal(shown.Card!.CardId, Assert.Single(result.RevokedCardIds));
+    }
+
+    [Fact]
+    public async Task FullyBlockedLargeUnitProducesOneSummaryWithoutCallingTheModel()
+    {
+        var unit = Unit(0, path: @"D:\private\.ssh") with
+        {
+            MemberPaths = Enumerable.Range(0, 500).Select(n => $@"D:\private\.ssh\key-{n}").ToArray(),
+        };
+        var model = Script(_ => throw new InvalidOperationException("Protected paths must not reach the model."));
+
+        var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit), NoArenas, null, default);
+
+        var kept = Assert.Single(result.KeptItems);
+        Assert.Equal(unit.PrimaryPath, kept.CanonicalPath);
+        Assert.Equal(unit.AllocatedBytes, kept.AllocatedBytes);
+        Assert.Equal(KeepPathScope.EntityOnly, kept.Scope);
+        Assert.Contains("共 500 处", kept.ReasonProtected);
+        Assert.Empty(result.ApprovedCards);
+        Assert.Empty(model.Requests);
+    }
+
+    [Fact]
+    public async Task SummarizedEntityOnlyContainersStillAllowIndependentChildren()
+    {
+        var unit = Unit(0, path: @"D:\Projects\containers") with
+        {
+            MemberPaths = Enumerable.Range(0, 500).Select(n => $@"D:\Projects\containers\item-{n}").ToArray(),
+        };
+        var child = Unit(1, path: Path.Combine(unit.MemberPaths[0], "cache"));
+        var guard = new EntityOnlyGuard(unit.MemberPaths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        var proposal = Proposal(child);
+        var model = Script(r => r.CanonicalToolsBlock0.Count == 0 ? Reviews(Approve(proposal)) : Commit(proposal));
+
+        var result = await new FastDiskAiAnalyzer(model, pathGuard: guard)
+            .AnalyzeAsync(Config, Snapshot(unit, child), NoArenas, null, default);
+
+        var kept = Assert.Single(result.KeptItems);
+        Assert.Equal(unit.PrimaryPath, kept.CanonicalPath);
+        Assert.Equal(KeepPathScope.EntityOnly, kept.Scope);
+        Assert.Equal(child.UnitId, Assert.Single(result.ApprovedCards).EntityId);
+    }
+
+    private sealed class EntityOnlyGuard(IReadOnlySet<string> containers) : IUnifiedPathGuard
+    {
+        public string Name => "entity-only-test-guard";
+        public PathGuardVerdict Evaluate(string canonicalPath, uint fileAttributes = 0, uint reparseTag = 0, bool hasReparseAncestor = false)
+        {
+            var guard = UnifiedPathGuard.Default.Evaluate(canonicalPath, fileAttributes, reparseTag, hasReparseAncestor);
+            return containers.Contains(guard.CanonicalPath) ? guard with
+            {
+                Policy = PathGuardPolicy.BlockDeleteOnly, MinimumRiskTier = RiskTier.T3ProtectedAsset,
+                CanDirectDelete = false, CanQuarantine = false,
+            } : guard;
+        }
+    }
+
     [Fact]
     public async Task OneBatchProcessesKeepsBeforeCardsAndDeduplicatesOverlappingApprovals()
     {
@@ -475,7 +570,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             var card = Assert.Single(result.ApprovedCards);
             Assert.Equal(ExecutorAction.QuarantineVault, card.RecommendedAction);
             Assert.Equal(RiskTier.T2ReviewConfirm, card.Tier);
-            Assert.Contains("隔离七天", card.DeleteConsequenceSummary);
+            Assert.Contains("同卷隔离 7 天", card.DeleteConsequenceSummary);
             Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, card.ScanId, ExecutorAction.QuarantineVault, card.TargetPaths, null, card.ActionOptionsJson));
         }
         else

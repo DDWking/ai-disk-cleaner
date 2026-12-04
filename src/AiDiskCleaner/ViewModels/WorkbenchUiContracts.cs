@@ -24,6 +24,12 @@ public enum RightInspectorMode
     DirectoryTree = 1,
 }
 
+public enum CleanSortMode
+{
+    SizeDesc = 0,
+    TitleAsc = 1,
+}
+
 public interface IUiDispatcher
 {
     void Invoke(Action action);
@@ -88,6 +94,16 @@ public static class FormatSizeHelper
 
         return string.Create(CultureInfo.InvariantCulture, $"{bytes} B");
     }
+
+    public static string FormatCompactBytes(long bytes)
+    {
+        if (bytes <= 0) return "0 B";
+        if (bytes >= (long)TiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / TiB:0.#} TB");
+        if (bytes >= (long)GiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / GiB:0.#} GB");
+        if (bytes >= (long)MiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / MiB:0} MB");
+        if (bytes >= (long)KiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / KiB:0} KB");
+        return string.Create(CultureInfo.InvariantCulture, $"{bytes} B");
+    }
 }
 
 public sealed record DriveOptionItem(
@@ -97,7 +113,11 @@ public sealed record DriveOptionItem(
     long TotalBytes,
     long FreeBytes,
     string SummaryText,
-    double UsedRatio);
+    double UsedRatio)
+{
+    public string ShortLetter => RootPath.Length >= 2 ? RootPath[..2] : RootPath;
+    public string FreeShortText => FormatSizeHelper.FormatCompactBytes(FreeBytes) + " 可用";
+}
 
 public sealed record StorageBarMetrics(
     long TotalCapacityBytes,

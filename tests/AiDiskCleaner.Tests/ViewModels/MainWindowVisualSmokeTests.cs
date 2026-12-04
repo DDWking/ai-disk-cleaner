@@ -58,6 +58,11 @@ public sealed class MainWindowVisualSmokeTests
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
 
                 harness.ViewModel.StartScanCommand.Execute(null);
+                PumpUntil(dispatcher, () => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 5, TimeSpan.FromSeconds(10));
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                // Explicit AI start button triggers AI analysis cleanly after scan
+                harness.ViewModel.StartAiAnalysisCommand.Execute(null);
                 PumpUntil(dispatcher, () => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 12, TimeSpan.FromSeconds(10));
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
 
@@ -65,9 +70,12 @@ public sealed class MainWindowVisualSmokeTests
                 Assert.Equal(12, harness.ViewModel.AllCount);
                 Assert.Equal(0, harness.ViewModel.SelectedCount);
                 Assert.Equal(2, harness.ViewModel.KeptCount);
-
-                harness.ViewModel.SelectedItem = harness.ViewModel.FilteredItems[0];
                 Assert.NotNull(harness.ViewModel.SelectedItem);
+
+                for (int i = 1; i < harness.ViewModel.FilteredItems.Count; i++)
+                {
+                    Assert.True(harness.ViewModel.FilteredItems[i - 1].DisplayBytes >= harness.ViewModel.FilteredItems[i].DisplayBytes);
+                }
 
                 foreach (var item in harness.ViewModel.FilteredItems)
                 {
@@ -82,7 +90,7 @@ public sealed class MainWindowVisualSmokeTests
 
                 Directory.CreateDirectory(shotDir!);
 
-                // 1. Light Master-Detail (first card selected in Inspector)
+                // 1. Light Master-Detail (auto-selected largest card in Inspector)
                 CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "01_main_light.png"));
 
                 // 2. Dark Master-Detail
@@ -93,27 +101,71 @@ public sealed class MainWindowVisualSmokeTests
                 // 3. Light Directory Tree (right pane ScanArena browser)
                 ThemeService.Apply(AppTheme.Light);
                 window.ApplyThemeRefresh();
-                harness.ViewModel.ToggleInspectorModeCommand.Execute(null);
+                harness.ViewModel.SetTreeModeCommand.Execute(null);
                 PumpUntil(dispatcher, () => harness.ViewModel.IsTreeMode && harness.ViewModel.DirectoryBrowser.Children.Count > 0, TimeSpan.FromSeconds(5));
                 CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "03_tree_light.png"));
 
                 // Switch back to Details mode before opening overlays
-                harness.ViewModel.ToggleInspectorModeCommand.Execute(null);
+                harness.ViewModel.SetDetailsModeCommand.Execute(null);
 
-                // 4. Light Quarantine Drawer (3 sample entries)
+                // 4. Light Quarantine Drawer (3 sample entries below 38px titlebar)
                 harness.ViewModel.OpenQuarantineDrawerCommand.Execute(null);
                 PumpUntil(dispatcher, () => harness.ViewModel.IsQuarantineDrawerOpen
                     && !harness.ViewModel.QuarantineDrawer.IsBusy
                     && harness.ViewModel.QuarantineDrawer.Entries.Count == 3, TimeSpan.FromSeconds(5));
                 CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "04_quarantine_light.png"));
 
-                // 5. Dark Model Settings Modal
+                // 5. Dark AI Model Config Modal (no theme checkbox)
                 harness.ViewModel.CloseQuarantineDrawerCommand.Execute(null);
                 ThemeService.Apply(AppTheme.Dark);
                 window.ApplyThemeRefresh();
-                harness.ViewModel.OpenSettingsCommand.Execute(null);
-                PumpUntil(dispatcher, () => harness.ViewModel.IsSettingsDialogOpen, TimeSpan.FromSeconds(5));
-                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "05_settings_dark.png"));
+                harness.ViewModel.OpenAiConfigCommand.Execute(null);
+                PumpUntil(dispatcher, () => harness.ViewModel.IsAiConfigDialogOpen, TimeSpan.FromSeconds(5));
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "05_ai_config_dark.png"));
+
+                // 6. Light App Settings Modal
+                harness.ViewModel.CloseAiConfigCommand.Execute(null);
+                ThemeService.Apply(AppTheme.Light);
+                window.ApplyThemeRefresh();
+                harness.ViewModel.OpenAppSettingsCommand.Execute(null);
+                PumpUntil(dispatcher, () => harness.ViewModel.IsAppSettingsDialogOpen, TimeSpan.FromSeconds(5));
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "06_app_settings_light.png"));
+
+                // 7. Light App Uninstall Tab (with realistic synthetic rows, 0 selected -> disabled CTA)
+                harness.ViewModel.CloseAppSettingsCommand.Execute(null);
+                window.SetSampleAppsForVisualTest(
+                [
+                    new Models.AppUninstallItem
+                    {
+                        Name = "Visual Studio Code",
+                        InstallDate = new DateTime(2025, 11, 14),
+                        PurposeSummary = "轻量级代码编辑器",
+                        ActualSizeBytes = 640L * 1024 * 1024,
+                        HasMeasuredSize = true,
+                        CanUninstall = true,
+                    },
+                    new Models.AppUninstallItem
+                    {
+                        Name = "Docker Desktop",
+                        InstallDate = new DateTime(2025, 9, 2),
+                        PurposeSummary = "本地容器开发与镜像运行环境",
+                        ActualSizeBytes = 2L * 1024 * 1024 * 1024 + 300L * 1024 * 1024,
+                        HasMeasuredSize = true,
+                        CanUninstall = true,
+                    },
+                    new Models.AppUninstallItem
+                    {
+                        Name = "微信 PC 版",
+                        InstallDate = new DateTime(2025, 6, 18),
+                        PurposeSummary = "即时通讯桌面客户端",
+                        ActualSizeBytes = 412L * 1024 * 1024,
+                        HasMeasuredSize = true,
+                        CanUninstall = true,
+                    },
+                ]);
+                harness.ViewModel.SwitchPrimaryTab(PrimaryViewTab.AppUninstall);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "07_uninstall_light.png"));
             }
             finally
             {

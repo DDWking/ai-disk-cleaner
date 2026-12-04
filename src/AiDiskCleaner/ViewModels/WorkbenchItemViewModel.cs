@@ -28,6 +28,19 @@ public sealed class WorkbenchItemViewModel : ObservableObject
     public bool IsOfflineRule => Card.IsDeterministicOfflineRule;
     public string ActionBadgeText => IsSafeDirectDelete ? "安全清理" : "同卷隔离 7 天";
     public string SourceBadgeText => IsOfflineRule ? "本地规则" : "AI 复核";
+    public string ShortPathPreview => Card.TargetPaths.Count switch
+    {
+        <= 0 => string.Empty,
+        1 => Card.TargetPaths[0],
+        _ => $"{Card.TargetPaths[0]} 等 {Card.TargetPaths.Count} 处",
+    };
+    public bool HasDistinctReviewerNote => HasReviewerNote
+        && !string.Equals(ReviewerNote?.Trim(), "已通过复核。", StringComparison.Ordinal)
+        && !string.Equals(ReviewerNote?.Trim(), "已核对路径与依赖关系。", StringComparison.Ordinal)
+        && !string.Equals(ReviewerNote?.Trim(), Summary?.Trim(), StringComparison.Ordinal);
+    public bool HasDistinctUncertaintyNote => HasUncertaintyNote
+        && !string.Equals(UncertaintyNote?.Trim(), Summary?.Trim(), StringComparison.Ordinal)
+        && !string.Equals(UncertaintyNote?.Trim(), ReviewerNote?.Trim(), StringComparison.Ordinal);
     public long DisplayBytes => Card.ExclusiveFreeableBytes ?? Card.TotalAllocatedBytes;
     public string DisplaySizeText => FormatSizeHelper.FormatBytes(DisplayBytes);
     public string TotalSizeText => FormatSizeHelper.FormatBytes(Card.TotalAllocatedBytes);
@@ -48,6 +61,8 @@ public sealed class WorkbenchItemViewModel : ObservableObject
             if (SetProperty(ref _isSelected, value)) _onSelectionChanged?.Invoke(this);
         }
     }
+
+    internal void SetSelectedSilent(bool value) => SetProperty(ref _isSelected, value, nameof(IsSelected));
 }
 
 public sealed record KeptItemViewModel(

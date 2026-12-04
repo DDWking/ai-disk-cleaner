@@ -76,11 +76,14 @@ public sealed class UiSafetyAndLifecycleTests
             });
 
         harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 1);
+
+        harness.ViewModel.StartAiAnalysisCommand.Execute(null);
         await analyzerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await aiCardDelivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await harness.WaitForAsync(() => harness.ViewModel.AllCount == 2);
 
-        harness.ViewModel.CancelScanCommand.Execute(null);
+        harness.ViewModel.CancelAiAnalysisCommand.Execute(null);
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy);
 
         var remaining = Assert.Single(harness.ViewModel.FilteredItems);

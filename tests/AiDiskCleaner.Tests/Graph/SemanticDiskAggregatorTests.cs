@@ -106,6 +106,21 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void OfflineCacheWithUnknownExclusiveBytesStillProducesACard()
+    {
+        var tree = new Tree();
+        tree.File(@"work\demo\node_modules\.cache\stamp.tmp", 8 * MiB, links: 0);
+        var result = new SemanticDiskAggregator(Rules(CacheRule)).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        var card = Assert.Single(result.OfflineT1Cards);
+        Assert.Null(card.ExclusiveFreeableBytes);
+        Assert.Equal(0, card.ReclaimableNowBytes);
+        Assert.Equal(8 * MiB, card.TotalAllocatedBytes);
+        AssertChineseCard(card);
+    }
+
+    [Fact]
     public void KeptAndGuardedChildrenAreOutsideEverySignedDeleteTarget()
     {
         var tree = new Tree();

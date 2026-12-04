@@ -6,6 +6,7 @@ using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Execution;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Core.Storage;
+using AiDiskCleaner.Services;
 
 namespace AiDiskCleaner.Core.Graph;
 
@@ -47,78 +48,88 @@ public sealed class SemanticDiskAggregator
         IReadOnlyList<LiveAnchorRecord> anchors, IReadOnlyList<VolumeReconciliation>? volumeSummaries = null,
         IReadOnlySet<string>? persistentKeepPaths = null, int maxAiUnits = 300, CancellationToken ct = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
-        ct.ThrowIfCancellationRequested();
-        var keeps = new HashSet<string>((persistentKeepPaths ?? Enumerable.Empty<string>()).Select(ReviewSignatureCodec.NormalizeCanonicalPath), Paths);
-        var keepAncestors = new HashSet<string>(Paths);
-        foreach (string path in keeps)
-            for (string? parent = Path.GetDirectoryName(path); parent is not null && keepAncestors.Add(parent); parent = Path.GetDirectoryName(parent)) { }
-        var active = anchors.Where(a => !a.IsGhostRegistry).OrderByDescending(a => a.IsRunning)
-            .ThenBy(a => a.Kind).ThenBy(a => a.DisplayName, StringComparer.Ordinal).ThenBy(a => a.AnchorId, StringComparer.Ordinal).ToArray();
-        var ghosts = anchors.Where(a => a.IsGhostRegistry).OrderBy(a => a.AnchorId, StringComparer.Ordinal).ToArray();
-        var installs = new Dictionary<string, LiveAnchorRecord>(Paths);
-        var stems = new Dictionary<string, LiveAnchorRecord>(Paths);
-        foreach (var anchor in active)
+        using var op = AppLog.Begin("Aggregate");
+        try
         {
-            AddStem(anchor.DisplayName);
-            if (UnifiedPathGuard.TryNormalizeLocalWindowsPath(anchor.InstallPath, out var install, out _, out _)) AddRoot(install);
-            if (UnifiedPathGuard.TryNormalizeLocalWindowsPath(anchor.ExecutablePath, out var exe, out _, out _))
+            ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
+            ct.ThrowIfCancellationRequested();
+            var keeps = new HashSet<string>((persistentKeepPaths ?? Enumerable.Empty<string>()).Select(ReviewSignatureCodec.NormalizeCanonicalPath), Paths);
+            var keepAncestors = new HashSet<string>(Paths);
+            foreach (string path in keeps)
+                for (string? parent = Path.GetDirectoryName(path); parent is not null && keepAncestors.Add(parent); parent = Path.GetDirectoryName(parent)) { }
+            var active = anchors.Where(a => !a.IsGhostRegistry).OrderByDescending(a => a.IsRunning)
+                .ThenBy(a => a.Kind).ThenBy(a => a.DisplayName, StringComparer.Ordinal).ThenBy(a => a.AnchorId, StringComparer.Ordinal).ToArray();
+            var ghosts = anchors.Where(a => a.IsGhostRegistry).OrderBy(a => a.AnchorId, StringComparer.Ordinal).ToArray();
+            var installs = new Dictionary<string, LiveAnchorRecord>(Paths);
+            var stems = new Dictionary<string, LiveAnchorRecord>(Paths);
+            foreach (var anchor in active)
             {
-                if (Path.GetDirectoryName(exe) is { } parent) AddRoot(parent);
-                AddStem(Path.GetFileNameWithoutExtension(exe));
+                AddStem(anchor.DisplayName);
+                if (UnifiedPathGuard.TryNormalizeLocalWindowsPath(anchor.InstallPath, out var install, out _, out _)) AddRoot(install);
+                if (UnifiedPathGuard.TryNormalizeLocalWindowsPath(anchor.ExecutablePath, out var exe, out _, out _))
+                {
+                    if (Path.GetDirectoryName(exe) is { } parent) AddRoot(parent);
+                    AddStem(Path.GetFileNameWithoutExtension(exe));
+                }
+                void AddStem(string name) { if (AppStem(name) is { } stem) stems.TryAdd(stem, anchor); }
+                void AddRoot(string path) { installs.TryAdd(path, anchor); AddStem(Path.GetFileName(path)); }
             }
-            void AddStem(string name) { if (AppStem(name) is { } stem) stems.TryAdd(stem, anchor); }
-            void AddRoot(string path) { installs.TryAdd(path, anchor); AddStem(Path.GetFileName(path)); }
-        }
 
-        var volumes = arenas.OrderBy(a => a.VolumeSerial, Paths).ThenBy(a => a.RootCanonicalPath, Paths)
-            .Select(a => new Volume(a, ct)).ToArray();
-        var parts = new List<Part>();
-        foreach (var volume in volumes)
-        {
-            Discover(volume, keeps, keepAncestors, installs, stems, ct);
-            volume.ClaimInPriorityOrder();
-            parts.AddRange(volume.Parts);
-        }
-
-        var zoneBytes = new long[4];
-        foreach (var part in parts) zoneBytes[(int)part.Zone] += part.Bytes;
-        var accounting = new ZoneAccountingSummary(zoneBytes[0], zoneBytes[1], zoneBytes[2], zoneBytes[3],
-            volumes.Sum(v => v.Arena.DedupedMftAllocatedBytes));
-        if (!accounting.IsExactClosed) throw new InvalidDataException("分区总字节数与物理扫描结果不符。");
-
-        var units = GroupUnits(parts.Where(p => p.Zone >= DiskZoneKind.Zone2SemanticAiCandidate && (p.HasOwnedEntries || p.Volume.HasAiAlias(p))));
-        int rawCount = units.Count;
-        units = Cap(units, Math.Clamp(maxAiUnits, 10, 300), out int overflowMerged);
-        foreach (var group in units)
-            foreach (var part in group.Parts) part.Group = group;
-        foreach (var volume in volumes) volume.CollectOwnedMetadata(_hasVirtualDiskContext);
-
-        var cards = parts
-            .Where(p => p.Kind == Kind.Cache && p.FileCount > 0 && p.Bytes > 0)
-            .GroupBy(p => $"{p.Volume.Arena.VolumeSerial.ToUpperInvariant()}\n{p.Match!.Rule.Id.ToLowerInvariant()}", StringComparer.Ordinal)
-            .Select(g => BuildGroupedCard(scanId, g.ToArray()))
-            .OfType<DecisionCardV2>()
-            .OrderByDescending(c => c.TotalAllocatedBytes)
-            .ThenBy(c => c.CardId, StringComparer.Ordinal)
-            .ToList();
-        var protectedItems = new List<KeptTrustItem>();
-        var recordedAt = DateTimeOffset.UtcNow;
-        foreach (var part in parts.OrderBy(p => p.Path, Paths))
-        {
-            if ((part.Kind == Kind.Hard && part.FileCount > 0) || part.Kind is Kind.Keep or Kind.Protected)
+            var volumes = arenas.OrderBy(a => a.VolumeSerial, Paths).ThenBy(a => a.RootCanonicalPath, Paths)
+                .Select(a => new Volume(a, ct)).ToArray();
+            var parts = new List<Part>();
+            foreach (var volume in volumes)
             {
-                bool userKeep = part.Kind == Kind.Keep;
-                protectedItems.Add(new KeptTrustItem(part.Path, Leaf(part.Path), part.Bytes,
-                    userKeep ? "你已将此位置设为保留。" : "此位置包含受保护的系统或应用数据。",
-                    userKeep ? "用户保留记录" : "本地保护规则", recordedAt,
-                    part.Kind == Kind.Protected && !part.ProtectsSubtree ? KeepPathScope.EntityOnly : KeepPathScope.Subtree));
+                Discover(volume, keeps, keepAncestors, installs, stems, ct);
+                volume.ClaimInPriorityOrder();
+                parts.AddRange(volume.Parts);
             }
-        }
 
-        var output = FreezeUnits(units, active, ct);
-        return new SemanticAggregationResult(scanId, accounting, cards, protectedItems, output, active, ghosts,
-            MachineSummary(arenas, volumeSummaries ?? [], accounting, active), rawCount, overflowMerged);
+            var zoneBytes = new long[4];
+            foreach (var part in parts) zoneBytes[(int)part.Zone] += part.Bytes;
+            var accounting = new ZoneAccountingSummary(zoneBytes[0], zoneBytes[1], zoneBytes[2], zoneBytes[3],
+                volumes.Sum(v => v.Arena.DedupedMftAllocatedBytes));
+            if (!accounting.IsExactClosed) throw new InvalidDataException("分区总字节数与物理扫描结果不符。");
+
+            var units = GroupUnits(parts.Where(p => p.Zone >= DiskZoneKind.Zone2SemanticAiCandidate && (p.HasOwnedEntries || p.Volume.HasAiAlias(p))));
+            int rawCount = units.Count;
+            units = Cap(units, Math.Clamp(maxAiUnits, 10, 300), out int overflowMerged);
+            foreach (var group in units)
+                foreach (var part in group.Parts) part.Group = group;
+            foreach (var volume in volumes) volume.CollectOwnedMetadata(_hasVirtualDiskContext);
+
+            var cards = parts
+                .Where(p => p.Kind == Kind.Cache && p.FileCount > 0 && p.Bytes > 0)
+                .GroupBy(p => $"{p.Volume.Arena.VolumeSerial.ToUpperInvariant()}\n{p.Match!.Rule.Id.ToLowerInvariant()}", StringComparer.Ordinal)
+                .Select(g => BuildGroupedCard(scanId, g.ToArray()))
+                .OfType<DecisionCardV2>()
+                .OrderByDescending(c => c.TotalAllocatedBytes)
+                .ThenBy(c => c.CardId, StringComparer.Ordinal)
+                .ToList();
+            var protectedItems = new List<KeptTrustItem>();
+            var recordedAt = DateTimeOffset.UtcNow;
+            foreach (var part in parts.OrderBy(p => p.Path, Paths))
+            {
+                if ((part.Kind == Kind.Hard && part.FileCount > 0) || part.Kind is Kind.Keep or Kind.Protected)
+                {
+                    bool userKeep = part.Kind == Kind.Keep;
+                    protectedItems.Add(new KeptTrustItem(part.Path, Leaf(part.Path), part.Bytes,
+                        userKeep ? "你已将此位置设为保留。" : "此位置包含受保护的系统或应用数据。",
+                        userKeep ? "用户保留记录" : "本地保护规则", recordedAt,
+                        part.Kind == Kind.Protected && !part.ProtectsSubtree ? KeepPathScope.EntityOnly : KeepPathScope.Subtree));
+                }
+            }
+
+            var output = FreezeUnits(units, active, ct);
+            op.Done($"cards={cards.Count} aiUnits={output.Count}/{rawCount} overflow={overflowMerged} protected={protectedItems.Count}", cards.Count);
+            return new SemanticAggregationResult(scanId, accounting, cards, protectedItems, output, active, ghosts,
+                MachineSummary(arenas, volumeSummaries ?? [], accounting, active), rawCount, overflowMerged);
+        }
+        catch (OperationCanceledException)
+        {
+            op.Canceled();
+            throw;
+        }
     }
 
     private enum Kind { Hard, Keep, Protected, Cache, Active, ActiveChild, Project, App, Directory, Loose, Stray }
@@ -569,11 +580,13 @@ public sealed class SemanticDiskAggregator
         long sharedBytes = group.Sum(p => p.Shared);
         bool unknownExclusive = group.Any(p => p.UnknownExclusive);
         long? exclusive = unknownExclusive ? null : Math.Max(0L, totalBytes - sharedBytes);
+        if (exclusive.HasValue && exclusive.Value <= 0) return null;
         string bullet = group.Count == 1
             ? "目录位置和文件特征符合本地清理规则。"
             : $"符合本地「{title}」规则，共包含 {group.Count} 处缓存目录。";
 
-        var signature = ReviewSignatureCodec.Compute(scanId, ExecutorAction.DirectDelete, paths);
+        string options = ReviewTargetIdentity.CaptureOptions(paths);
+        var signature = ReviewSignatureCodec.Compute(scanId, ExecutorAction.DirectDelete, paths, actionOptionsJson: options);
         return new DecisionCardV2(CardId: signature, ScanId: scanId, EntityId: "cache_" + signature, Title: title,
             EntitySubtitle: subtitle, Tier: RiskTier.T1SafeRegenerable, TargetPaths: paths, TotalAllocatedBytes: totalBytes,
             ExclusiveFreeableBytes: exclusive, ReclaimableNowBytes: exclusive ?? 0, ReclaimableAfterPurgeBytes: 0,
@@ -583,7 +596,8 @@ public sealed class SemanticDiskAggregator
             RecommendedAction: ExecutorAction.DirectDelete,
             AvailableActions: [new(ExecutorAction.DirectDelete, "直接删除", true, exclusive ?? 0, 0, null, impact),
                 new(ExecutorAction.SkipAndRememberKeep, "保留", false, 0, 0, null, "保留这些文件。")],
-            IsSelectedInBasket: false, IsDeterministicOfflineRule: true, SourceRuleId: rule.Id, ReviewSignature: signature, PassedRedTeamReview: true);
+            IsSelectedInBasket: false, IsDeterministicOfflineRule: true, SourceRuleId: rule.Id, ReviewSignature: signature,
+            PassedRedTeamReview: true, ActionOptionsJson: options);
     }
 
     private static string FormatChineseRuleTitle(string? displayName, string fallbackTitle)
