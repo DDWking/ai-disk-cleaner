@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -229,6 +230,33 @@ public sealed class LiveAnchorMap
 /// </summary>
 public sealed class LiveAnchorCollector : ILiveAnchorCollector
 {
+    public sealed record ChannelStatus(string Channel, bool IsComplete, int RecordCount);
+    public IReadOnlyList<ChannelStatus> LastCollectionStatus { get; private set; } = [];
+
+    internal sealed class ChannelBuffer
+    {
+        private readonly ConcurrentQueue<LiveAnchorRecord> _records = new();
+        private volatile bool _complete;
+        internal bool IsComplete => _complete;
+        internal IReadOnlyList<LiveAnchorRecord> Snapshot() => _records.ToArray();
+        internal IReadOnlyList<LiveAnchorRecord> Snapshot(out bool complete)
+        {
+            complete = _complete;
+            return Snapshot();
+        }
+        internal IReadOnlyList<LiveAnchorRecord> Run(Action<Action<LiveAnchorRecord>> collect, CancellationToken budget, CancellationToken caller)
+        {
+            try
+            {
+                caller.ThrowIfCancellationRequested();
+                collect(_records.Enqueue);
+                _complete = !budget.IsCancellationRequested;
+            }
+            catch (OperationCanceledException) when (caller.IsCancellationRequested) { throw; }
+            catch { /* Keep records already published by this channel. */ }
+            return Snapshot();
+        }
+    }
     private const uint ProcessQueryLimitedInformation = 0x1000u;
     private const uint FileAttributeRecallOnOpen = 0x00040000u;
     private const uint FileAttributeRecallOnDataAccess = 0x00400000u;
@@ -350,13 +378,17 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadlineCts.CancelAfter(_collectionDeadlineMs);
         CancellationToken budgetToken = deadlineCts.Token;
+        var registryChannel = new ChannelBuffer();
+        var storeChannel = new ChannelBuffer();
+        var servicesChannel = new ChannelBuffer();
+        var processesChannel = new ChannelBuffer();
 
         var fastTasks = new[]
         {
-            Task.Run(() => SafeCollect(() => CollectWin32RegistryUninstall(budgetToken), ct), CancellationToken.None),
-            Task.Run(() => SafeCollect(() => CollectStoreAppx(budgetToken), ct), CancellationToken.None),
-            Task.Run(() => SafeCollect(() => CollectRunningProcesses(ct), ct), CancellationToken.None),
-            Task.Run(() => SafeCollect(() => CollectWindowsServicesAndRunKeys(budgetToken), ct), CancellationToken.None),
+            Task.Run(() => registryChannel.Run(add => CollectWin32RegistryUninstall(add, budgetToken), budgetToken, ct), CancellationToken.None),
+            Task.Run(() => storeChannel.Run(add => CollectStoreAppx(add, budgetToken), budgetToken, ct), CancellationToken.None),
+            Task.Run(() => processesChannel.Run(add => CollectRunningProcesses(add, budgetToken), budgetToken, ct), CancellationToken.None),
+            Task.Run(() => servicesChannel.Run(add => CollectWindowsServicesAndRunKeys(add, budgetToken), budgetToken, ct), CancellationToken.None),
         };
 
         // Slow disk-bound channels run with a background-safe token so if they exceed the 180ms deadline,
@@ -373,21 +405,29 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         await Task.WhenAny(allDone, Task.Delay(_collectionDeadlineMs, ct)).ConfigureAwait(false);
 
         ct.ThrowIfCancellationRequested();
+        if (!allDone.IsCompleted) deadlineCts.Cancel();
 
-        // Always wait briefly for RunningProcesses (fast ~20ms) so live process anchors are guaranteed present
+        // Give the process channel a short grace period; a slow process query must not discard other channels.
         if (!fastTasks[2].IsCompleted)
         {
-            await fastTasks[2].WaitAsync(TimeSpan.FromMilliseconds(150), ct).ConfigureAwait(false);
+            try { await fastTasks[2].WaitAsync(TimeSpan.FromMilliseconds(150), ct).ConfigureAwait(false); }
+            catch (TimeoutException) { }
         }
 
         var collectedChannels = new List<IReadOnlyList<LiveAnchorRecord>>(allTasks.Length + 1);
-        foreach (var t in fastTasks)
-        {
-            if (t.IsCompletedSuccessfully)
-            {
-                collectedChannels.Add(t.Result);
-            }
-        }
+        collectedChannels.Add(registryChannel.Snapshot(out bool registryComplete));
+        collectedChannels.Add(storeChannel.Snapshot(out bool storeComplete));
+        collectedChannels.Add(processesChannel.Snapshot(out bool processesComplete));
+        collectedChannels.Add(servicesChannel.Snapshot(out bool servicesComplete));
+        LastCollectionStatus = [
+            new("Win32RegistryUninstall", registryComplete, collectedChannels[0].Count),
+            new("StoreAppx", storeComplete, collectedChannels[1].Count),
+            new("WindowsServicesAndRunKeys", servicesComplete, collectedChannels[^1].Count),
+            new("RunningProcesses", processesComplete, collectedChannels[2].Count),
+            new("PackageManagers", slowTasks[0].IsCompletedSuccessfully, slowTasks[0].IsCompletedSuccessfully ? slowTasks[0].Result.Count : 0),
+            new("ScheduledTasks", slowTasks[1].IsCompletedSuccessfully, slowTasks[1].IsCompletedSuccessfully ? slowTasks[1].Result.Count : 0),
+            new("ShellShortcuts", slowTasks[2].IsCompletedSuccessfully, slowTasks[2].IsCompletedSuccessfully ? slowTasks[2].Result.Count : 0),
+        ];
 
         bool allSlowCompleted = true;
         var slowCompletedItems = new List<LiveAnchorRecord>();
@@ -639,7 +679,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (a): Win32 Registry Uninstall
     // =========================================================================
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectWin32RegistryUninstall(CancellationToken ct)
+    private static void CollectWin32RegistryUninstall(Action<LiveAnchorRecord> add, CancellationToken ct)
     {
         const string uninstallSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
         var roots = new (RegistryHive Hive, RegistryView View)[]
@@ -650,7 +690,6 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             (RegistryHive.CurrentUser, RegistryView.Registry32),
         };
 
-        var results = new List<LiveAnchorRecord>(128);
         var seenSourceKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (hive, view) in roots)
@@ -720,7 +759,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                             }
                         }
 
-                        results.Add(new LiveAnchorRecord(
+                        add(new LiveAnchorRecord(
                             AnchorId: string.Empty,
                             Kind: AnchorKind.Win32RegistryUninstall,
                             DisplayName: displayName,
@@ -755,16 +794,14 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             }
         }
 
-        return results;
     }
 
     // =========================================================================
     // Channel (b): Store Appx (direct Registry + %LOCALAPPDATA%\Packages)
     // =========================================================================
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectStoreAppx(CancellationToken ct)
+    private static void CollectStoreAppx(Action<LiveAnchorRecord> add, CancellationToken ct)
     {
-        var results = new List<LiveAnchorRecord>(64);
         var seenPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Map PackageFamilyName -> %LOCALAPPDATA%\Packages\<PackageFamilyName>
@@ -836,7 +873,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                             rootFolder = localPkgDir;
                         }
 
-                        results.Add(new LiveAnchorRecord(
+                        add(new LiveAnchorRecord(
                             AnchorId: string.Empty,
                             Kind: AnchorKind.StoreAppx,
                             DisplayName: displayName,
@@ -914,7 +951,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                             installPath = localPkgDir;
                         }
 
-                        results.Add(new LiveAnchorRecord(
+                        add(new LiveAnchorRecord(
                             AnchorId: string.Empty,
                             Kind: AnchorKind.StoreAppx,
                             DisplayName: parsedName,
@@ -949,7 +986,6 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             // Ignore HKLM Appx errors.
         }
 
-        return results;
     }
 
     // =========================================================================
@@ -1163,6 +1199,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
             try
             {
+                using var appsChain = ScanPathSafety.OpenDirectory(appsDir);
                 foreach (string appDir in Directory.EnumerateDirectories(appsDir))
                 {
                     if (ct.IsCancellationRequested)
@@ -1176,16 +1213,24 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         continue;
                     }
 
-                    string? version = TryReadScoopVersion(appDir);
-                    results.Add(new LiveAnchorRecord(
-                        AnchorId: string.Empty,
-                        Kind: AnchorKind.PackageManager,
-                        DisplayName: appName,
-                        Publisher: "Scoop",
-                        Version: version,
-                        InstallPath: LiveAnchorMap.NormalizePath(appDir),
-                        ExecutablePath: null,
-                        SourceKeyOrPath: $"scoop:{appDir}"));
+                    try
+                    {
+                        using var appChain = ScanPathSafety.OpenDirectory(appDir);
+                        string? version = TryReadScoopVersion(appDir);
+                        results.Add(new LiveAnchorRecord(
+                            AnchorId: string.Empty,
+                            Kind: AnchorKind.PackageManager,
+                            DisplayName: appName,
+                            Publisher: "Scoop",
+                            Version: version,
+                            InstallPath: LiveAnchorMap.NormalizePath(appDir),
+                            ExecutablePath: null,
+                            SourceKeyOrPath: $"scoop:{appDir}"));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // Skip this cloud/reparse/inaccessible package and keep collecting its siblings.
+                    }
                 }
             }
             catch
@@ -1348,10 +1393,19 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (d): Running Processes
     // =========================================================================
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectRunningProcesses(CancellationToken ct)
+    private static void CollectRunningProcesses(Action<LiveAnchorRecord> add, CancellationToken ct)
     {
-        var results = new List<LiveAnchorRecord>(128);
         var seenExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Publish the host before the deadline can interrupt other process queries.
+        string? selfPath = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(selfPath))
+        {
+            string normSelf = LiveAnchorMap.NormalizePath(selfPath);
+            if (normSelf.Length > 0 && seenExes.Add(normSelf))
+                add(new LiveAnchorRecord(string.Empty, AnchorKind.RunningProcess, Path.GetFileNameWithoutExtension(normSelf),
+                    null, null, NormalizeNonSharedDir(Path.GetDirectoryName(normSelf)), normSelf,
+                    IsRunning: true, SourceKeyOrPath: $"proc:{normSelf}"));
+        }
         char[] pathBuffer = new char[1024];
 
         Process[] processes = Process.GetProcesses();
@@ -1395,7 +1449,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     displayName = Path.GetFileName(normExe);
                 }
 
-                results.Add(new LiveAnchorRecord(
+                add(new LiveAnchorRecord(
                     AnchorId: string.Empty,
                     Kind: AnchorKind.RunningProcess,
                     DisplayName: displayName,
@@ -1423,28 +1477,6 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             }
         }
 
-        // Ensure current host process is always represented even in unusual process-query environments.
-        string? selfPath = Environment.ProcessPath;
-        if (!string.IsNullOrWhiteSpace(selfPath))
-        {
-            string normSelf = LiveAnchorMap.NormalizePath(selfPath);
-            if (normSelf.Length > 0 && seenExes.Add(normSelf))
-            {
-                results.Add(new LiveAnchorRecord(
-                    AnchorId: string.Empty,
-                    Kind: AnchorKind.RunningProcess,
-                    DisplayName: Path.GetFileNameWithoutExtension(normSelf),
-                    Publisher: null,
-                    Version: null,
-                    InstallPath: NormalizeNonSharedDir(Path.GetDirectoryName(normSelf)),
-                    ExecutablePath: normSelf,
-                    IsRunning: true,
-                    IsGhostRegistry: false,
-                    SourceKeyOrPath: $"proc:{normSelf}"));
-            }
-        }
-
-        return results;
     }
 
     private static string? TryQueryProcessExecutablePath(int pid, char[] buffer)
@@ -1483,13 +1515,11 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (e): Windows Services (with exact SCM running status), Startup Run Keys, Scheduled Task XMLs
     // =========================================================================
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectWindowsServicesAndRunKeys(CancellationToken ct)
+    private static void CollectWindowsServicesAndRunKeys(Action<LiveAnchorRecord> add, CancellationToken ct)
     {
-        var results = new List<LiveAnchorRecord>(128);
         HashSet<string> runningServiceNames = QueryRunningServiceNamesFromScm();
-        CollectWindowsServices(results, runningServiceNames, ct);
-        CollectStartupRunKeys(results, ct);
-        return results;
+        CollectWindowsServices(add, runningServiceNames, ct);
+        CollectStartupRunKeys(add, ct);
     }
 
     private static IReadOnlyList<LiveAnchorRecord> CollectScheduledTaskXmls(CancellationToken ct)
@@ -1587,7 +1617,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     }
 
     private static void CollectWindowsServices(
-        List<LiveAnchorRecord> results,
+        Action<LiveAnchorRecord> add,
         HashSet<string> runningServiceNames,
         CancellationToken ct)
     {
@@ -1635,7 +1665,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         ? rawDisplayName
                         : serviceName;
 
-                    results.Add(new LiveAnchorRecord(
+                    add(new LiveAnchorRecord(
                         AnchorId: string.Empty,
                         Kind: AnchorKind.WindowsServiceOrTask,
                         DisplayName: displayName,
@@ -1658,7 +1688,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
     }
 
-    private static void CollectStartupRunKeys(List<LiveAnchorRecord> results, CancellationToken ct)
+    private static void CollectStartupRunKeys(Action<LiveAnchorRecord> add, CancellationToken ct)
     {
         const string runSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
         var roots = new (RegistryHive Hive, RegistryView View)[]
@@ -1715,7 +1745,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
 
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
-                    results.Add(new LiveAnchorRecord(
+                    add(new LiveAnchorRecord(
                         AnchorId: string.Empty,
                         Kind: AnchorKind.WindowsServiceOrTask,
                         DisplayName: valueName.Trim(),
@@ -2310,21 +2340,12 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     private static string? TryReadScoopVersion(string appDir)
     {
         string manifestPath = Path.Combine(appDir, "current", "manifest.json");
-        if (!File.Exists(manifestPath))
-        {
-            return null;
-        }
 
         try
         {
-            var info = new FileInfo(manifestPath);
-            if (!info.Exists || info.Length > MaxPackageJsonBytes)
-            {
-                return null;
-            }
-
-            using var stream = File.OpenRead(manifestPath);
-            using var doc = JsonDocument.Parse(stream);
+            byte[]? bytes = ScanPathSafety.TryReadMetadata(manifestPath, MaxPackageJsonBytes);
+            if (bytes is null) return null;
+            using var doc = JsonDocument.Parse(bytes);
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                 doc.RootElement.TryGetProperty("version", out JsonElement verEl) &&
                 verEl.ValueKind == JsonValueKind.String)
@@ -2345,14 +2366,15 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     {
         try
         {
+            using var packageChain = ScanPathSafety.OpenDirectory(pkgDir);
             string? nuspec = Directory.EnumerateFiles(pkgDir, "*.nuspec").FirstOrDefault();
             if (string.IsNullOrWhiteSpace(nuspec))
             {
                 return (null, null, null);
             }
 
-            var info = new FileInfo(nuspec);
-            if (!info.Exists || info.Length > MaxPackageJsonBytes)
+            byte[]? bytes = ScanPathSafety.TryReadMetadata(nuspec, MaxPackageJsonBytes);
+            if (bytes is null)
             {
                 return (null, null, null);
             }
@@ -2369,7 +2391,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             string? version = null;
             string? authors = null;
 
-            using var stream = File.OpenRead(nuspec);
+            using var stream = new MemoryStream(bytes, writable: false);
             using var reader = XmlReader.Create(stream, settings);
             bool hasNode = reader.Read();
             while (hasNode)
@@ -2415,21 +2437,15 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
     private static (string? Name, string? Version, string? Author) TryReadPackageJsonMetadata(string packageJsonPath)
     {
-        if (!File.Exists(packageJsonPath))
-        {
-            return (null, null, null);
-        }
-
         try
         {
-            var info = new FileInfo(packageJsonPath);
-            if (!info.Exists || info.Length > MaxPackageJsonBytes)
+            byte[]? bytes = ScanPathSafety.TryReadMetadata(packageJsonPath, MaxPackageJsonBytes);
+            if (bytes is null)
             {
                 return (null, null, null);
             }
 
-            using var stream = File.OpenRead(packageJsonPath);
-            using var doc = JsonDocument.Parse(stream);
+            using var doc = JsonDocument.Parse(bytes);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return (null, null, null);

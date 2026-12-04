@@ -45,11 +45,14 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         string root = ScanArena.NormalizeRootPath(driveLetterOrRoot);
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"Scan root does not exist: {root}");
+        using var rootChain = ScanPathSafety.OpenDirectory(root);
         string drive = V4ScanNative.ExtractDrivePrefix(root) ?? "UNKNOWN:";
         string driveRoot = drive.Length == 2 && drive[1] == ':' ? drive + "\\" : root;
         bool fullDrive = drive.Length == 2 && string.Equals(root, driveRoot, StringComparison.OrdinalIgnoreCase);
         bool haveVolumeInfo = V4ScanNative.TryGetVolumeInfo(driveRoot, out string serialHex, out string fsType);
-        string baseSerial = haveVolumeInfo ? $"{drive[0]}-{serialHex}" : $"VOL-{ComputeStableHexHash(driveRoot)}";
+        if (haveVolumeInfo && !serialHex.Equals(rootChain.VolumeSerial.ToString("X8"), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Scan root handle does not belong to the reported volume.");
+        string baseSerial = $"{drive[0]}-{rootChain.VolumeSerial:X8}";
         string volumeSerial = fullDrive ? baseSerial : $"{baseSerial}:SCOPE:{ComputeStableHexHash(root)}";
         bool isNtfs = string.Equals(fsType, "NTFS", StringComparison.OrdinalIgnoreCase);
         V4ScanNative.TryGetDiskSpaceAndClusterSize(root, out long totalCapacity, out long totalUsed, out long freeBytes, out int bytesPerCluster);
@@ -64,7 +67,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 ScanArena? arena = null;
                 try
                 {
-                    progress?.Report($"Reading raw $MFT for {drive}...");
+                    progress?.Report($"正在读取 {drive} 磁盘索引…");
                     arena = await Task.Run(
                         () => ScanMftPrivileged(volumeHandle, ntfs, volumeSerial, drive, root, progress, ct), ct)
                         .ConfigureAwait(false);
@@ -72,7 +75,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
                 {
-                    progress?.Report($"Raw $MFT scan unavailable ({ex.Message}); falling back to Tier-2 NtQueryDirectoryFile.");
+                    progress?.Report("高速索引暂不可用，正在切换目录扫描…");
                 }
 
                 if (arena is not null)
@@ -97,13 +100,13 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                     var result = new InMemoryVolumeScanResult(snapshot, arena);
                     _liveSessions[volumeSerial] = new VolumeLiveSession(snapshot, arena);
                     await SaveVolumeSummaryAsync(reconciliation, fsType, scannedAt, ct).ConfigureAwait(false);
-                    progress?.Report($"MFT scan complete for {drive}: {arena.NodeCount:N0} nodes resident in memory.");
+                    progress?.Report($"已完成 {drive} 索引扫描，共载入 {arena.NodeCount:N0} 个位置。");
                     return result;
                 }
             }
         }
 
-        progress?.Report($"Starting Tier-2 NtQueryDirectoryFile scan on {root}...");
+        progress?.Report($"正在扫描 {root} 目录结构…");
         Tier2ScanResult tier2 = await Task.Run(
             () => _tier2Scanner.Scan(root, volumeSerial, drive, _tier2Options, progress, ct, bytesPerCluster, isNtfs), ct)
             .ConfigureAwait(false);
@@ -115,7 +118,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         var tier2Result = new InMemoryVolumeScanResult(tier2Snapshot, tier2.Arena);
         _liveSessions[volumeSerial] = new VolumeLiveSession(tier2Snapshot, tier2.Arena);
         await SaveVolumeSummaryAsync(tier2Reconciliation, fsType, tier2ScannedAt, ct).ConfigureAwait(false);
-        progress?.Report($"Tier-2 scan complete for {root}: {tier2.Arena.NodeCount:N0} nodes resident in memory.");
+        progress?.Report($"已完成 {root} 目录扫描，共载入 {tier2.Arena.NodeCount:N0} 个位置。");
         return tier2Result;
     }
 
@@ -444,6 +447,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         int rootNode = arena.AddRootNode(rootRecord?.FullFileReferenceNumber ?? NtfsRootRecordNumber, 0,
             rootRecord?.MtimeUtcTicks ?? 0, rootRecord?.AtimeUtcTicks ?? 0,
             (rootRecord?.FileAttributes ?? 0) | V4ScanNative.FILE_ATTRIBUTE_DIRECTORY);
+        if (rootRecord?.HasIncompleteAttributeRecovery == true) arena.MarkBlockedSubtree(rootNode);
         var childDirectories = new Dictionary<ulong, List<(ulong Record, string Name)>>();
         for (int i = 0; i < totalRecords; i++)
         {
@@ -478,8 +482,10 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 if (system) systemDirectories.Add(childRecord);
                 int slot = arena.GetOrAddFileSlot(record.FullFileReferenceNumber, 0, true, true, 0, 0, 0,
                     record.MtimeUtcTicks, record.AtimeUtcTicks, record.FileAttributes | V4ScanNative.FILE_ATTRIBUTE_DIRECTORY,
-                    record.ReparseTag, Math.Max(1, record.NameLinks.Count), true, record.IsCloudPlaceholder, false, system);
+                    record.ReparseTag, Math.Max(record.HeaderHardLinkCount, Math.Max(1, record.NameLinks.Count)),
+                    !record.HasIncompleteAttributeRecovery, record.IsCloudPlaceholder, false, system);
                 directoryNodes[childRecord] = arena.AddTreeLink(directoryNodes[parentRecord], slot, name);
+                if (record.HasIncompleteAttributeRecovery) arena.MarkBlockedSubtree(directoryNodes[childRecord]);
                 queue.Enqueue(childRecord);
             }
         }
@@ -493,7 +499,8 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 (record.NameLinks.Count > 0 && record.NameLinks.All(link => systemDirectories.Contains(link.ParentRecordNumber)));
             int slot = arena.GetOrAddFileSlot(record.FullFileReferenceNumber, 0, true, false, record.LogicalSize,
                 record.AllocatedBytes, record.CloudLogicalBytes, record.MtimeUtcTicks, record.AtimeUtcTicks,
-                record.FileAttributes, record.ReparseTag, Math.Max(1, record.NameLinks.Count), true,
+                record.FileAttributes, record.ReparseTag, Math.Max(record.HeaderHardLinkCount, Math.Max(1, record.NameLinks.Count)),
+                !record.HasIncompleteAttributeRecovery,
                 record.IsCloudPlaceholder, record.IsWofCompressed, system);
             if (system) continue;
             foreach (var link in record.NameLinks)
@@ -531,7 +538,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         var runs = TryGetKernelMftRuns(volumeHandle);
         if (runs.Count > 0)
         {
-            return MergeRuns(runs);
+            return RequireVerifiedMftRuns(runs, vol.MftValidDataLength, vol.BytesPerCluster);
         }
 
         int recordSize = vol.BytesPerFileRecordSegment;
@@ -601,13 +608,16 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
             }
         }
 
-        if (runs.Count == 0)
-        {
-            long clusters = (vol.MftValidDataLength + bytesPerCluster - 1) / bytesPerCluster;
-            runs.Add((0L, vol.MftStartLcn, Math.Max(1L, clusters)));
-        }
+        return RequireVerifiedMftRuns(runs, vol.MftValidDataLength, bytesPerCluster);
+    }
 
-        return MergeRuns(runs);
+    internal static List<(long Vcn, long Lcn, long Clusters)> RequireVerifiedMftRuns(
+        List<(long Vcn, long Lcn, long Clusters)> runs, long validLength, int bytesPerCluster)
+    {
+        if (runs.Count == 0) throw new IOException("No verified $MFT extents were recovered.");
+        var merged = MergeRuns(runs);
+        VerifyContinuousMftCoverage(merged, validLength, bytesPerCluster);
+        return merged;
     }
 
     internal static void VerifyContinuousMftCoverage(

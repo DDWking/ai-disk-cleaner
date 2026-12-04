@@ -38,12 +38,13 @@ public sealed class LlmTransportException : Exception
         HttpStatusCode? statusCode = null,
         string? rawResponseBody = null,
         bool isRetryable = false,
-        Exception? innerException = null)
-        : base(message, innerException)
+        Exception? innerException = null,
+        string? apiKey = null)
+        : base(ProtocolAdapterSupport.ScrubDiagnostic(message, apiKey), ProtocolAdapterSupport.ScrubException(innerException, apiKey))
     {
         Kind = kind;
         StatusCode = statusCode;
-        RawResponseBody = rawResponseBody;
+        RawResponseBody = rawResponseBody is null ? null : ProtocolAdapterSupport.ScrubDiagnostic(rawResponseBody, apiKey);
         IsRetryable = isRetryable;
     }
 
@@ -275,7 +276,8 @@ public sealed class LlmRateGate
     public async Task<LeasedHttpResponse> SendAndLeaseWithRetryAsync(
         Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sendAsync,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? apiKey = null)
     {
         ArgumentNullException.ThrowIfNull(requestFactory);
         ArgumentNullException.ThrowIfNull(sendAsync);
@@ -320,14 +322,14 @@ public sealed class LlmRateGate
                 {
                     throw new LlmTransportException(
                         "TLS certificate validation failed (possible DNS tampering or proxy interception).",
-                        LlmErrorKind.TlsInterception, innerException: ex);
+                        LlmErrorKind.TlsInterception, innerException: ex, apiKey: apiKey);
                 }
                 if (ex is OperationCanceledException)
                 {
-                    throw new LlmTransportException("LLM HTTP request timed out.", LlmErrorKind.Timeout, innerException: ex);
+                    throw new LlmTransportException("LLM HTTP request timed out.", LlmErrorKind.Timeout, innerException: ex, apiKey: apiKey);
                 }
                 throw new LlmTransportException("Network error while contacting LLM endpoint: " + ex.Message,
-                    LlmErrorKind.Network, innerException: ex);
+                    LlmErrorKind.Network, innerException: ex, apiKey: apiKey);
             }
             finally
             {
@@ -405,8 +407,7 @@ public sealed class LlmRateGate
                 !double.IsInfinity(seconds) &&
                 seconds >= 0)
             {
-                var delay = TimeSpan.FromSeconds(seconds);
-                return delay > MaxHeaderRetryAfterDelay ? MaxHeaderRetryAfterDelay : delay;
+                return TimeSpan.FromSeconds(Math.Min(seconds, MaxHeaderRetryAfterDelay.TotalSeconds));
             }
 
             if (DateTimeOffset.TryParse(

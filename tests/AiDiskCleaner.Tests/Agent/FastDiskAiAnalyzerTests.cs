@@ -582,6 +582,78 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task NarrowedTargetsUseOnlyTheirScannedBytesAndAvoidOverlappingCounts()
+    {
+        string temp = Directory.CreateTempSubdirectory("AiDiskAnalyzerBytes_").FullName;
+        try
+        {
+            var arena = new ScanArena("vol", Path.GetPathRoot(temp)!, temp);
+            int root = arena.AddRootNode();
+            int folderSlot = arena.GetOrAddFileSlot(10, 0, true, true, 0, 0, 0, 0, 0,
+                UnifiedPathGuard.FileAttributeDirectory, 0, 1, true, false, false, false);
+            int child = arena.AddTreeLink(root, folderSlot, "narrowed");
+            int fileSlot = arena.GetOrAddFileSlot(11, 0, true, false, 123, 4096, 0, 0, 0,
+                0, 0, 1, true, false, false, false);
+            arena.AddTreeLink(child, fileSlot, "child.tmp");
+            int otherSlot = arena.GetOrAddFileSlot(12, 0, true, false, 50000, 65536, 0, 0, 0,
+                0, 0, 1, true, false, false, false);
+            arena.AddTreeLink(root, otherSlot, "retained.tmp");
+            arena.ComputeRollups();
+            var unit = Unit(1, path: temp) with { AllocatedBytes = 69632, ExclusiveFreeableBytes = 69632 };
+            var proposal = Proposal(unit, "review");
+            string childPath = Path.Combine(temp, "narrowed");
+            var verdict = Approve(proposal) with { VerifiedCanonicalPaths = [childPath, Path.Combine(childPath, "child.tmp")] };
+            var model = Script(r => r.CanonicalToolsBlock0.Count > 0 ? Commit(proposal) : Reviews(verdict));
+
+            var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit),
+                new Dictionary<string, ScanArena> { [arena.VolumeSerial] = arena }, null, default);
+
+            var card = Assert.Single(result.ApprovedCards);
+            Assert.Equal(4096, card.TotalAllocatedBytes);
+            Assert.Equal(4096, card.ExclusiveFreeableBytes);
+            Assert.Equal(4096, card.ReclaimableAfterPurgeBytes);
+            Assert.Equal(0, card.ReclaimableNowBytes);
+        }
+        finally { Directory.Delete(temp, true); }
+    }
+
+    [Fact]
+    public async Task NarrowedTargetsWithoutScanNodesHaveUnknownBytes()
+    {
+        var unit = Unit(1);
+        var proposal = Proposal(unit, "review");
+        var narrowed = Approve(proposal) with { VerifiedCanonicalPaths = [Path.Combine(unit.PrimaryPath, "child.tmp")] };
+        var model = Script(r => r.CanonicalToolsBlock0.Count > 0 ? Commit(proposal) : Reviews(narrowed));
+
+        var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit), NoArenas, null, default);
+
+        var card = Assert.Single(result.ApprovedCards);
+        Assert.Equal(0, card.TotalAllocatedBytes);
+        Assert.Null(card.ExclusiveFreeableBytes);
+        Assert.Equal(0, card.ReclaimableAfterPurgeBytes);
+    }
+
+    [Fact]
+    public async Task SessionWarningsScrubConfiguredKeysFromTransportErrors()
+    {
+        const string key = "opaque-warning-fixture";
+        var model = new Model((_, _) => Task.FromException<UnifiedLlmResponse>(new LlmTransportException(
+            "Provider echoed " + key + " password=private-warning", LlmErrorKind.Auth)));
+        var events = Channel.CreateUnbounded<AgentUiEvent>();
+
+        await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config with { ApiKey = key }, Snapshot(Unit(1)), NoArenas, events.Writer, default);
+        events.Writer.Complete();
+        var warnings = new List<AgentUiEvent>();
+        await foreach (var ev in events.Reader.ReadAllAsync())
+            if (ev.Kind == AgentUiEventKind.SessionWarning) warnings.Add(ev);
+
+        string warning = JsonSerializer.Serialize(Assert.Single(warnings));
+        Assert.DoesNotContain(key, warning);
+        Assert.DoesNotContain("private-warning", warning);
+        Assert.Contains("Provider echoed", warning);
+    }
+
+    [Fact]
     public async Task MixedUnitsRetainBlockedMembersAndContainerOnlyKeepsAllowIndependentChildren()
     {
         var parent = Unit(0);
@@ -605,6 +677,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.Contains(result.KeptItems, k => k.CanonicalPath == secret.PrimaryPath);
         var partial = Assert.Single(result.ApprovedCards, c => c.EntityId == mixed.UnitId);
         Assert.Equal(safe, Assert.Single(partial.TargetPaths));
+        Assert.Equal(0, partial.TotalAllocatedBytes);
         Assert.Null(partial.ExclusiveFreeableBytes);
     }
 

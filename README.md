@@ -1,127 +1,93 @@
-# 大扫货（AI 磁盘清理）
+# 大扫货（AiDiskCleaner）v4.0.0
 
-Windows 下的磁盘占用分析工具。直接读 NTFS 的 `$MFT`，秒级扫盘。
+Windows 下的本地磁盘空间分析、安全清理与软件卸载工具。
 
-**一句话定位：本地规则先把能删的算清楚；本地认不出的那部分，发给一个你自己配的模型做研判；最后删什么由人决定。**
+核心原则只有三条：本地规则先算清能安全处理的内容，可选接入你自己的单个大模型研判疑难缓存，最终勾选与删除始终由人确认。
 
-> 需要管理员权限（读卷 / MFT）。目前只支持 NTFS。
+## 功能特性
 
-## 功能
+- **双层高速扫描**：管理员权限下优先直接读取 NTFS `$MFT`（`InMemoryVolumeScanService`）；非管理员会话、受限子目录以及 FAT32 或 exFAT 卷自动回退至 `NtQueryDirectoryFile`（`Tier2DirectoryScanner`）。
+- **四区严格物理对账**：按系统与规则保护、已识别可处理、待 AI 确认、微碎片簇四区统计磁盘占用，并在同卷硬链接与稀疏或压缩文件上做去重换算。
+- **零预选与句柄锁定执行**：所有清理候选项、目录节点和卸载残留项默认全不勾选。确认后生成进程内 HMAC 摘要锁定的执行单（`ReviewSignatureCodec`），并在删除或隔离全过程固定锚定句柄（`RetainedPathHandle`、`ExecutionPathFence`），拒绝重解析点、云占位符与跨卷逃逸。
+- **同卷 7 天零拷贝隔离仓**：需人工复核的孤儿数据默认移入同卷隔离区（`QuarantineVaultService`），支持一键原位恢复与到期清理，不跨盘复制大文件。
+- **单模型 AI 复核与出站防火墙**：支持接入单个自备模型端点（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini GenerateContent），由 `GatewayProtocolProbe` 自动识别协议。发送前经 `OutboundContentFirewall` 过滤敏感路径（`.env`、`.ssh`、浏览器与凭据目录），剥离隐藏 Unicode 控制符并脱敏密钥与本机用户名；结果须再经独立的无历史红队复核（`BatchedRedTeamReviewer`）才进入展示列表。
+- **内置软件卸载页**：集成 [Bulk Crap Uninstaller](https://github.com/Klocman/Bulk-Crap-Uninstaller) `UninstallTools` 引擎，调用软件官方卸载程序，卸载后按需扫描残留并由用户手动确认删除。
 
-- MFT 秒扫：按 `$MFT` data run 读完整主文件表，不靠递归 `Directory.GetFiles`
-- 清理中心（默认首页）：扫描后按用途分层归类，分「清理候选」和「需要你确认」两层；点分类**就地展开**位置，位置再就地展开候选文件；默认一项都不勾；删除前先走独立的「清理前检查」页（会动几个位置、多少项、多大体积、几项需要逐项确认），确认后才执行，落回收站
-- 规则明确的批量勾选仍走预览弹层：只勾「正式规则判定为安全 + 证据到签名级 + 通过保护检查」的缓存/临时/转储项；大文件、旧文件、下载、压缩包、视频、个人资料和未知对象始终人工选择
-- 按文件夹删除（右侧页签）：本地识别文件夹用途；顶层按容量降序；有子目录才有展开箭头，只有文件的目录给文件入口而不伪造箭头；链接未扫描与空目录分开表达，不会用 0 KB 暗示；勾选后先看确认框（几个文件夹、多大、前 12 个的名称与体积及原因、几个受保护/无回收站会被跳过、都会进回收站可还原），确认才执行
-- **AI 分析**：扫描完成后点操作区（亮橙删除胶囊旁）的「AI 分析」，模型读目录摘要，报告直接落在右侧「按文件夹删除」面板里（绿 / 黄 / 红），点卡片定位对应文件夹，**不改勾选、不删文件**（见下）
-- 重复文件：分阶段哈希（大小 → 首段 → 尾段 → 全文），硬链接合并成一个代表；每组的保留项与多余项都默认不勾，删哪一份由你定；撞到读取预算会明说「没跑完」，不会假装找全了
-- 顶部显示卷容量：总共 / 已用 / 可用；启动后静默预扫 `C:` / `D:`（首屏稳定再跑，低优先级），落一份轻量目录缓存，下次打开直接可用
-- 卸载页：只讲事实（名称 / 安装日期 / 用途 / 占用 / 操作），勾选后调程序自己的卸载入口；卸载完成后可顺手扫残留，高置信度项会被预勾选、删前请你核对（文件进回收站，注册表项直接删）。引擎来自 [Bulk Crap Uninstaller](https://github.com/Klocman/Bulk-Crap-Uninstaller)（Apache 2.0）
-  - 卸载页**不下「建议卸载」结论**：旧的档位（建议卸载 / 可以考虑 / 建议保留 / 未评估）已经连判定带文案整体删掉，只呈现事实
-  - 占用显式区分**扫描实测 / 安装记录估计 / 未知**；共享安装目录与系统目录不把整棵树算给某一个软件；未测得显示「未知」而不是 0
-  - Windows 组件按安装路径结构识别（不盲信卸载项里的旧标记），用途一栏写明「Windows 组件」和判定依据
+## 运行要求
 
-## AI 分析怎么用
+- Windows 10（内部版本 18362 及以上）或 Windows 11，x64 架构。
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) 或 .NET 8 Windows Desktop Runtime（用于开发编译与非自包含运行）。
+- 程序通过 `src/AiDiskCleaner/app.manifest` 声明 `requireAdministrator`，启动时请求 UAC 管理员权限以启用原始 `$MFT` 扫描与系统级维护；拒绝提权或以普通权限宿主启动时将回退到 Tier-2 目录扫描。
 
-接入的是一个**普通 OpenAI 兼容聊天接口**（`/chat/completions`），不是专用判定服务。设置里给一套模板：
+## 从源码构建与验证
 
-| 模板 | 地址 | 模型 |
-|---|---|---|
-| DeepSeek（推荐） | `https://api.deepseek.com/v1` | `deepseek-chat` |
-| OpenAI 官方 | `https://api.openai.com/v1` | `gpt-4o-mini` |
-| Ollama（本地） | `http://localhost:11434/v1` | `qwen2.5:7b`，不需要密钥 |
-| 自定义 | 任何兼容 `/chat/completions` 的中转、公司网关或私有服务 | 自己填 |
-
-- 地址填到 `/v1` 为止，程序自动补 `/chat/completions`；也可以直接粘完整地址
-- 密钥用 Windows DPAPI 加密存放：**不写进 `settings.json`，也不进日志**；本地中转可以留空
-- 「测试连接」会真的发一次最小聊天请求。推理模型（如 DeepSeek V4 Flash）常常只回思考、不回正文，这种情况按**连通**算，不会误报成「协议不对」
-- 「获取模型」从上游拉模型列表，拉不到不阻塞手动输入
-- 顶栏有状态灯：AI 未接入（红）/ 未测试（黄）/ 连接失败并带原因（红）/ 连接通过并显示模型名（绿）
-
-### 一条通道，四步本地流水线
-
-1. **候选**：本地先挑值得问的目录，最多 100 个。
-2. **证据卡**：每张卡只装判断需要的事实 —— 脱敏相对路径（用户名替换成 `<UserProfile>`）、大小、文件与目录数、修改时间、距今天数、前 8 个扩展名的数量与体积、最多 6 个样例文件名和 5 个样例目录名、产品线索、隐藏/系统/重解析点属性。
-   **只发摘要，不发文件内容。**完整本地路径默认不出站（设置里的开关关着就永远是脱敏路径）。
-3. **分批问**：25 张卡一批，最多 4 批（即最多 100 个目录）；要求模型只回一个 JSON 对象；输入累计超过 5 万 token 就停止后续批次，用已有结果出报告。
-4. **本地校验**：回来的每一条都要过 `folderId` 是否存在于本次扫描、证据引用能否在卡里对上（`rule:` / `app:` / `age:` / `size:` / `lock:`）、`reclaimableBytes` 是否 ≤ 卡片体积、`verdict` 是否只是 `recommend` / `consider` / `keep` / `unknown`、同一目录是否只出现一次、总条数是否 ≤ 40。不合规的条目直接丢掉并记一条警告，不会悄悄放过。
-
-### 三条硬边界，代码里是约束
-
-1. **只有你点「AI 分析」才会发请求。** 扫描 / 切页 / 展开 / 筛选全程 0 次请求。
-2. **报告只写结论，不产生删除目标。** 它不会往清理列表里塞东西，也不会改哪个路径是保留项。
-3. **AI 永远不会替你打勾。** 点报告卡只做一件事：切到「按文件夹删除」页并定位、高亮那个文件夹；勾选与删除仍由你操作。
-
-模型给的结论按三色落位：**绿（可清理）/ 黄（待考虑）/ 红（别动）**。系统目录、程序安装目录、用户文档在提示词里被明确禁止判成「可清理」。
-
-### 出问题时你会看到什么
-
-分析失败或部分降级都会写在面板上，不吞掉：
-
-| 降级标记 | 含义 |
-|---|---|
-| `call_failed` | 上游报错，剩下的批次继续，但报告不全 |
-| `call_failed_retryable` | 网络 / 限流一类可重试错误 |
-| `reasoning_only` | 模型把输出额度全用在思考上，这批没有正文（换对话模型或调大输出额度） |
-| `parse_failed` | 回来的不是可解析的 JSON |
-| `budget` | 输入 token 超预算，主动停掉剩余批次 |
-
-## 下载
-
-[Release v3.0.1](https://github.com/DDWking/ai-disk-cleaner/releases/tag/v3.0.1) 提供 Windows x64 安装包和便携压缩包，均内含运行时。
-解压后右键 `AiDiskCleaner.exe` → 以管理员身份运行。
-
-## 运行
-
-环境：Windows 10/11 + [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-
-需要卸载引擎 submodule：
+克隆仓库时必须拉取卸载引擎子模块：
 
 ```powershell
 git clone --recurse-submodules https://github.com/DDWking/ai-disk-cleaner.git
-# 已经 clone 过的：
+cd ai-disk-cleaner
+```
+
+如果此前已克隆但未初始化子模块，执行：
+
+```powershell
 git submodule update --init --recursive
 ```
 
+顺序构建与运行离线测试（由于多个测试和主工程共享引用 `UninstallTools.dll`，不要并发执行多个 `dotnet build` 或 `dotnet test` 进程）：
+
 ```powershell
-cd src\AiDiskCleaner
-dotnet build
-# 以管理员身份运行
-.\bin\Debug\net8.0-windows10.0.18362.0\AiDiskCleaner.exe
+dotnet build AiDiskCleaner.sln -c Debug --nologo
+dotnet build AiDiskCleaner.sln -c Release --nologo
+dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --nologo
 ```
 
-首次启动会弹出 UAC。拒绝的话扫不了 MFT，会回退到很慢的递归扫描。
+在以管理员身份启动的终端里运行真实 `C:` 盘 `$MFT` 与四区聚合基准测试：
+
+```powershell
+$env:DASHAOHUO_RUN_REAL_C_BENCH="1"
+dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~RealCDriveMftBenchmark|FullyQualifiedName~RealCDriveAggregationBenchmark" --logger "console;verbosity=detailed"
+```
+
+生成 Release 发布包（需配合目标机器上的 .NET 8 Windows Desktop Runtime 运行；如需离线免环境分发，可将 `--self-contained` 改为 `true`）：
+
+```powershell
+dotnet publish src/AiDiskCleaner/AiDiskCleaner.csproj -c Release -r win-x64 --self-contained false -o dist\win-x64 --nologo
+```
 
 ## 仓库结构
 
+```text
+AiDiskCleaner.sln                      解决方案入口
+.github/workflows/build.yml            Release 构建与 xUnit 回归 CI
+rules/                                 声明式本地清理规则包与 JSON Schema
+scripts/sync-base.ps1                  上游基线同步脚本
+src/AiDiskCleaner/
+  app.manifest                         UAC 管理员清单（requireAdministrator）
+  Core/
+    Agent/                             快速并发探索代理、重叠路径索引、批量红队复核
+    Contracts/                         不可变领域契约与审批签名编解码
+    Execution/                         路径围栏、保留句柄删改、同卷隔离仓、本地命令校验
+    Firewall/                          五级出站内容采样与脱敏防火墙
+    Graph/                             规则加载、依赖边提取、环境变量与 CLI 路径解析、四区聚合
+    Llm/                               四协议统一客户端、网关探测、自适应限流与 SSE 读取
+    Scan/                              NTFS $MFT 扫描、Tier-2 NtQueryDirectoryFile 扫描与内存树
+    Storage/                           SQLite 目录/隔离/审计库与长期保留记忆
+    V4ModelConfigStore.cs              DPAPI 加密凭据与单模型配置存储
+  Native/                              Win32 与 NT 内核 API P/Invoke 封装
+  Services/                            BCU 卸载封装、崩溃首现场记录与脱敏日志
+  ViewModels/                          主工作台、隔离仓抽屉、设置与目录浏览视图模型
+tests/AiDiskCleaner.Tests/             xUnit 单元测试、UI 安全测试、视觉冒烟与实机基准
+vendor/Bulk-Crap-Uninstaller/          卸载引擎与辅助进程子模块（Apache 2.0）
 ```
-src/AiDiskCleaner/          WPF 主程序
-  Models/                   文件 / 清理项 / 文件夹树节点
-  Native/                   NTFS P/Invoke、回收站、快捷方式
-  Services/                 MFT / 递归扫描、本地规则、保护路径、删除预检
-    Agent/                  AI 分析：候选筛选、证据卡、报告装配与本地校验
-      Chat/                 OpenAI 兼容客户端、模型目录、设置模板
-      Tools/                4 个只读工具（列目录 / 取卡片 / 查条目 / 总览）
-    CleanRules/             清理规则、重复检测、批选资格
-tools/                      12 项离线检查（每项一个 tools/<Name>Check 工程）
-                            + run-all-checks.ps1（一条命令跑完）+ release.ps1（出包）
-vendor/Bulk-Crap-Uninstaller  卸载引擎（submodule）
-```
 
-AI 只在这条链路上：`按文件夹删除` 页 → 候选 → 证据卡 → 模型 → 本地校验 → 报告卡，一次往返、没有多轮工具调用（`Tools/` 那四个只读工具已经实现、也有离线检查覆盖，但还没接进这条链路）。检查、批选、删除预检、回收站链路全部离线可测。
+## 模型与隐私配置说明
 
-## 一起开发
+1. 点击右上角**模型设置**或**配置模型**即可填写单一接口地址、密钥、模型名称并选择协议格式（支持自动识别）。
+2. 接口密钥通过 Windows DPAPI 与本机当前用户绑定加密保存，不以明文写入普通配置文件，也不进入程序日志（`%LocalAppData%\DashaoHuo\app.log` 与 `first-crash.log`）。
+3. 未配置模型时，所有本地规则清理、四区占比统计、内存目录浏览、同卷隔离仓与软件卸载功能均可独立使用，不会发出任何外部网络请求。
 
-```powershell
-# 一条命令跑完 12 项离线检查（发布门，全绿才继续）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-all-checks.ps1
-# 出包：构建 → 自包含发布 → zip → sha256 → 哈希一致性校验
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/release.ps1
-```
+## 许可协议
 
-12 项：SafetyCheck / StartupCheck / UiRegressionCheck / CleanAnalyzerCheck / CleanupPresentationCheck / AppPurposeCheck / AppRecommendationCheck / LocalRecognitionCheck / RecognitionPersistenceCheck / FolderDeleteCheck / AgentToolCheck / AgentReportCheck。
-
-`release.ps1` 不跑检查，只负责构建、发布和校验哈希；发布前先用 `run-all-checks.ps1`。
-
-## 协议
-
-本仓库代码 [MIT](LICENSE)。卸载引擎来自 Bulk Crap Uninstaller，Apache 2.0，见 [THIRD-PARTY.md](THIRD-PARTY.md)。
+- 本仓库代码采用 [MIT License](LICENSE)。
+- 卸载功能依赖 Bulk Crap Uninstaller `UninstallTools` 及其辅助可执行文件，采用 Apache License 2.0，详见 [THIRD-PARTY.md](THIRD-PARTY.md) 及发布目录下的 `THIRD-PARTY/BCUninstaller/`。

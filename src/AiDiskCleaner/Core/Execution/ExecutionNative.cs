@@ -8,16 +8,12 @@ namespace AiDiskCleaner.Core.Execution;
 
 /// <summary>
 /// Isolated Win32 P/Invoke definitions for Track 4 DP7 execution primitives:
-/// atomic same-volume MoveFileExW, Restart Manager (rstrtmgr.dll), SHFileOperationW,
+/// atomic same-volume handle rename/disposition, Restart Manager (rstrtmgr.dll), SHFileOperationW,
 /// handle-anchored directory verification, NTFS FileStandardInfo allocation accounting,
 /// volume/drive-type inspection, and reparse/cloud-safe filesystem probing.
 /// </summary>
 internal static class ExecutionNative
 {
-    // MoveFileExW flags: ONLY MOVEFILE_WRITE_THROUGH is permitted.
-    // MOVEFILE_COPY_ALLOWED (0x2) and MOVEFILE_REPLACE_EXISTING (0x1) are intentionally excluded.
-    internal const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
-
     // File attributes
     internal const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
     internal const uint FILE_ATTRIBUTE_READONLY = 0x00000001;
@@ -35,6 +31,8 @@ internal static class ExecutionNative
     // CreateFileW access, share, disposition, flags
     internal const uint DELETE_ACCESS = 0x00010000;
     internal const uint FILE_READ_ATTRIBUTES = 0x00000080;
+    internal const uint FILE_TRAVERSE = 0x00000020;
+    internal const uint SYNCHRONIZE = 0x00100000;
     internal const uint FILE_SHARE_READ = 0x00000001;
     internal const uint FILE_SHARE_WRITE = 0x00000002;
     internal const uint FILE_SHARE_DELETE = 0x00000004;
@@ -351,24 +349,46 @@ internal static class ExecutionNative
         }
     }
 
-    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct UNICODE_STRING
+    {
+        internal ushort Length;
+        internal ushort MaximumLength;
+        internal IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct OBJECT_ATTRIBUTES
+    {
+        internal int Length;
+        internal IntPtr RootDirectory;
+        internal IntPtr ObjectName;
+        internal uint Attributes;
+        internal IntPtr SecurityDescriptor;
+        internal IntPtr SecurityQualityOfService;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct IO_STATUS_BLOCK
+    {
+        internal IntPtr Status;
+        internal UIntPtr Information;
+    }
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    internal static extern int NtCreateFile(out SafeFileHandle file, uint access, ref OBJECT_ATTRIBUTES attributes,
+        out IO_STATUS_BLOCK status, IntPtr allocationSize, uint fileAttributes, uint shareAccess,
+        uint disposition, uint options, IntPtr eaBuffer, uint eaLength);
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    internal static extern int NtSetInformationFile(SafeFileHandle file, out IO_STATUS_BLOCK status,
+        IntPtr information, uint size, int infoClass);
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    internal static extern uint RtlNtStatusToDosError(int status);
 
     [DllImport("kernel32.dll", EntryPoint = "GetFileAttributesW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     internal static extern uint GetFileAttributesW(string lpFileName);
-
-    [DllImport("kernel32.dll", EntryPoint = "SetFileAttributesW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool SetFileAttributesW(string lpFileName, uint dwFileAttributes);
-
-    [DllImport("kernel32.dll", EntryPoint = "DeleteFileW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool DeleteFileW(string lpFileName);
-
-    [DllImport("kernel32.dll", EntryPoint = "RemoveDirectoryW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool RemoveDirectoryW(string lpPathName);
 
     [DllImport("kernel32.dll", EntryPoint = "GetCompressedFileSizeW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     internal static extern uint GetCompressedFileSizeW(string lpFileName, out uint lpFileSizeHigh);

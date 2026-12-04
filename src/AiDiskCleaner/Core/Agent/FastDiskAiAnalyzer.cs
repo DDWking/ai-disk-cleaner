@@ -119,7 +119,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                 continue;
             }
             if (members.Count == unit.MemberPaths.Count) eligible.Add(unit);
-            else eligible.Add(RestrictMembers(unit, members));
+            else eligible.Add(RestrictMembers(unit, members, arenas));
         }
 
         var packs = MakePacks(eligible);
@@ -230,7 +230,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                             continue;
                         }
                         if (targets.Any(path => offlineTargets.Overlaps(path) || existing.Overlaps(path) || acceptedInPack.Any(index => index.Overlaps(path)))) continue;
-                        var card = BuildCard(aggregation.ScanId, unit, proposal, verified);
+                        var card = BuildCard(aggregation.ScanId, unit, proposal, verified, arenas);
                         approved.Add(card.CardId, card);
                         acceptedInPack.Add(new WindowsPathOverlapIndex(targets));
                         if (uiEvents is not null) await uiEvents.WriteAsync(new AgentUiEvent(AgentUiEventKind.CardApprovedByReviewer, id,
@@ -273,20 +273,23 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         return packs;
     }
 
-    private static SemanticUnit RestrictMembers(SemanticUnit unit, List<string> members)
+    private static SemanticUnit RestrictMembers(SemanticUnit unit, List<string> members, ScanArena[] arenas)
     {
         // A mixed unit's original counts and examples include protected members.
         string primary = members.Contains(unit.PrimaryPath, StringComparer.OrdinalIgnoreCase) ? unit.PrimaryPath : members[0];
+        var bytes = MeasureTargets(members, arenas);
         var dossier = unit.Dossier with
         {
-            PrimaryPath = primary, ExclusiveFreeableBytes = null,
+            PrimaryPath = primary, AllocatedBytes = bytes.Allocated, ExclusiveFreeableBytes = bytes.Exclusive,
             AnchorStatusSummary = unit.Dossier.AnchorStatusSummary + "（部分路径已保留，统计覆盖原始档案）",
             DependencySummaries = unit.Dossier.DependencySummaries.Count == 0 ? [] : ["原始档案有关联依赖，须核实其影响。"],
             TopLargeFiles = unit.Dossier.TopLargeFiles.Where(InScope).ToArray(),
             SpecialExtensionFiles = unit.Dossier.SpecialExtensionFiles.Where(InScope).ToArray(),
         };
         bool InScope(LooseLargeFileEntry file) => ReviewSignatureCodec.IsStrictOrEqualPathSubset([file.CanonicalPath], members);
-        return unit with { PrimaryPath = primary, MemberPaths = members, Dossier = dossier, ExclusiveFreeableBytes = null };
+        return unit with { PrimaryPath = primary, MemberPaths = members, Dossier = dossier,
+            AllocatedBytes = bytes.Allocated, ExclusiveFreeableBytes = bytes.Exclusive,
+            HardlinkSharedBytes = bytes.Shared, CloudPlaceholderBytes = bytes.Cloud };
     }
 
     private async Task<(Dictionary<string, BatchedAiVerdictProposal> Proposals, UnifiedTokenUsage Usage)> ExploreAsync(
@@ -313,7 +316,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
             {
                 if (uiEvents is not null)
                     await uiEvents.WriteAsync(new AgentUiEvent(AgentUiEventKind.SessionWarning, packId,
-                        $"批次请求失败({ex.Kind}): {ex.Message}"), ct).ConfigureAwait(false);
+                        $"批次请求失败({ex.Kind}): {ProtocolAdapterSupport.ScrubDiagnostic(ex.Message, config.ApiKey)}"), ct).ConfigureAwait(false);
                 break;
             }
             usage = usage.Add(response.Usage);
@@ -448,12 +451,34 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
     private static KeptTrustItem Keep(SemanticUnit unit, string path, string reason, KeepPathScope scope = KeepPathScope.Subtree) =>
         new(path, unit.DisplayName, unit.MemberPaths.Count == 1 ? unit.AllocatedBytes : 0, reason, "本机保护", DateTimeOffset.UtcNow, scope);
 
-    private static DecisionCardV2 BuildCard(string scanId, SemanticUnit unit, BatchedAiVerdictProposal p, BatchedUnitReviewVerdict review)
+    private static (long Allocated, long? Exclusive, long Shared, long Cloud) MeasureTargets(IReadOnlyList<string> paths, ScanArena[] arenas)
+    {
+        long allocated = 0, shared = 0, cloud = 0;
+        long? exclusive = 0;
+        foreach (string path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (paths.Any(parent => !path.Equals(parent, StringComparison.OrdinalIgnoreCase) &&
+                path.StartsWith(parent.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))) continue;
+            var arena = FindArena(path, arenas);
+            var node = arena is null ? null : InMemoryVolumeScanService.ResolveNodeByPath(arena, path);
+            if (node is null) return (0, null, 0, 0);
+            allocated += node.AllocatedBytes;
+            exclusive += node.ExclusiveFreeableBytes;
+            shared += node.HardlinkSharedBytes;
+            cloud += node.CloudLogicalBytes;
+        }
+        return (allocated, exclusive, shared, cloud);
+    }
+
+    private static DecisionCardV2 BuildCard(string scanId, SemanticUnit unit, BatchedAiVerdictProposal p, BatchedUnitReviewVerdict review,
+        ScanArena[] arenas)
     {
         var paths = review.VerifiedCanonicalPaths;
         bool direct = review.VerifiedAction == ExecutorAction.DirectDelete;
         bool wholeUnit = new HashSet<string>(unit.MemberPaths, StringComparer.OrdinalIgnoreCase).SetEquals(paths);
-        long? exclusive = wholeUnit ? unit.ExclusiveFreeableBytes : null;
+        var (allocated, exclusive, shared, cloud) = wholeUnit
+            ? (unit.AllocatedBytes, unit.ExclusiveFreeableBytes, unit.HardlinkSharedBytes, unit.CloudPlaceholderBytes)
+            : MeasureTargets(paths, arenas);
         long now = direct ? exclusive ?? 0 : 0;
         long after = direct ? 0 : exclusive ?? 0;
         bool changedAction = review.VerifiedAction != p.RecommendedAction;
@@ -465,8 +490,8 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         string signature = ReviewSignatureCodec.Compute(scanId, review.VerifiedAction, paths, null, options);
         return new DecisionCardV2(CardId: $"{scanId}:{unit.UnitId}", ScanId: scanId, EntityId: unit.UnitId, Title: title,
             EntitySubtitle: ChineseCopy(unit.DisplayName, "磁盘项目"), Tier: review.FinalTier, TargetPaths: paths,
-            TotalAllocatedBytes: unit.AllocatedBytes, ExclusiveFreeableBytes: exclusive, ReclaimableNowBytes: now, ReclaimableAfterPurgeBytes: after,
-            HardlinkSharedBytes: unit.HardlinkSharedBytes, CloudPlaceholderBytes: unit.CloudPlaceholderBytes, LifecycleStatus: unit.LifecycleStatus,
+            TotalAllocatedBytes: allocated, ExclusiveFreeableBytes: exclusive, ReclaimableNowBytes: now, ReclaimableAfterPurgeBytes: after,
+            HardlinkSharedBytes: shared, CloudPlaceholderBytes: cloud, LifecycleStatus: unit.LifecycleStatus,
             EvidenceBullets: p.EvidenceBulletsZh.Select(s => ChineseCopy(s, "已核对扫描档案。")).Distinct().ToArray(), RelatedEdges: unit.RelatedEdges,
             DeleteConsequenceSummary: impact, RecreationCostSummary: cost, UncertaintyDisclosure: uncertainty, RecommendedAction: review.VerifiedAction,
             AvailableActions: [new(review.VerifiedAction, direct ? "清理缓存" : "同卷隔离七天", true, now, after, null, impact),

@@ -16,7 +16,10 @@ public sealed record ValidatedCommandSpec(
     string ExecutablePath,
     IReadOnlyList<string> Arguments,
     string DisplaySummary,
-    bool IsReadOnlyProbe = false);
+    bool IsReadOnlyProbe = false)
+{
+    public string? ScriptPath { get; init; }
+}
 
 public sealed record CommandRunResult(
     int ExitCode,
@@ -58,6 +61,14 @@ public sealed class ProcessCommandRunner : IProcessCommandRunner
             throw new UnauthorizedAccessException(
                 $"Refused to launch untrusted or user-writable executable '{command.ExecutablePath}' under current privilege level.");
         }
+
+        if (command.ExecutablePath.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+            command.ExecutablePath.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Batch wrappers must be resolved to a validated executable and CLI script.");
+        if (command.ScriptPath is { } script &&
+            (command.Arguments.Count == 0 || command.Arguments[0] != script ||
+             !NativeCommandValidator.IsExecutableSafeForCurrentPrivilege(script)))
+            throw new UnauthorizedAccessException("The CLI script is missing, changed or untrusted.");
 
         var psi = new ProcessStartInfo
         {
@@ -138,9 +149,9 @@ public static class NativeCommandValidator
         "lzx",
     };
 
-    private static readonly SecurityIdentifier WorldSid = new(WellKnownSidType.WorldSid, null);
-    private static readonly SecurityIdentifier BuiltinUsersSid = new(WellKnownSidType.BuiltinUsersSid, null);
-    private static readonly SecurityIdentifier AuthenticatedUsersSid = new(WellKnownSidType.AuthenticatedUserSid, null);
+    private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier AdministratorsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+    private static readonly SecurityIdentifier TrustedInstallerSid = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
 
     private sealed record WhitelistEntry(
         string[] ExecutableAliases,
@@ -241,6 +252,14 @@ public static class NativeCommandValidator
                     entry.ExactArguments.ToArray(),
                     entry.Summary,
                     entry.IsReadOnlyProbe);
+                if (resolvedExe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryResolveNodeWrapper(spec, out spec))
+                    {
+                        rejectionReason = "Cannot resolve a trusted Node runtime and CLI script for the batch wrapper.";
+                        return false;
+                    }
+                }
                 return true;
             }
         }
@@ -507,100 +526,56 @@ public static class NativeCommandValidator
         }
         catch
         {
-            return false;
+            return true;
         }
     }
 
     /// <summary>
     /// Verifies that an executable is safe to launch under the current privilege level:
-    /// when running elevated, refuses executables located in directories writable by non-admin users
-    /// (BUILTIN\Users, Authenticated Users, Everyone) or Temp folders to prevent PATH privilege escalation.
+    /// rejects reparse chains; under elevation, requires privileged ownership and no effective
+    /// non-admin mutation grants on the executable or its ancestors.
     /// </summary>
     public static bool IsExecutableSafeForCurrentPrivilege(string executablePath)
-    {
-        if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathFullyQualified(executablePath))
-        {
-            return false;
-        }
+        => IsExecutableSafe(executablePath, IsCurrentProcessElevated());
 
-        var dir = Path.GetDirectoryName(executablePath);
-        if (string.IsNullOrWhiteSpace(dir))
-        {
-            return false;
-        }
-
-        var normalizedDir = ReviewSignatureCodec.NormalizeCanonicalPath(dir);
-        if (!IsCurrentProcessElevated())
-        {
-            return true;
-        }
-
-        // System32 / Program Files are always trusted admin-protected roots
-        if (IsUnderTrustedAdminRoot(normalizedDir))
-        {
-            return true;
-        }
-
-        // Reject Temp directories outright when elevated
-        var tempRoot = ReviewSignatureCodec.NormalizeCanonicalPath(Path.GetTempPath());
-        if (normalizedDir.Equals(tempRoot, StringComparison.OrdinalIgnoreCase) ||
-            normalizedDir.StartsWith(tempRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        // Inspect directory & file ACLs: reject if non-admin groups hold Write/Modify/FullControl rights
-        return !IsWritableByNonAdminPrincipals(normalizedDir) && !IsWritableByNonAdminPrincipals(executablePath);
-    }
-
-    private static bool IsUnderTrustedAdminRoot(string normalizedDir)
-    {
-        string[] trustedRoots =
-        [
-            Environment.SystemDirectory,
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-        ];
-
-        foreach (var root in trustedRoots)
-        {
-            if (string.IsNullOrWhiteSpace(root))
-            {
-                continue;
-            }
-
-            var normRoot = ReviewSignatureCodec.NormalizeCanonicalPath(root);
-            if (normalizedDir.Equals(normRoot, StringComparison.OrdinalIgnoreCase) ||
-                normalizedDir.StartsWith(normRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsWritableByNonAdminPrincipals(string path)
+    internal static bool IsExecutableSafe(string executablePath, bool elevated)
     {
         try
         {
-            FileSystemSecurity security = Directory.Exists(path)
-                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access)
-                : new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+            using var retained = RetainedPathHandle.Open(executablePath);
+            if (retained.IsDirectory) return false;
+            if (!elevated) return true;
+            var parent = Path.GetDirectoryName(retained.CanonicalPath);
+            for (string? path = retained.CanonicalPath; path is not null; path = Path.GetDirectoryName(path))
+            {
+                FileSystemSecurity security = Directory.Exists(path)
+                    ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
+                    : new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+                if (!IsSecurityDescriptorSafe(security, ancestorOnly: path != retained.CanonicalPath && path != parent)) return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
 
-            const FileSystemRights dangerousWriteRights =
-                FileSystemRights.WriteData |
-                FileSystemRights.AppendData |
-                FileSystemRights.Write |
-                FileSystemRights.Modify |
-                FileSystemRights.FullControl |
+    internal static bool IsSecurityDescriptorSafe(FileSystemSecurity security, bool ancestorOnly = false)
+    {
+        try
+        {
+            var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+            if (descriptor.DiscretionaryAcl is null || !IsPrivilegedSid(descriptor.Owner)) return false;
+            var dangerousWriteRights = FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes |
+                FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership;
+            // Creating an unrelated sibling in a distant ancestor cannot replace an already pinned component.
+            if (!ancestorOnly) dangerousWriteRights |= FileSystemRights.WriteData | FileSystemRights.AppendData;
 
             var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
             foreach (FileSystemAccessRule rule in rules)
             {
-                if (rule.AccessControlType != AccessControlType.Allow)
+                if (rule.AccessControlType != AccessControlType.Allow ||
+                    (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0)
                 {
                     continue;
                 }
@@ -610,20 +585,41 @@ public static class NativeCommandValidator
                     continue;
                 }
 
-                if (rule.IdentityReference is SecurityIdentifier sid &&
-                    (sid == WorldSid || sid == BuiltinUsersSid || sid == AuthenticatedUsersSid))
+                if (rule.IdentityReference is not SecurityIdentifier sid || !IsPrivilegedSid(sid))
                 {
-                    return true;
+                    return false;
                 }
             }
 
-            return false;
+            return true;
         }
         catch
         {
             // Fail closed when ACL inspection fails under elevation
-            return true;
+            return false;
         }
+    }
+
+    private static bool IsPrivilegedSid(SecurityIdentifier? sid) =>
+        sid == SystemSid || sid == AdministratorsSid || sid == TrustedInstallerSid;
+
+    internal static bool TryResolveNodeWrapper(ValidatedCommandSpec wrapper, out ValidatedCommandSpec? resolved,
+        Func<string, bool>? isSafe = null)
+    {
+        resolved = null;
+        isSafe ??= IsExecutableSafeForCurrentPrivilege;
+        var command = Path.GetFileNameWithoutExtension(wrapper.ExecutablePath).ToLowerInvariant();
+        if (command is not ("npm" or "pnpm") || !File.Exists(wrapper.ExecutablePath) || !isSafe(wrapper.ExecutablePath)) return false;
+        var dir = Path.GetDirectoryName(wrapper.ExecutablePath)!;
+        var node = Path.Combine(dir, "node.exe");
+        if (!File.Exists(node) || !isSafe(node)) node = ResolveTrustedNonSystemExecutable("node");
+        if (!Path.IsPathFullyQualified(node) || !File.Exists(node) || !isSafe(node)) return false;
+        string[] candidates = command == "npm" ? [Path.Combine(dir, "node_modules", "npm", "bin", "npm-cli.js")]
+            : [Path.Combine(dir, "node_modules", "pnpm", "bin", "pnpm.cjs"), Path.Combine(dir, "node_modules", "corepack", "dist", "pnpm.js")];
+        var script = candidates.FirstOrDefault(path => File.Exists(path) && isSafe(path));
+        if (script is null) return false;
+        resolved = wrapper with { ExecutablePath = node, ScriptPath = script, Arguments = new[] { script }.Concat(wrapper.Arguments).ToArray() };
+        return true;
     }
 
     private static string ResolveTrustedNonSystemExecutable(string commandName)
@@ -631,7 +627,7 @@ public static class NativeCommandValidator
         var pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (!string.IsNullOrWhiteSpace(pathEnv))
         {
-            string[] extensions = [".exe", ".cmd"];
+            string[] extensions = commandName is "npm" or "pnpm" ? [".exe", ".cmd"] : [".exe"];
             foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
             {
                 var trimmedDir = dir.Trim().Trim('"');

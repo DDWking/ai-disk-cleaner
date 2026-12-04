@@ -20,6 +20,8 @@ public sealed class ModelSettingsViewModel : ObservableObject
     private readonly IUiDispatcher _dispatcher;
     private readonly Func<bool>? _getIsDarkTheme;
     private readonly Action<bool>? _applyTheme;
+    private SingleModelConfig _loadedConfig = new(string.Empty, string.Empty, string.Empty);
+    private CancellationTokenSource? _testCts;
     private string _baseUrl = string.Empty;
     private string _apiKey = string.Empty;
     private string _modelId = string.Empty;
@@ -70,6 +72,7 @@ public sealed class ModelSettingsViewModel : ObservableObject
     public void ReloadFromStore()
     {
         var config = _store.Load();
+        _loadedConfig = config;
         _baseUrl = config.BaseUrl;
         _apiKey = config.ApiKey;
         _modelId = config.ModelId;
@@ -84,6 +87,13 @@ public sealed class ModelSettingsViewModel : ObservableObject
         SaveErrorText = null;
     }
 
+    public void CancelPendingTest()
+    {
+        _testCts?.Cancel();
+        _testCts?.Dispose();
+        _testCts = null;
+    }
+
     private async Task TestConnectionAsync()
     {
         if (!IsConfigured)
@@ -93,11 +103,14 @@ public sealed class ModelSettingsViewModel : ObservableObject
             return;
         }
 
+        CancelPendingTest();
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        _testCts = cts;
         IsTesting = true;
         TestStatusText = "正在测试连接…";
         try
         {
-            var result = await _llmClient.ProbeSingleModelAsync(BuildConfig(), CancellationToken.None);
+            var result = await _llmClient.ProbeSingleModelAsync(BuildConfig(), cts.Token);
             LastTestSucceeded = result.Success;
             TestStatusText = result.Success
                 ? $"连接成功，已识别为 {ProtocolLabel(result.ResolvedProtocol)}，耗时 {result.LatencyMs} 毫秒。"
@@ -106,18 +119,24 @@ public sealed class ModelSettingsViewModel : ObservableObject
         catch (OperationCanceledException)
         {
             LastTestSucceeded = false;
-            TestStatusText = "连接测试已取消。";
+            TestStatusText = "连接测试已取消或超时。";
         }
         catch
         {
             LastTestSucceeded = false;
             TestStatusText = "连接失败，请检查网络和模型配置。";
         }
-        finally { IsTesting = false; }
+        finally
+        {
+            if (ReferenceEquals(_testCts, cts)) _testCts = null;
+            cts.Dispose();
+            IsTesting = false;
+        }
     }
 
     private void Save()
     {
+        CancelPendingTest();
         if (!_store.Save(BuildConfig(), out _))
         {
             SaveErrorText = "保存失败，请检查配置目录权限和系统加密服务。";
@@ -129,6 +148,12 @@ public sealed class ModelSettingsViewModel : ObservableObject
         SavedSuccessfully?.Invoke();
     }
 
-    private SingleModelConfig BuildConfig() => new(BaseUrl.Trim(), ApiKey, ModelId.Trim(), PreferredProtocol);
+    private SingleModelConfig BuildConfig() => _loadedConfig with
+    {
+        BaseUrl = BaseUrl.Trim(),
+        ApiKey = ApiKey,
+        ModelId = ModelId.Trim(),
+        PreferredProtocol = PreferredProtocol,
+    };
     private string ProtocolLabel(LlmWireProtocol protocol) => ProtocolOptions.FirstOrDefault(option => option.Value == protocol)?.LabelZh ?? "自动识别";
 }

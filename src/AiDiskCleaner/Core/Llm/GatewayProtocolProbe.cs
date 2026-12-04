@@ -36,15 +36,20 @@ public sealed class GatewayProtocolProbe
     private readonly HttpClient _httpClient;
     private readonly LlmRateGate _rateGate;
     private readonly IReadOnlyDictionary<LlmWireProtocol, IUnifiedProtocolAdapter> _adapters;
+    private readonly TimeSpan _probeTimeout;
 
     public GatewayProtocolProbe(
         HttpClient httpClient,
         LlmRateGate rateGate,
-        IReadOnlyDictionary<LlmWireProtocol, IUnifiedProtocolAdapter> adapters)
+        IReadOnlyDictionary<LlmWireProtocol, IUnifiedProtocolAdapter> adapters,
+        TimeSpan? probeTimeout = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _rateGate = rateGate ?? throw new ArgumentNullException(nameof(rateGate));
         _adapters = adapters ?? throw new ArgumentNullException(nameof(adapters));
+        _probeTimeout = probeTimeout ?? TimeSpan.FromSeconds(30);
+        if (_probeTimeout <= TimeSpan.Zero || _probeTimeout > TimeSpan.FromMinutes(2))
+            throw new ArgumentOutOfRangeException(nameof(probeTimeout));
     }
 
     public static IReadOnlyList<LlmWireProtocol> GetProtocolOrder(
@@ -139,6 +144,23 @@ public sealed class GatewayProtocolProbe
     public async Task<GatewayProbeResult> ProbeAsync(SingleModelConfig config, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(config);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_probeTimeout);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            return await ProbeCoreAsync(config, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            return new GatewayProbeResult(false, config.PreferredProtocol, false, false,
+                clock.ElapsedMilliseconds, "Gateway probe timed out.");
+        }
+    }
+
+    private async Task<GatewayProbeResult> ProbeCoreAsync(SingleModelConfig config, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(config);
 
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ModelId))
         {
@@ -200,7 +222,7 @@ public sealed class GatewayProtocolProbe
                             stream: false,
                             activeOptions)),
                         (req, token) => _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token),
-                        ct).ConfigureAwait(false);
+                        ct, apiKey: config.ApiKey).ConfigureAwait(false);
                 }
                 catch (LlmTransportException ex)
                 {
@@ -213,10 +235,10 @@ public sealed class GatewayProtocolProbe
                             SupportsTools: false,
                             SupportsReasoningEffort: false,
                             LatencyMs: sw.ElapsedMilliseconds,
-                            DiagnosticMessage: ex.Message);
+                            DiagnosticMessage: ProtocolAdapterSupport.ScrubDiagnostic(ex.Message, config.ApiKey));
                     }
 
-                    lastDiagnostic = ex.Message;
+                    lastDiagnostic = ProtocolAdapterSupport.ScrubDiagnostic(ex.Message, config.ApiKey);
                     break;
                 }
 
@@ -243,7 +265,7 @@ public sealed class GatewayProtocolProbe
                             }
                         }
 
-                        var mapped = ProtocolAdapterSupport.MapHttpError(response.StatusCode, errBody);
+                        var mapped = ProtocolAdapterSupport.MapHttpError(response.StatusCode, errBody, config.ApiKey);
                         lastDiagnostic = mapped.Message;
 
                         if (mapped.Kind is LlmErrorKind.Auth or LlmErrorKind.Quota or LlmErrorKind.PlanRestricted or LlmErrorKind.Forbidden)
@@ -268,7 +290,7 @@ public sealed class GatewayProtocolProbe
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        lastDiagnostic = ex.Message;
+                        lastDiagnostic = ProtocolAdapterSupport.ScrubDiagnostic(ex.Message, config.ApiKey);
                         break;
                     }
 
@@ -350,16 +372,11 @@ public sealed class GatewayProtocolProbe
 
         try
         {
-            using var sentinelReq = adapter.BuildRequest(
-                config,
-                probeRequest,
-                translated,
-                stream: false,
-                sentinelOptions);
-            using var sentinelRes = await _httpClient.SendAsync(
-                sentinelReq,
-                HttpCompletionOption.ResponseHeadersRead,
-                ct).ConfigureAwait(false);
+            using var leased = await _rateGate.SendAndLeaseWithRetryAsync(
+                _ => Task.FromResult(adapter.BuildRequest(config, probeRequest, translated, stream: false, sentinelOptions)),
+                (req, token) => _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token),
+                ct, apiKey: config.ApiKey).ConfigureAwait(false);
+            var sentinelRes = leased.Response;
 
             if ((int)sentinelRes.StatusCode != 400)
             {

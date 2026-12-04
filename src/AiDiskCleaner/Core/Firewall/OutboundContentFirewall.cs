@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -786,22 +785,6 @@ public sealed class OutboundContentFirewall : IV4ContentSampler
           .Append(" size=").Append(fs.Length)
           .Append(" magic=").Append(magicType);
 
-        if (magicType == "PE/MZ" && _getFileAttributesOverride is null && File.Exists(filePath))
-        {
-            try
-            {
-                var vi = FileVersionInfo.GetVersionInfo(filePath);
-                AppendNonEmptyMeta(sb, "company", vi.CompanyName);
-                AppendNonEmptyMeta(sb, "product", vi.ProductName);
-                AppendNonEmptyMeta(sb, "description", vi.FileDescription);
-                AppendNonEmptyMeta(sb, "version", vi.FileVersion);
-            }
-            catch
-            {
-                // Ignore malformed PE version resource
-            }
-        }
-
         return (true, sb.ToString(), null);
     }
 
@@ -835,11 +818,13 @@ public sealed class OutboundContentFirewall : IV4ContentSampler
             int headRead = ReadUpTo(fs, headBuf, half);
 
             long tailOffset = Math.Max(headRead, fs.Length - (maxReadBytes - headRead));
+            var headDec = CharsetDecoder.Decode(headBuf.AsSpan(0, headRead), allowTruncatedTrailingSequence: true);
+            if (headDec.DetectedEncoding.StartsWith("UTF-16", StringComparison.OrdinalIgnoreCase) && (tailOffset & 1) != 0)
+                tailOffset++;
             fs.Seek(tailOffset, SeekOrigin.Begin);
             var tailBuf = new byte[maxReadBytes - headRead];
             int tailRead = ReadUpTo(fs, tailBuf, tailBuf.Length);
 
-            var headDec = CharsetDecoder.Decode(headBuf.AsSpan(0, headRead), allowTruncatedTrailingSequence: true);
             if (!headDec.IsText)
             {
                 var magic = DetectMagicType(headBuf.AsSpan(0, headRead), fs.Length);
@@ -963,8 +948,15 @@ public sealed class OutboundContentFirewall : IV4ContentSampler
                     break;
                 }
 
+                // Normalize before policy checks; even archive metadata can disclose protected paths.
+                var segments = OutboundSanitizer.StripInvisibleAndControlChars(entry.FullName, out _).Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (segments.Any(segment => segment == ".." || segment.Contains(':'))) continue;
+                string memberPath = string.Join('/', segments.Where(segment => segment != ".").Select(segment => segment.TrimEnd(' ', '.')));
+                if (PathTierClassifier.ClassifyPath(memberPath) == ContentInspectionTier.Tier4HardDeny)
+                    continue;
+
                 // Metadata only from central directory; NEVER call entry.Open()!
-                sb.Append('\n').Append("  - ").Append(entry.FullName).Append(" (").Append(entry.Length).Append(" B)");
+                sb.Append('\n').Append("  - ").Append(memberPath).Append(" (").Append(entry.Length).Append(" B)");
                 listed++;
             }
 
@@ -1183,54 +1175,27 @@ public sealed class OutboundContentFirewall : IV4ContentSampler
             return string.Empty;
         }
 
-        if (headEncoding.Equals("UTF-16LE", StringComparison.OrdinalIgnoreCase))
+        if (headEncoding.Equals("UTF-16LE", StringComparison.OrdinalIgnoreCase) ||
+            headEncoding.Equals("UTF-16BE", StringComparison.OrdinalIgnoreCase))
         {
             int len = tailSpan.Length & ~1;
-            return len > 0 ? Encoding.Unicode.GetString(tailSpan[..len]) : string.Empty;
-        }
-
-        if (headEncoding.Equals("UTF-16BE", StringComparison.OrdinalIgnoreCase))
-        {
-            int len = tailSpan.Length & ~1;
-            return len > 0 ? Encoding.BigEndianUnicode.GetString(tailSpan[..len]) : string.Empty;
+            var encoding = headEncoding.Equals("UTF-16LE", StringComparison.OrdinalIgnoreCase) ? Encoding.Unicode : Encoding.BigEndianUnicode;
+            string text = encoding.GetString(tailSpan[..len]);
+            if (!soughtPastStart) return text;
+            int newline = text.IndexOf('\n');
+            return newline < 0 ? string.Empty : text[(newline + 1)..];
         }
 
         if (soughtPastStart)
         {
-            // Skip up to 3 UTF-8 continuation bytes if Seek landed mid-character
-            int skip = 0;
-            while (skip < 3 && skip < tailSpan.Length && (tailSpan[skip] & 0xC0) == 0x80)
-            {
-                skip++;
-            }
-
-            if (skip > 0 && skip < tailSpan.Length)
-            {
-                tailSpan = tailSpan[skip..];
-            }
+            // A seek may land after the secret's key; never emit a bare value fragment.
+            int newline = tailSpan.IndexOf((byte)'\n');
+            if (newline < 0) return string.Empty;
+            tailSpan = tailSpan[(newline + 1)..];
         }
 
         var decoded = CharsetDecoder.Decode(tailSpan, allowTruncatedTrailingSequence: false);
-        if (decoded.IsText)
-        {
-            return decoded.Text;
-        }
-
-        if (soughtPastStart)
-        {
-            // Fallback for multi-byte non-UTF8 char split at seek boundary: start cleanly at next newline
-            int nl = tailSpan.IndexOf((byte)'\n');
-            if (nl >= 0 && nl + 1 < tailSpan.Length)
-            {
-                var afterNl = CharsetDecoder.Decode(tailSpan[(nl + 1)..], allowTruncatedTrailingSequence: false);
-                if (afterNl.IsText)
-                {
-                    return afterNl.Text;
-                }
-            }
-        }
-
-        return string.Empty;
+        return decoded.IsText ? decoded.Text : string.Empty;
     }
 
     private static string[] SplitLines(string text)
@@ -1260,14 +1225,6 @@ public sealed class OutboundContentFirewall : IV4ContentSampler
         }
 
         return total;
-    }
-
-    private static void AppendNonEmptyMeta(StringBuilder sb, string key, string? value)
-    {
-        if (!string.IsNullOrWhiteSpace(value))
-        {
-            sb.Append(' ').Append(key).Append('=').Append(value.Trim().Replace('\r', ' ').Replace('\n', ' '));
-        }
     }
 
     private static int GetManifestPriority(string fileName)

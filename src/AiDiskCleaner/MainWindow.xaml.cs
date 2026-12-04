@@ -118,6 +118,8 @@ public partial class MainWindow : Window
         {
             _uninstallCts?.Cancel();
             _uninstallCts?.Dispose();
+            if (_uninstallTask is { Finished: false } task)
+                task.Aborted = true;
             _uninstallTask?.Dispose();
             _vm.Dispose();
         };

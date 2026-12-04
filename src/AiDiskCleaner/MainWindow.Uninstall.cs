@@ -21,6 +21,7 @@ public partial class MainWindow
     private int _uninstallGeneration;
     private bool _uninstallVisited;
     private bool _listingApps;
+    private bool _deletingJunk;
     private bool _showingJunk;
     private string _uninstallResultNote = string.Empty;
 
@@ -216,6 +217,15 @@ public partial class MainWindow
     {
         var app = (sender as FrameworkElement)?.DataContext as AppUninstallItem ?? SelectedApp();
         if (app?.Entry is null) return;
+        if (!app.CanUninstall
+            || !app.Entry.UninstallPossible
+            || app.Entry.IsProtected
+            || app.Entry.SystemComponent
+            || app.Entry.UninstallerKind == UninstallerType.WindowsFeature)
+        {
+            ShowAlert(Loc.TabUninstall, Loc.UninstallProtectedNote);
+            return;
+        }
         try { UninstallManager.RunUninstaller(app.Entry); }
         catch (Exception ex) { ShowAlert(Loc.TabUninstall, ex.Message); }
     }
@@ -277,6 +287,7 @@ public partial class MainWindow
             UninstallProgressText.Text = Loc.UninstallRunning;
             UninstallRunBtn.IsEnabled = false;
             _uninstallTask.OnStatusChanged += (_, _) => Dispatcher.BeginInvoke(RefreshUninstallTask);
+            Dispatcher.BeginInvoke(RefreshUninstallTask);
         }
         catch (Exception ex)
         {
@@ -352,6 +363,7 @@ public partial class MainWindow
     private async Task ScanLeftoversAsync(List<ApplicationUninstallerEntry> finished)
     {
         var ct = ResetUninstallCts();
+        int generation = ++_uninstallGeneration;
         UninstallProgressPanel.Visibility = Visibility.Visible;
         UninstallProgressBar.IsIndeterminate = true;
         UninstallProgressText.Text = Loc.JunkScanning;
@@ -361,11 +373,13 @@ public partial class MainWindow
             var all = _apps.Select(static x => x.Entry).Where(static x => x is not null).Cast<ApplicationUninstallerEntry>().ToList();
             var progress = new Progress<ScanProgress>(p => Dispatcher.BeginInvoke(() =>
             {
+                if (generation != _uninstallGeneration) return;
                 UninstallProgressBar.IsIndeterminate = p.Percent < 0;
                 if (p.Percent >= 0) UninstallProgressBar.Value = p.Percent;
                 UninstallProgressText.Text = p.CurrentDirectory;
             }));
             var list = await Task.Run(() => BcuUninstallService.FindLeftovers(finished, all, progress, ct), ct);
+            if (generation != _uninstallGeneration) return;
             _junk.Clear();
             _junk.AddRange(list);
             ShowJunkList();
@@ -375,9 +389,17 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (generation != _uninstallGeneration) return;
             AppLog.Record("Uninstall", ex, "leftover scan");
             ShowAlert(Loc.TabUninstall, AppError.From(ex, "leftover scan").UserMessage);
-            UninstallProgressPanel.Visibility = Visibility.Collapsed;
+        }
+        finally
+        {
+            if (generation == _uninstallGeneration)
+            {
+                UninstallProgressPanel.Visibility = Visibility.Collapsed;
+                UninstallProgressBar.IsIndeterminate = false;
+            }
         }
     }
 
@@ -396,14 +418,44 @@ public partial class MainWindow
             ShowAlert(Loc.JunkDelete, Loc.NothingSelected);
             return;
         }
-        AskConfirm(Loc.JunkDelete, Loc.JunkConfirm(picked.Count), () =>
+        if (_deletingJunk) return;
+        AskConfirm(Loc.JunkDelete, Loc.JunkConfirm(picked.Count), () => _ = DeleteLeftoversAsync(picked));
+    }
+
+    private async Task DeleteLeftoversAsync(List<JunkItem> picked)
+    {
+        if (_deletingJunk) return;
+        var ct = ResetUninstallCts();
+        int generation = ++_uninstallGeneration;
+        _deletingJunk = true;
+        UninstallProgressPanel.Visibility = Visibility.Visible;
+        UninstallProgressBar.IsIndeterminate = true;
+        UninstallProgressText.Text = Loc.JunkDelete;
+        try
         {
-            var (ok, fail) = BcuUninstallService.DeleteLeftovers(picked);
-            foreach (var item in picked) _junk.Remove(item);
-            JunkGrid.ItemsSource = null;
-            JunkGrid.ItemsSource = _junk;
-            RefreshUninstallPaneText();
+            var (ok, fail, succeeded) = await Task.Run(() => BcuUninstallService.DeleteLeftoversDetailed(picked, ct), ct);
+            if (generation != _uninstallGeneration) return;
+            foreach (var item in succeeded) _junk.Remove(item);
+            ShowJunkList();
             UninstallSelHint.Text = Loc.JunkDeleted(ok, fail);
-        });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (generation != _uninstallGeneration) return;
+            AppLog.Record("Uninstall", ex, "leftover delete");
+            ShowAlert(Loc.TabUninstall, AppError.From(ex, "leftover delete").UserMessage);
+        }
+        finally
+        {
+            if (generation == _uninstallGeneration)
+            {
+                _deletingJunk = false;
+                UninstallProgressPanel.Visibility = Visibility.Collapsed;
+                UninstallProgressBar.IsIndeterminate = false;
+            }
+        }
     }
 }

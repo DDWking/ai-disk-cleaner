@@ -35,6 +35,8 @@ public sealed class RestartManagerLockDetector : ILockDetector
     private const int RestartManagerFilesPerSession = 256;
 
     private readonly int _maxFilesToInspect;
+    internal Func<string, int> ShareProbe { get; init; } = ProbePathSharing;
+    internal Func<IReadOnlyList<string>, int, int, HashSet<string>, CancellationToken, string?> RestartManagerQuery { get; init; } = QueryRestartManagerSlice;
 
     public RestartManagerLockDetector(int maxFilesToInspect = int.MaxValue)
     {
@@ -83,7 +85,7 @@ public sealed class RestartManagerLockDetector : ILockDetector
             {
                 ct.ThrowIfCancellationRequested();
                 var sessionCount = Math.Min(RestartManagerFilesPerSession, regularFiles.Count - sessionOffset);
-                QueryRestartManagerSlice(regularFiles, sessionOffset, sessionCount, lockingProcesses, out var sliceNote, ct);
+                var sliceNote = RestartManagerQuery(regularFiles, sessionOffset, sessionCount, lockingProcesses, ct);
                 if (sliceNote is not null)
                 {
                     note ??= sliceNote;
@@ -95,19 +97,22 @@ public sealed class RestartManagerLockDetector : ILockDetector
         // Uses FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
         // opening with DELETE desired access and closing the handle immediately mutates 0 bytes.
         var shareViolation = false;
-        if ((rootAttrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0 && IsPathShareLocked(canonicalPath))
+        int probeError = 0;
+        if ((rootAttrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0)
         {
-            shareViolation = true;
+            probeError = ShareProbe(canonicalPath);
+            shareViolation = probeError is ExecutionNative.ERROR_SHARING_VIOLATION or ExecutionNative.ERROR_LOCK_VIOLATION;
         }
 
-        if (!shareViolation && lockingProcesses.Count == 0)
+        if (probeError == 0 && lockingProcesses.Count == 0)
         {
             foreach (var filePath in regularFiles)
             {
                 ct.ThrowIfCancellationRequested();
-                if (IsPathShareLocked(filePath))
+                probeError = ShareProbe(filePath);
+                if (probeError != 0)
                 {
-                    shareViolation = true;
+                    shareViolation = probeError is ExecutionNative.ERROR_SHARING_VIOLATION or ExecutionNative.ERROR_LOCK_VIOLATION;
                     break;
                 }
             }
@@ -126,27 +131,26 @@ public sealed class RestartManagerLockDetector : ILockDetector
                 note ?? "Detected via non-destructive Win32 share probe.");
         }
 
-        return new LockCheckResult(false, Array.Empty<string>(), note);
+        return probeError == 0 ? new LockCheckResult(false, Array.Empty<string>(), note)
+            : IncompleteInspection($"{note} Win32 share probe could not verify access ({probeError}).");
     }
 
     private static LockCheckResult IncompleteInspection(string reason) =>
         new(true, new[] { "Incomplete lock inspection" }, reason);
 
-    private static void QueryRestartManagerSlice(
+    private static string? QueryRestartManagerSlice(
         IReadOnlyList<string> filePaths,
         int startOffset,
         int sliceLength,
         HashSet<string> lockingProcesses,
-        out string? diagnosticNote,
         CancellationToken ct)
     {
-        diagnosticNote = null;
+        string? diagnosticNote = null;
         var sessionKey = new char[ExecutionNative.CCH_RM_SESSION_KEY + 2];
         var startRc = ExecutionNative.RmStartSession(out var sessionHandle, 0, sessionKey);
         if (startRc != ExecutionNative.ERROR_SUCCESS)
         {
-            diagnosticNote = $"RmStartSession returned {startRc}; fell back to Win32 share probe.";
-            return;
+            return $"RmStartSession returned {startRc}; fell back to Win32 share probe.";
         }
 
         try
@@ -177,26 +181,35 @@ public sealed class RestartManagerLockDetector : ILockDetector
                     continue;
                 }
 
-                ReadRestartManagerList(sessionHandle, lockingProcesses);
+                var listRc = ReadRestartManagerList(sessionHandle, lockingProcesses);
+                if (listRc != ExecutionNative.ERROR_SUCCESS)
+                    diagnosticNote = $"RmGetList returned {listRc} or exhausted retries; fell back to Win32 share probe.";
             }
         }
         finally
         {
             _ = ExecutionNative.RmEndSession(sessionHandle);
         }
+        return diagnosticNote;
     }
 
-    private static void ReadRestartManagerList(uint sessionHandle, HashSet<string> lockingProcesses)
+    internal delegate int ListReader(uint session, out uint needed, ref uint count,
+        ExecutionNative.RM_PROCESS_INFO[]? processes, out uint rebootReasons);
+
+    internal static int ReadRestartManagerList(uint sessionHandle, HashSet<string> lockingProcesses, ListReader? reader = null)
     {
+        reader ??= ExecutionNative.RmGetList;
         uint procInfoCount = 0;
-        var rc = ExecutionNative.RmGetList(sessionHandle, out var procInfoNeeded, ref procInfoCount, null, out _);
+        var rc = reader(sessionHandle, out var procInfoNeeded, ref procInfoCount, null, out _);
         for (var attempt = 0; attempt < 3 && rc == ExecutionNative.ERROR_MORE_DATA && procInfoNeeded > 0; attempt++)
         {
+            if (procInfoNeeded > 16384) return ExecutionNative.ERROR_MORE_DATA;
             var processInfos = new ExecutionNative.RM_PROCESS_INFO[procInfoNeeded];
             procInfoCount = procInfoNeeded;
-            rc = ExecutionNative.RmGetList(sessionHandle, out procInfoNeeded, ref procInfoCount, processInfos, out _);
+            rc = reader(sessionHandle, out procInfoNeeded, ref procInfoCount, processInfos, out _);
             if (rc == ExecutionNative.ERROR_SUCCESS)
             {
+                if (procInfoCount > processInfos.Length) return ExecutionNative.ERROR_MORE_DATA;
                 for (var i = 0; i < procInfoCount; i++)
                 {
                     var info = processInfos[i];
@@ -207,12 +220,13 @@ public sealed class RestartManagerLockDetector : ILockDetector
                     lockingProcesses.Add(label);
                 }
 
-                return;
+                return ExecutionNative.ERROR_SUCCESS;
             }
         }
+        return rc;
     }
 
-    private static bool IsPathShareLocked(string canonicalPath)
+    private static int ProbePathSharing(string canonicalPath)
     {
         const uint flags = ExecutionNative.FILE_FLAG_OPEN_NO_RECALL
             | ExecutionNative.FILE_FLAG_OPEN_REPARSE_POINT
@@ -229,10 +243,9 @@ public sealed class RestartManagerLockDetector : ILockDetector
 
         if (!handle.IsInvalid)
         {
-            return false;
+            return ExecutionNative.ERROR_SUCCESS;
         }
 
-        var err = Marshal.GetLastWin32Error();
-        return err is ExecutionNative.ERROR_SHARING_VIOLATION or ExecutionNative.ERROR_LOCK_VIOLATION;
+        return Marshal.GetLastWin32Error();
     }
 }

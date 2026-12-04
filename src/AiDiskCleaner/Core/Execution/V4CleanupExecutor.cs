@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,6 +7,7 @@ using System.Text.Json;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Storage;
 using AiDiskCleaner.Services;
+using Microsoft.Data.Sqlite;
 
 namespace AiDiskCleaner.Core.Execution;
 
@@ -62,12 +64,12 @@ public sealed class Win32RecycleBinService : IRecycleBinService
 /// <summary>
 /// DP7 Hash-Locked 9-State Cleanup Executor.
 /// Enforces all 5 safety gates:
-///   Gate 1: SHA-256 ReviewSignature verification &amp; single-scan batch integrity
+///   Gate 1: Process HMAC approval verification &amp; single-scan batch integrity
 ///   Gate 2: Strict/equal subset-only shrinking (zero scope expansion, global NativeCommand narrowing guard)
 ///   Gate 3: Reparse ancestor, system root, mapped network drive, protected descendant, and CFAPI placeholder hard fence
 ///   Gate 4: Complete Win32 RestartManager (rstrtmgr.dll) handle lock preflight (never kills processes)
 ///   Gate 5: Batch-level Recycle Bin mutual exclusion with selected $Recycle.Bin purges
-/// Persists every item outcome durably to SQLite audit_log as each item completes so cancellation never drops audit history.
+/// Journals mutation intent and preserves completed outcomes even if subsequent SQLite audit writes fail.
 /// </summary>
 public sealed class V4CleanupExecutor : IV4CleanupExecutor
 {
@@ -78,6 +80,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
     private readonly INativeUninstallHandler _uninstallHandler;
     private readonly IProcessCommandRunner _commandRunner;
     private readonly IRecycleBinService _recycleBinService;
+    private readonly bool _requireRegisteredApproval;
+    private readonly ConcurrentDictionary<string, string> _approvedOrders = new(StringComparer.Ordinal);
 
     public string Name => nameof(V4CleanupExecutor);
 
@@ -88,7 +92,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         ILockDetector? lockDetector = null,
         INativeUninstallHandler? uninstallHandler = null,
         IProcessCommandRunner? commandRunner = null,
-        IRecycleBinService? recycleBinService = null)
+        IRecycleBinService? recycleBinService = null,
+        bool requireRegisteredApproval = false)
     {
         _catalogStore = catalogStore ?? throw new ArgumentNullException(nameof(catalogStore));
         _quarantineVault = quarantineVault ?? throw new ArgumentNullException(nameof(quarantineVault));
@@ -97,7 +102,18 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         _uninstallHandler = uninstallHandler ?? new BcuNativeUninstallAdapter(_pathFence, _lockDetector);
         _commandRunner = commandRunner ?? new ProcessCommandRunner();
         _recycleBinService = recycleBinService ?? new Win32RecycleBinService();
+        _requireRegisteredApproval = requireRegisteredApproval;
         _catalogStore.InitializeSchema();
+    }
+
+    /// <summary>Called by the trusted approval boundary before handing an order to an untrusted caller.</summary>
+    public void RegisterApprovedOrder(SignedCleanupOrder order)
+    {
+        if (!ReviewSignatureCodec.Verify(order.ReviewSignature, order.ScanId, order.Action,
+                order.ApprovedCanonicalPaths, order.CanonicalCommand, order.ActionOptionsJson))
+            throw new ArgumentException("Only a current authenticated approval can be registered.", nameof(order));
+        if (!_approvedOrders.TryAdd(order.OrderId, order.ReviewSignature) && _approvedOrders[order.OrderId] != order.ReviewSignature)
+            throw new InvalidOperationException("An order approval cannot be replaced; issue a new order for a fresh review.");
     }
 
     public bool SupportsAction(ExecutorAction action) => action switch
@@ -173,7 +189,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             ct.ThrowIfCancellationRequested();
             progress?.Report($"Verifying order {order.OrderId} ({order.Action})...");
 
-            // Gate 1: SHA-256 ReviewSignature lock verification
+            // Gate 1: Authenticate the exact reviewed action, paths, command and identity-bearing options.
             if (!VerifySignatureSafe(order))
             {
                 RecordOrderWideOutcomeAndAudit(
@@ -181,7 +197,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                     transactionId,
                     order,
                     CleanupDisposition.RejectedInvalidSignature,
-                    "Gate 1 rejected: SHA-256 ReviewSignature verification failed (order tampered or unsigned).");
+                    "Gate 1 rejected: authenticated ReviewSignature verification failed (order tampered, unsigned or from an earlier process).");
                 continue;
             }
 
@@ -252,67 +268,81 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                 continue;
             }
 
-            using var lease = await PersistentKeepPolicy.AcquireAsync(_catalogStore, ct).ConfigureAwait(false);
-            if (order.Action == ExecutorAction.SkipAndRememberKeep)
+            var orderOutcomeStart = outcomes.Count;
+            try
             {
-                ExecuteSkipAndRememberKeep(transactionId, order, dryRunOnly, outcomes);
-                if (dryRunOnly) previewKeeps.UnionWith(ReviewSignatureCodec.NormalizeAndSortPaths(order.SelectedSubsetPaths));
-                continue;
-            }
-
-            var keptPaths = PersistentKeepPolicy.ReadPaths(_catalogStore);
-            keptPaths.UnionWith(previewKeeps);
-            if (order.Action != ExecutorAction.NativeCommand && keptPaths.Count > 0)
-            {
-                var conflict = order.SelectedSubsetPaths.Select(p => PersistentKeepPolicy.FindOverlap(keptPaths, p)).FirstOrDefault(k => k is not null);
-                if (conflict is not null)
+                using var lease = await PersistentKeepPolicy.AcquireAsync(_catalogStore, ct).ConfigureAwait(false);
+                if (order.Action == ExecutorAction.SkipAndRememberKeep)
                 {
-                    RecordOrderWideOutcomeAndAudit(outcomes, transactionId, order, CleanupDisposition.SkippedProtected,
-                        $"Path protected by user Keep: {conflict}");
+                    ExecuteSkipAndRememberKeep(transactionId, order, dryRunOnly, outcomes);
+                    if (dryRunOnly) previewKeeps.UnionWith(ReviewSignatureCodec.NormalizeAndSortPaths(order.SelectedSubsetPaths));
                     continue;
                 }
+
+                var keptPaths = PersistentKeepPolicy.ReadPaths(_catalogStore);
+                keptPaths.UnionWith(previewKeeps);
+                if (order.Action != ExecutorAction.NativeCommand && keptPaths.Count > 0)
+                {
+                    var conflict = order.SelectedSubsetPaths.Select(p => PersistentKeepPolicy.FindOverlap(keptPaths, p)).FirstOrDefault(k => k is not null);
+                    if (conflict is not null)
+                    {
+                        RecordOrderWideOutcomeAndAudit(outcomes, transactionId, order, CleanupDisposition.SkippedProtected,
+                            $"Path protected by user Keep: {conflict}");
+                        continue;
+                    }
+                }
+
+                switch (order.Action)
+                {
+                    case ExecutorAction.NativeCommand:
+                        await ExecuteNativeCommandAsync(transactionId, order, dryRunOnly, outcomes, keptPaths, ct).ConfigureAwait(false);
+                        break;
+
+                    case ExecutorAction.CompactOs:
+                        await ExecuteCompactOsAsync(transactionId, order, dryRunOnly, outcomes, ct).ConfigureAwait(false);
+                        break;
+
+                    case ExecutorAction.NativeUninstall:
+                        movedToQuarantineBytes += await ExecuteNativeUninstallAsync(
+                            transactionId,
+                            order,
+                            dryRunOnly,
+                            outcomes,
+                            keptPaths,
+                            ct).ConfigureAwait(false);
+                        break;
+
+                    case ExecutorAction.DirectDelete:
+                    case ExecutorAction.QuarantineVault:
+                    case ExecutorAction.RecycleBin:
+                        movedToQuarantineBytes += await ExecuteFilesystemActionAsync(
+                            transactionId,
+                            order,
+                            batchUsesRecycleBin,
+                            dryRunOnly,
+                            outcomes,
+                            ct).ConfigureAwait(false);
+                        break;
+
+                    default:
+                        RecordOrderWideOutcomeAndAudit(
+                            outcomes,
+                            transactionId,
+                            order,
+                            CleanupDisposition.SkippedProtected,
+                            $"Unsupported action '{order.Action}'.");
+                        break;
+                }
             }
-
-            switch (order.Action)
+            catch (SqliteException ex)
             {
-                case ExecutorAction.NativeCommand:
-                    await ExecuteNativeCommandAsync(transactionId, order, dryRunOnly, outcomes, keptPaths, ct).ConfigureAwait(false);
-                    break;
-
-                case ExecutorAction.CompactOs:
-                    await ExecuteCompactOsAsync(transactionId, order, dryRunOnly, outcomes, ct).ConfigureAwait(false);
-                    break;
-
-                case ExecutorAction.NativeUninstall:
-                    movedToQuarantineBytes += await ExecuteNativeUninstallAsync(
-                        transactionId,
-                        order,
-                        dryRunOnly,
-                        outcomes,
-                        keptPaths,
-                        ct).ConfigureAwait(false);
-                    break;
-
-                case ExecutorAction.DirectDelete:
-                case ExecutorAction.QuarantineVault:
-                case ExecutorAction.RecycleBin:
-                    movedToQuarantineBytes += await ExecuteFilesystemActionAsync(
-                        transactionId,
-                        order,
-                        batchUsesRecycleBin,
-                        dryRunOnly,
-                        outcomes,
-                        ct).ConfigureAwait(false);
-                    break;
-
-                default:
-                    RecordOrderWideOutcomeAndAudit(
-                        outcomes,
-                        transactionId,
-                        order,
-                        CleanupDisposition.SkippedProtected,
-                        $"Unsupported action '{order.Action}'.");
-                    break;
+                var reported = outcomes.Skip(orderOutcomeStart).Select(static outcome => outcome.CanonicalPath)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var remaining = order.SelectedSubsetPaths.Where(path =>
+                    !reported.Contains(ReviewSignatureCodec.NormalizeCanonicalPath(path))).ToArray();
+                if (remaining.Length > 0 || order.SelectedSubsetPaths.Count == 0 && reported.Count == 0)
+                    RecordOrderWideOutcomeAndAudit(outcomes, transactionId, order with { SelectedSubsetPaths = remaining },
+                        CleanupDisposition.FailedIoError, "Catalog unavailable; remaining order work was not started: " + ex.Message);
             }
         }
 
@@ -439,6 +469,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
 
         try
         {
+            if (!spec.IsReadOnlyProbe && !TryRecordMutationIntent(outcomes, transactionId, order, commandLabel, order.EstimatedBytes)) return;
             var result = await _commandRunner.RunAsync(spec, ct).ConfigureAwait(false);
             var afterFree = MeasureTotalFreeBytes(drives);
             var delta = !spec.IsReadOnlyProbe && result.ExitCode == 0 && drives.Count > 0
@@ -482,7 +513,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
 
     private async Task<bool> CanMaintainCacheAsync(ValidatedCommandSpec command, IReadOnlySet<string> keptPaths, CancellationToken ct)
     {
-        string[]? query = command.Arguments switch
+        var maintenanceArguments = command.ScriptPath is null ? command.Arguments : command.Arguments.Skip(1).ToArray();
+        string[]? query = maintenanceArguments switch
         {
             ["cache", "prune"] => ["cache", "dir"],
             ["store", "prune"] => ["store", "path"],
@@ -494,7 +526,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         if (query is null) return false;
         try
         {
-            var probe = command with { Arguments = query, IsReadOnlyProbe = true };
+            var probe = command with { Arguments = command.ScriptPath is null ? query : new[] { command.ScriptPath }.Concat(query).ToArray(), IsReadOnlyProbe = true };
             var result = await _commandRunner.RunAsync(probe, ct).ConfigureAwait(false);
             var root = result.StandardOutput.Trim();
             if (query[0] == "nuget" && root.StartsWith("temp:", StringComparison.OrdinalIgnoreCase))
@@ -576,6 +608,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
 
         try
         {
+            if (!TryRecordMutationIntent(outcomes, transactionId, order, targetDir, order.EstimatedBytes)) return;
             var result = await _commandRunner.RunAsync(spec, ct).ConfigureAwait(false);
             var afterFree = driveRoot is not null ? MeasureSingleDriveFreeBytes(driveRoot) : 0L;
             var ok = result.ExitCode == 0;
@@ -667,6 +700,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         NativeUninstallResult uninstallResult;
         try
         {
+            if (!dryRunOnly && !TryRecordMutationIntent(outcomes, transactionId, order,
+                    selectedPaths.FirstOrDefault() ?? order.CardId, order.EstimatedBytes)) return 0;
             uninstallResult = await _uninstallHandler.UninstallAsync(order, dryRunOnly, keptPaths, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -792,7 +827,9 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                         Action: ExecutorAction.QuarantineVault,
                         Disposition: CleanupDisposition.Quarantined,
                         EstimatedBytes: entry.AllocatedBytes,
-                        DetailMessage: $"Moved uninstall leftover to QuarantineVault ({entry.ItemHash})."),
+                        DetailMessage: $"Moved uninstall leftover to QuarantineVault ({entry.ItemHash})." +
+                            (entry.PersistenceError is null ? string.Empty : " " + entry.PersistenceError))
+                        { AuditError = entry.PersistenceError },
                     measuredDeltaBytes: 0);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -946,7 +983,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                 continue;
             }
 
-            if (!ReviewTargetIdentity.VerifyTarget(order.ActionOptionsJson, canonical))
+            if ((dryRunOnly || order.Action == ExecutorAction.RecycleBin) &&
+                !ReviewTargetIdentity.VerifyTarget(order.ActionOptionsJson, canonical))
             {
                 RecordOutcomeAndAudit(outcomes, transactionId, order.ScanId, order.ReviewSignature,
                     new CleanupItemOutcome(canonical, order.Action, CleanupDisposition.SkippedProtected, 0,
@@ -973,13 +1011,14 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
 
             try
             {
+                if (!TryRecordMutationIntent(outcomes, transactionId, order, canonical, measuredBytes)) continue;
                 var driveRoot = Path.GetPathRoot(canonical);
                 switch (order.Action)
                 {
                     case ExecutorAction.DirectDelete:
                     {
                         var beforeFree = driveRoot is not null ? MeasureSingleDriveFreeBytes(driveRoot) : 0L;
-                        SafeFileOperations.SafeDeleteNoReparse(canonical, ct, _pathFence);
+                        SafeFileOperations.SafeDeleteNoReparse(canonical, ct, _pathFence, order.ActionOptionsJson);
                         var afterFree = driveRoot is not null ? MeasureSingleDriveFreeBytes(driveRoot) : 0L;
                         var itemDelta = Math.Max(0L, afterFree - beforeFree);
 
@@ -1000,11 +1039,12 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
 
                     case ExecutorAction.QuarantineVault:
                     {
-                        var qEntry = await _quarantineVault.MoveToQuarantineAsync(
+                        var qEntry = await _quarantineVault.MoveApprovedToQuarantineAsync(
                             canonical,
                             transactionId,
                             order.Action,
                             order.ReviewSignature,
+                            order.ActionOptionsJson,
                             ct).ConfigureAwait(false);
                         movedToQuarantine += qEntry.AllocatedBytes;
                         RecordOutcomeAndAudit(
@@ -1017,7 +1057,9 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                                 Action: ExecutorAction.QuarantineVault,
                                 Disposition: CleanupDisposition.Quarantined,
                                 EstimatedBytes: qEntry.AllocatedBytes,
-                                DetailMessage: $"Moved atomically to QuarantineVault ({qEntry.ItemHash}, expires {qEntry.ExpiresAtUtc:O})."),
+                                DetailMessage: $"Moved atomically to QuarantineVault ({qEntry.ItemHash}, expires {qEntry.ExpiresAtUtc:O})." +
+                                    (qEntry.PersistenceError is null ? string.Empty : " " + qEntry.PersistenceError))
+                                { AuditError = qEntry.PersistenceError },
                             measuredDeltaBytes: 0);
                         break;
                     }
@@ -1041,7 +1083,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                     }
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
             {
                 RecordOutcomeAndAudit(
                     outcomes,
@@ -1051,7 +1093,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                     new CleanupItemOutcome(
                         CanonicalPath: canonical,
                         Action: order.Action,
-                        Disposition: CleanupDisposition.FailedIoError,
+                        Disposition: ex is UnauthorizedAccessException ? CleanupDisposition.SkippedProtected : CleanupDisposition.FailedIoError,
                         EstimatedBytes: measuredBytes,
                         DetailMessage: $"{order.Action} failed: {ex.Message}"),
                     measuredDeltaBytes: 0);
@@ -1062,8 +1104,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
     }
 
     /// <summary>
-    /// Appends the outcome and immediately writes its durable audit_log row before advancing the batch,
-    /// guaranteeing cancellation or later exceptions never discard the audit trail of earlier committed actions.
+    /// Preserve the observed disposition in memory even if durable audit storage has failed after mutation.
     /// </summary>
     private void RecordOutcomeAndAudit(
         List<CleanupItemOutcome> outcomes,
@@ -1075,10 +1116,42 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
     {
         outcomes.Add(outcome);
 
+        try
+        {
+            WriteAudit(transactionId, scanId, reviewSignature, outcome, measuredDeltaBytes, outcome.Disposition.ToString());
+        }
+        catch (SqliteException ex)
+        {
+            var error = $"Audit persistence failed (SQLite {ex.SqliteErrorCode}/{ex.SqliteExtendedErrorCode}): {ex.Message}";
+            outcomes[^1] = outcome with { AuditError = string.Join("; ", new[] { outcome.AuditError, error }.Where(static x => x is not null)),
+                DetailMessage = outcome.DetailMessage + " " + error };
+        }
+    }
+
+    private bool TryRecordMutationIntent(List<CleanupItemOutcome> outcomes, string transactionId,
+        SignedCleanupOrder order, string path, long bytes)
+    {
+        var intent = new CleanupItemOutcome(path, order.Action, CleanupDisposition.FailedIoError, bytes, "Mutation not started.");
+        try
+        {
+            WriteAudit(transactionId, order.ScanId, order.ReviewSignature, intent, 0, "MutationIntent");
+            return true;
+        }
+        catch (SqliteException ex)
+        {
+            outcomes.Add(intent with { AuditError = ex.Message, DetailMessage = "Mutation refused: cannot persist audit intent. " + ex.Message });
+            return false;
+        }
+    }
+
+    private void WriteAudit(string transactionId, string scanId, string reviewSignature,
+        CleanupItemOutcome outcome, long measuredDeltaBytes, string disposition)
+    {
         var executedIso = DateTimeOffset.UtcNow.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
         using var conn = _catalogStore.OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
+            PRAGMA synchronous = FULL;
             INSERT INTO audit_log (
                 txn_id, scan_id, action_kind, canonical_path,
                 estimated_bytes, measured_delta_bytes, disposition,
@@ -1095,7 +1168,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         cmd.Parameters.AddWithValue("$canonicalPath", outcome.CanonicalPath);
         cmd.Parameters.AddWithValue("$estimatedBytes", outcome.EstimatedBytes);
         cmd.Parameters.AddWithValue("$measuredDelta", measuredDeltaBytes);
-        cmd.Parameters.AddWithValue("$disposition", outcome.Disposition.ToString());
+        cmd.Parameters.AddWithValue("$disposition", disposition);
         cmd.Parameters.AddWithValue("$reviewSignature", reviewSignature ?? string.Empty);
         cmd.Parameters.AddWithValue("$executedAtUtc", executedIso);
         cmd.ExecuteNonQuery();
@@ -1129,10 +1202,12 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         }
     }
 
-    private static bool VerifySignatureSafe(SignedCleanupOrder order)
+    private bool VerifySignatureSafe(SignedCleanupOrder order)
     {
         try
         {
+            if (_requireRegisteredApproval && (!_approvedOrders.TryGetValue(order.OrderId, out var approved) ||
+                !string.Equals(approved, order.ReviewSignature, StringComparison.Ordinal))) return false;
             return ReviewSignatureCodec.Verify(
                 order.ReviewSignature,
                 order.ScanId,

@@ -169,7 +169,7 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
                     _useStreaming,
                     options)),
                 (req, token) => _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token),
-                ct).ConfigureAwait(false);
+                ct, apiKey: config.ApiKey).ConfigureAwait(false);
 
             var response = leased.Response;
             using var bodyTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -187,7 +187,7 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
                         "LLM response stream timed out while reading body.",
                         LlmErrorKind.Timeout,
                         isRetryable: true,
-                        innerException: ex);
+                        innerException: ex, apiKey: config.ApiKey);
                 }
             }
 
@@ -202,7 +202,7 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
                     "LLM error response body timed out while reading.",
                     LlmErrorKind.Timeout,
                     isRetryable: true,
-                    innerException: ex);
+                    innerException: ex, apiKey: config.ApiKey);
             }
 
             int statusCode = (int)response.StatusCode;
@@ -214,7 +214,7 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
                 continue;
             }
 
-            throw ProtocolAdapterSupport.MapHttpError(response.StatusCode, errorBody);
+            throw ProtocolAdapterSupport.MapHttpError(response.StatusCode, errorBody, config.ApiKey);
         }
     }
 

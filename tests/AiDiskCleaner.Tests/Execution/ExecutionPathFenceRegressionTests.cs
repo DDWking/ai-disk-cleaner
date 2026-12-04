@@ -52,7 +52,7 @@ public sealed class ExecutionPathFenceRegressionTests
             Assert.True(fence.CheckProtectedDescendants(root, ExecutorAction.DirectDelete).IsAllowed);
             var protectedFile = Path.Combine(root, ".env");
             File.WriteAllText(protectedFile, "fixture");
-            Assert.Throws<IOException>(() => SafeFileOperations.SafeDeleteNoReparse(root, pathFence: fence));
+            Assert.Throws<UnauthorizedAccessException>(() => SafeFileOperations.SafeDeleteNoReparse(root, pathFence: fence));
             Assert.Equal("fixture", File.ReadAllText(protectedFile));
         }
         finally { Directory.Delete(root, recursive: true); }

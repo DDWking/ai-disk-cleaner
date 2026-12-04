@@ -56,6 +56,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private bool _isQuarantineDrawerOpen;
     private bool _isSettingsDialogOpen;
     private int _activeQuarantineCount;
+    private IReadOnlyList<SignedCleanupOrder>? _pendingConfirmOrders;
+    private IReadOnlyList<string>? _pendingConfirmCardIds;
+    private string? _pendingConfirmScanId;
 
     public MainWorkbenchViewModel() : this(CreateProductionServices()) { }
 
@@ -130,7 +133,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         OpenQuarantineDrawerCommand = new AsyncRelayCommand(OpenQuarantineDrawerAsync, () => !IsBusy);
         CloseQuarantineDrawerCommand = new RelayCommand(() => IsQuarantineDrawerOpen = false);
         OpenSettingsCommand = new RelayCommand(() => { ModelSettings.ReloadFromStore(); IsSettingsDialogOpen = true; });
-        CloseSettingsCommand = new RelayCommand(() => IsSettingsDialogOpen = false);
+        CloseSettingsCommand = new RelayCommand(() => { ModelSettings.CancelPendingTest(); IsSettingsDialogOpen = false; });
         RevealPathCommand = new RelayCommand<string>(RevealPath);
         CopyPathCommand = new RelayCommand<string>(CopyPath);
         RefreshDrivesCommand = new RelayCommand(RefreshDrives);
@@ -179,7 +182,18 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     }
     public bool IsDetailsMode => RightMode == RightInspectorMode.Details;
     public bool IsTreeMode => RightMode == RightInspectorMode.DirectoryTree;
-    public PrimaryViewTab ActivePrimaryTab { get => _activePrimaryTab; private set { if (SetProperty(ref _activePrimaryTab, value)) { OnPropertyChanged(nameof(IsDiskCleanTabActive)); OnPropertyChanged(nameof(IsAppUninstallTabActive)); OnPropertyChanged(nameof(IsCleanListActive)); } } }
+    public PrimaryViewTab ActivePrimaryTab
+    {
+        get => _activePrimaryTab;
+        private set
+        {
+            if (!SetProperty(ref _activePrimaryTab, value)) return;
+            OnPropertyChanged(nameof(IsDiskCleanTabActive));
+            OnPropertyChanged(nameof(IsAppUninstallTabActive));
+            OnPropertyChanged(nameof(IsCleanListActive));
+            RefreshFilteredItems();
+        }
+    }
     public bool IsDiskCleanTabActive => ActivePrimaryTab == PrimaryViewTab.DiskClean;
     public bool IsAppUninstallTabActive => ActivePrimaryTab == PrimaryViewTab.AppUninstall;
     public string SearchQuery { get => _searchQuery; set { if (SetProperty(ref _searchQuery, value ?? string.Empty)) RefreshFilteredItems(); } }
@@ -280,6 +294,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _scanCts = cts;
         IsScanning = true;
         IsAiAnalyzing = false;
+        InvalidatePendingConfirmation();
         AiProgressText = string.Empty;
         WarningBannerText = null;
         StatusHeadline = $"正在扫描 {drive.DisplayLabel}…";
@@ -304,7 +319,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             _items.Clear();
             foreach (var card in aggregation.OfflineT1Cards)
                 AddCard(card);
-            MergeKeptItems(aggregation.ProtectedItems, keeps);
+            MergeKeptItems(aggregation.ProtectedItems, keeps, resetScanDerived: true);
             SetStorageBar(aggregation.Accounting, scan.Snapshot.Reconciliation);
             RefreshFilteredItems();
             StatusHeadline = $"已扫描 {scan.Arena.NodeCount:N0} 个位置，找到 {AllCount} 项可处理内容。";
@@ -321,8 +336,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         {
             if (IsCurrent(generation)) StatusHeadline = "扫描已取消，已完成的结果仍可查看。";
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            AppLog.Record("Scan", ex, "scan volume");
             if (IsCurrent(generation))
             {
                 WarningBannerText = "扫描未完成，请检查磁盘状态后重试。";
@@ -367,6 +383,11 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             }
             var result = await analysisTask;
             if (!IsCurrent(generation)) return;
+            var approvedIds = result.ApprovedCards.Select(static c => c.CardId).ToHashSet(StringComparer.Ordinal);
+            foreach (string revokedId in result.RevokedCardIds)
+            {
+                if (!approvedIds.Contains(revokedId)) RemoveCard(revokedId);
+            }
             foreach (var card in result.ApprovedCards) AddCard(card);
             MergeKeptItems(result.KeptItems, ReadPersistentKeepPaths());
             AiProgressText = $"已完成 {result.CompletedPacks} 批次复核。";
@@ -414,10 +435,13 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         OnCountsChanged();
     }
 
-    private void MergeKeptItems(IEnumerable<KeptTrustItem> trustItems, IReadOnlySet<string> persistedPaths)
+    private void MergeKeptItems(IEnumerable<KeptTrustItem> trustItems, IReadOnlySet<string> persistedPaths, bool resetScanDerived = false)
     {
         var merged = new Dictionary<string, KeptItemViewModel>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in _keptItems) merged[item.CanonicalPath] = item;
+        if (!resetScanDerived)
+        {
+            foreach (var item in _keptItems) merged[item.CanonicalPath] = item;
+        }
         foreach (var item in trustItems)
             merged[item.CanonicalPath] = new KeptItemViewModel(item.CanonicalPath, item.DisplayName,
                 FormatSizeHelper.FormatBytes(item.AllocatedBytes), item.ReasonProtected, item.SourceJudge,
@@ -485,6 +509,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private void OnItemSelectionChanged(WorkbenchItemViewModel item)
     {
         if (item.IsSelected) SelectedItem = item;
+        InvalidatePendingConfirmation();
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(SelectedSummaryText));
         OnPropertyChanged(nameof(CanExecuteCleanup));
@@ -503,7 +528,16 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private void RequestCleanup()
     {
         var selected = _items.Where(static item => item.IsSelected).ToArray();
-        if (selected.Length == 0) return;
+        if (selected.Length == 0 || string.IsNullOrEmpty(_scanId)) return;
+        var orders = selected.Select(item => new SignedCleanupOrder(
+            Guid.NewGuid().ToString("N"), item.Card.ScanId, item.Card.CardId,
+            item.Card.RecommendedAction, item.Card.TargetPaths, item.Card.TargetPaths,
+            null, item.Card.ActionOptionsJson, item.Card.ReviewSignature ?? string.Empty,
+            item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes)).ToArray();
+        _pendingConfirmOrders = orders;
+        _pendingConfirmCardIds = selected.Select(static item => item.CardId).ToArray();
+        _pendingConfirmScanId = _scanId;
+
         int direct = selected.Count(static item => item.Card.RecommendedAction == ExecutorAction.DirectDelete);
         long directBytes = selected.Where(static item => item.Card.RecommendedAction == ExecutorAction.DirectDelete)
             .Sum(static item => item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes);
@@ -517,32 +551,35 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private async Task ConfirmCleanupAsync()
     {
-        var selected = _items.Where(static item => item.IsSelected).ToArray();
-        if (selected.Length == 0 || string.IsNullOrEmpty(_scanId)) return;
-        IsConfirmDialogOpen = false;
+        var orders = _pendingConfirmOrders;
+        var cardIds = _pendingConfirmCardIds;
+        var expectedScanId = _pendingConfirmScanId;
+        InvalidatePendingConfirmation();
+        if (orders is null || orders.Count == 0 || cardIds is null || string.IsNullOrEmpty(_scanId)
+            || !string.Equals(expectedScanId, _scanId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         IsExecutingCleanup = true;
         StatusHeadline = "正在执行已确认的清理项目…";
         try
         {
-            var orders = selected.Select(item => new SignedCleanupOrder(
-                Guid.NewGuid().ToString("N"), item.Card.ScanId, item.Card.CardId,
-                item.Card.RecommendedAction, item.Card.TargetPaths, item.Card.TargetPaths,
-                null, item.Card.ActionOptionsJson, item.Card.ReviewSignature ?? string.Empty,
-                item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes)).ToArray();
             var report = await _cleanupExecutor.ExecuteOrdersAsync(orders, false, null, CancellationToken.None);
             var removed = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in selected)
+            foreach (var order in orders)
             {
-                var outcomes = report.ItemOutcomes.Where(outcome => item.Card.TargetPaths.Contains(outcome.CanonicalPath, StringComparer.OrdinalIgnoreCase)).ToArray();
+                var outcomes = report.ItemOutcomes.Where(outcome =>
+                    order.SelectedSubsetPaths.Contains(outcome.CanonicalPath, StringComparer.OrdinalIgnoreCase)).ToArray();
                 if (outcomes.Length > 0 && outcomes.All(static outcome => outcome.Disposition is CleanupDisposition.Executed or CleanupDisposition.Quarantined))
-                    removed.Add(item.CardId);
+                    removed.Add(order.CardId);
             }
             foreach (var id in removed) RemoveCard(id);
             LastCleanupBanner = BuildCleanupBanner(report);
             ClearSelection();
             StatusHeadline = LastCleanupBanner.HeadlineText;
             await RefreshQuarantineCountAsync();
-            if (IsQuarantineDrawerOpen) await QuarantineDrawer.RefreshAsync(SelectedDrive?.RootPath);
+            if (IsQuarantineDrawerOpen) await QuarantineDrawer.RefreshAsync(SelectedDrive?.RootPath, clearStatus: false);
         }
         catch
         {
@@ -550,6 +587,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             StatusHeadline = "清理执行失败。";
         }
         finally { IsExecutingCleanup = false; }
+    }
+
+    private void InvalidatePendingConfirmation()
+    {
+        _pendingConfirmOrders = null;
+        _pendingConfirmCardIds = null;
+        _pendingConfirmScanId = null;
+        PendingConfirmSummary = null;
+        if (IsConfirmDialogOpen) IsConfirmDialogOpen = false;
     }
 
     private static CleanupOutcomeBanner BuildCleanupBanner(CleanupBatchReport report)
@@ -688,12 +734,22 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private void CancelScan()
     {
         if (_scanCts is null) return;
+        bool wasAiAnalyzing = IsAiAnalyzing;
         Interlocked.Increment(ref _scanGeneration);
         _scanCts.Cancel();
         _scanCts = null;
+        InvalidatePendingConfirmation();
+        if (wasAiAnalyzing)
+        {
+            // Drop any streamed AI cards whose batch revocations may still be in flight after cancel.
+            foreach (var aiCard in _items.Where(static item => !item.Card.IsDeterministicOfflineRule).ToArray())
+            {
+                RemoveCard(aiCard.CardId);
+            }
+        }
         IsScanning = false;
         IsAiAnalyzing = false;
-        StatusHeadline = "正在取消扫描…";
+        StatusHeadline = wasAiAnalyzing ? "已取消 AI 复核，保留已确认的本地规则结果。" : "正在取消扫描…";
     }
 
     public void Dispose()
@@ -701,6 +757,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _scanCts?.Cancel();
         _scanCts?.Dispose();
         _scanCts = null;
+        ModelSettings.CancelPendingTest();
     }
 
     private bool IsCurrent(long generation) => generation == Volatile.Read(ref _scanGeneration);
@@ -788,6 +845,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ((AsyncRelayCommand)RememberKeepSelectedCommand).RaiseCanExecuteChanged();
         ((RelayCommand)CancelConfirmCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)OpenQuarantineDrawerCommand).RaiseCanExecuteChanged();
+        ((AsyncRelayCommand<KeptItemViewModel>)UndoKeepCommand).RaiseCanExecuteChanged();
     }
 
     private void RefreshDrives()

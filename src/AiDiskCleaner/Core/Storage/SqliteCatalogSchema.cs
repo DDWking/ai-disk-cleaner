@@ -42,16 +42,24 @@ public sealed class SqliteCatalogStore
     public SqliteConnection OpenConnection()
     {
         var conn = new SqliteConnection(_connectionString);
-        conn.Open();
-        using var pragma = conn.CreateCommand();
-        pragma.CommandText = """
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA foreign_keys = ON;
-            PRAGMA busy_timeout = 5000;
-            """;
-        pragma.ExecuteNonQuery();
-        return conn;
+        try
+        {
+            conn.Open();
+            using var pragma = conn.CreateCommand();
+            pragma.CommandText = """
+                PRAGMA journal_mode = WAL;
+                PRAGMA synchronous = NORMAL;
+                PRAGMA foreign_keys = ON;
+                PRAGMA busy_timeout = 5000;
+                """;
+            pragma.ExecuteNonQuery();
+            return conn;
+        }
+        catch
+        {
+            conn.Dispose();
+            throw;
+        }
     }
 
     public void InitializeSchema()
@@ -124,6 +132,20 @@ public sealed class SqliteCatalogStore
             );
             """;
         cmd.ExecuteNonQuery();
+
+        // Optional v4 ledger metadata is detected by column presence, preserving existing v4 readers.
+        using (var columns = conn.CreateCommand())
+        {
+            columns.Transaction = tx;
+            columns.CommandText = "SELECT COUNT(*) FROM pragma_table_info('quarantine_ledger') WHERE name = 'target_identity';";
+            if (Convert.ToInt32(columns.ExecuteScalar()) == 0)
+            {
+                using var migration = conn.CreateCommand();
+                migration.Transaction = tx;
+                migration.CommandText = "ALTER TABLE quarantine_ledger ADD COLUMN target_identity TEXT;";
+                migration.ExecuteNonQuery();
+            }
+        }
 
         using var ver = conn.CreateCommand();
         ver.Transaction = tx;

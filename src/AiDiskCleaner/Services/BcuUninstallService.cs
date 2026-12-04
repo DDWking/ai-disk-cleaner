@@ -207,33 +207,44 @@ public static class BcuUninstallService
             ConfidenceScore = j.Confidence.GetRawConfidence(),
             ConfidenceText = Loc.JunkLevel(level),
             Safe = safe,
-            Selected = safe,
+            Selected = false,
             Result = j,
         };
     }
 
     public static (int Ok, int Fail) DeleteLeftovers(IEnumerable<JunkItem> items)
     {
-        var picked = items.Where(x => x.Selected && x.Result != null).Select(x => x.Result!).ToList();
+        var (ok, fail, _) = DeleteLeftoversDetailed(items);
+        return (ok, fail);
+    }
+
+    public static (int Ok, int Fail, IReadOnlyList<JunkItem> Succeeded) DeleteLeftoversDetailed(
+        IEnumerable<JunkItem> items,
+        CancellationToken ct = default)
+    {
+        var picked = items.Where(x => x.Selected && x.Result != null).ToList();
         var sorted = picked
-            .OrderByDescending(x => x is RunProcessJunk)
-            .ThenByDescending(x => x is StartupJunkNode)
+            .OrderByDescending(x => x.Result is RunProcessJunk)
+            .ThenByDescending(x => x.Result is StartupJunkNode)
             .ToList();
         int ok = 0, fail = 0;
-        foreach (var j in sorted)
+        var succeeded = new List<JunkItem>();
+        foreach (var item in sorted)
         {
+            if (ct.IsCancellationRequested) break;
             try
             {
-                j.Delete();
+                item.Result!.Delete();
+                succeeded.Add(item);
                 ok++;
             }
             catch (Exception ex)
             {
-                Trace.WriteLine("junk delete: " + ex);
+                AppLog.Record("Uninstall", ex, "leftover delete: " + item.Path);
                 fail++;
             }
         }
-        return (ok, fail);
+        return (ok, fail, succeeded);
     }
 
     private static bool IsInboxComponent(string? uninstallString, string? installLocation)

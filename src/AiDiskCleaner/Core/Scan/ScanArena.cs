@@ -194,10 +194,10 @@ public sealed class ScanArena
 
         if (hasValidFileId && _fileIdToSlot.TryGetValue((fileIdLow, fileIdHigh), out int existingSlot))
         {
+            _linkCount[existingSlot] = Math.Max(_linkCount[existingSlot], linkCount);
             // Merge stronger metadata if a subsequent probe or link supplied known LinkCount/size
             if (isLinkCountKnown && linkCount > 0)
             {
-                _linkCount[existingSlot] = linkCount;
                 _fileFlags[existingSlot] |= FlagLinkCountKnown;
             }
 
@@ -234,7 +234,7 @@ public sealed class ScanArena
         _atimeUtcTicks[slot] = atimeUtcTicks;
         _fileAttributes[slot] = fileAttributes;
         _reparseTag[slot] = reparseTag;
-        _linkCount[slot] = isLinkCountKnown ? Math.Max(1, linkCount) : 0;
+        _linkCount[slot] = Math.Max(isLinkCountKnown ? 1 : 0, linkCount);
         _observedLinks[slot] = 0;
 
         byte flags = 0;
@@ -262,7 +262,7 @@ public sealed class ScanArena
             return;
         }
 
-        _linkCount[fileSlot] = numberOfLinks;
+        _linkCount[fileSlot] = Math.Max(_linkCount[fileSlot], numberOfLinks);
         _fileFlags[fileSlot] |= FlagLinkCountKnown;
         _rollupsComputed = false;
     }
@@ -492,7 +492,7 @@ public sealed class ScanArena
                 long allocSz = _allocatedSize[uSlot];
                 long cloudSz = _cloudLogicalSize[uSlot];
                 bool linkKnown = (uFlags & FlagLinkCountKnown) != 0;
-                int totalLinks = linkKnown ? Math.Max(_linkCount[uSlot], _observedLinks[uSlot]) : _observedLinks[uSlot];
+                int totalLinks = Math.Max(_linkCount[uSlot], _observedLinks[uSlot]);
 
                 _rollupLogical[u] = logSz;
                 _rollupAllocated[u] = allocSz;
@@ -504,7 +504,7 @@ public sealed class ScanArena
                 {
                     _rollupExclusiveKnown[u] = false;
                     _rollupExclusive[u] = 0;
-                    _rollupShared[u] = _observedLinks[uSlot] > 1 ? allocSz : 0;
+                    _rollupShared[u] = totalLinks > 1 ? allocSz : 0;
                 }
                 else if (totalLinks <= 1)
                 {
@@ -615,7 +615,7 @@ public sealed class ScanArena
                     files += 1;
                     bool linkKnown = (cFlags & FlagLinkCountKnown) != 0;
                     int observed = _observedLinks[cSlot];
-                    int totalLinks = linkKnown ? Math.Max(_linkCount[cSlot], observed) : observed;
+                    int totalLinks = Math.Max(_linkCount[cSlot], observed);
 
                     if (!linkKnown)
                     {
@@ -851,10 +851,7 @@ public sealed class ScanArena
         int slot = _nodeFileSlot[nodeIdx];
         byte fFlags = _fileFlags[slot];
         bool isDir = (fFlags & FlagIsDirectory) != 0;
-        bool linkKnown = (fFlags & FlagLinkCountKnown) != 0;
-        int linkCount = linkKnown
-            ? Math.Max(_linkCount[slot], _observedLinks[slot])
-            : Math.Max(1, _observedLinks[slot]);
+        int linkCount = Math.Max(1, Math.Max(_linkCount[slot], _observedLinks[slot]));
 
         return new PersistenceNodeRow(
             FileSlot: slot,
@@ -920,10 +917,7 @@ public sealed class ScanArena
         int slot = _nodeFileSlot[nodeIdx];
         byte fFlags = _fileFlags[slot];
         bool isDir = (fFlags & FlagIsDirectory) != 0;
-        bool linkKnown = (fFlags & FlagLinkCountKnown) != 0;
-        int linkCount = linkKnown
-            ? Math.Max(_linkCount[slot], _observedLinks[slot])
-            : Math.Max(1, _observedLinks[slot]);
+        int linkCount = Math.Max(1, Math.Max(_linkCount[slot], _observedLinks[slot]));
 
         return new ScannedNodeRecord(
             NodeId: globalNodeId,

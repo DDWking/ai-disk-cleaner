@@ -32,7 +32,8 @@
               "contains": { "type": "array", "items": { "type": "string" } },
               "envVars": { "type": "array", "items": { "type": "string" } },
               "ownerProbeCommand": { "type": "string" },
-              "registryUninstallPatterns": { "type": "array", "items": { "type": "string" } }
+              "registryUninstallPatterns": { "type": "array", "items": { "type": "string" } },
+              "requiresAppContext": { "type": "boolean", "default": false }
             }
           },
           "safeSubs": { "type": "array", "items": { "type": "string" } },

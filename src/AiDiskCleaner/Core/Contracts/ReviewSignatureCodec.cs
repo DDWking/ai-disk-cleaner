@@ -5,12 +5,14 @@ using System.Text;
 namespace AiDiskCleaner.Core.Contracts;
 
 /// <summary>
-/// Canonical Windows path normalizer &amp; deterministic SHA-256 ReviewSignature codec shared by
+/// Canonical Windows path normalizer &amp; process-authenticated ReviewSignature codec shared by
 /// DP1 (offline T1 rule cards), DP6 (red-team plan reviewer), and DP7 (hash-locked executor).
 /// </summary>
 public static class ReviewSignatureCodec
 {
     private const string DomainTag = "AiDiskCleaner.ReviewLock.v4";
+    // Only the in-process reviewer may issue approvals; persisted cards require a fresh review after restart.
+    private static readonly byte[] ApprovalKey = RandomNumberGenerator.GetBytes(32);
 
     public static string NormalizeCanonicalPath(string rawPath)
     {
@@ -95,21 +97,18 @@ public static class ReviewSignatureCodec
         }
 
         var sortedPaths = NormalizeAndSortPaths(canonicalPaths);
-        var sb = new StringBuilder(256);
-        sb.Append(DomainTag).Append('\n');
-        sb.Append("scan:").Append(scanId.Trim()).Append('\n');
-        sb.Append("action:").Append(action.ToString()).Append('\n');
-        sb.Append("cmd:").Append((canonicalCommand ?? string.Empty).Trim()).Append('\n');
-        sb.Append("opts:").Append(string.IsNullOrWhiteSpace(actionOptionsJson) ? "{}" : actionOptionsJson.Trim()).Append('\n');
-        sb.Append("paths:").Append(sortedPaths.Count).Append('\n');
-        foreach (var path in sortedPaths)
+        // Length framing prevents fields containing newlines from impersonating other signed fields.
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
         {
-            sb.Append(path.ToUpperInvariant()).Append('\n');
-        }
-
-        var bytes = Encoding.UTF8.GetBytes(sb.ToString());
-        var digest = SHA256.HashData(bytes);
-        return "v4sig_" + Convert.ToHexString(digest).ToLowerInvariant();
+            domain = DomainTag,
+            scan = scanId.Trim(),
+            action = action.ToString(),
+            command = (canonicalCommand ?? string.Empty).Trim(),
+            options = string.IsNullOrWhiteSpace(actionOptionsJson) ? "{}" : actionOptionsJson.Trim(),
+            paths = sortedPaths.Select(static path => path.ToUpperInvariant()).ToArray(),
+        });
+        var digest = HMACSHA256.HashData(ApprovalKey, Encoding.UTF8.GetBytes(payload));
+        return "v4seal_" + Convert.ToHexString(digest).ToLowerInvariant();
     }
 
     public static bool Verify(

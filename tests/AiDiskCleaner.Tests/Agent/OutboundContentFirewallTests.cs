@@ -294,7 +294,7 @@ public sealed class OutboundContentFirewallTests : IDisposable
     }
 
     [Fact]
-    public async Task SamplePathAsync_Tier1RealAssemblyPe_ExtractsFileVersionInfo()
+    public async Task SamplePathAsync_Tier1RealAssemblyPe_EmitsOnlyHandleBoundMagicWithoutPathVersionReopen()
     {
         var assemblyPath = typeof(OutboundContentFirewall).Assembly.Location;
         Assert.True(File.Exists(assemblyPath));
@@ -304,7 +304,7 @@ public sealed class OutboundContentFirewallTests : IDisposable
 
         Assert.Equal(ContentInspectionTier.Tier1HeaderMagic, result.EffectiveTier);
         Assert.Contains("magic=PE/MZ", result.SanitizedEnvelopeText, StringComparison.Ordinal);
-        Assert.Contains("version=", result.SanitizedEnvelopeText, StringComparison.Ordinal);
+        Assert.DoesNotContain("version=", result.SanitizedEnvelopeText, StringComparison.Ordinal);
         Assert.True(fw.AssertLooksClean(result.SanitizedEnvelopeText));
     }
 

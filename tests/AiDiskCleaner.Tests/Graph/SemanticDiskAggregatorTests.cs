@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Execution;
 using AiDiskCleaner.Core.Graph;
 using AiDiskCleaner.Core.Scan;
 using Xunit;
@@ -446,6 +447,102 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
     }
 
     private static RulePackEvaluator Rules(params RuleDefinition[] rules) => new([new RulePackDocument("test", "1", null, rules)]);
+
+    [Theory]
+    [InlineData(".git", true)]
+    [InlineData(".git", false)]
+    [InlineData(".hg", true)]
+    [InlineData(".svn", true)]
+    [InlineData("package.json", false)]
+    [InlineData("Cargo.toml", false)]
+    [InlineData("pyproject.toml", false)]
+    [InlineData("App.csproj", false)]
+    public void RepositoryInsideAppCachePreventsBlanketOfflineApproval(string marker, bool directory)
+    {
+        var tree = new Tree();
+        const string cache = @"Users\U\AppData\Roaming\Slack\Cache";
+        tree.File(cache + @"\payload.bin", 8 * MiB);
+        string repository = cache + @"\nested\repo";
+        if (directory) tree.Dir(repository + "\\" + marker);
+        else tree.File(repository + "\\" + marker, 20);
+        tree.File(repository + @"\source.cs", 10);
+        var packs = new RulePackLoader().LoadFromDirectory(RulePackLoader.ResolveDefaultRulesDirectory()!);
+        var result = new SemanticDiskAggregator(new RulePackEvaluator(packs.Packs)).Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        Assert.Empty(result.OfflineT1Cards);
+        Assert.Contains(result.AiUnits, u => u.Domain == SemanticUnitDomain.DevEnvAndVirtualDisk);
+    }
+
+    [Theory]
+    [InlineData("Slack", "Cache")]
+    [InlineData("Discord", "Cache")]
+    [InlineData("DingTalk_133", "cache")]
+    [InlineData("ComfyUI", "temp")]
+    public void ProjectNamedAfterAppKeepsProjectBoundary(string app, string cache)
+    {
+        var tree = new Tree();
+        string project = $@"Projects\{app}\{cache}";
+        tree.Dir(project + @"\.git");
+        tree.File(project + @"\source.bin", 8 * MiB);
+        var packs = new RulePackLoader().LoadFromDirectory(RulePackLoader.ResolveDefaultRulesDirectory()!);
+        var result = new SemanticDiskAggregator(new RulePackEvaluator(packs.Packs)).Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        Assert.Empty(result.OfflineT1Cards);
+        var unit = Assert.Single(result.AiUnits);
+        Assert.Equal(SemanticUnitDomain.DevEnvAndVirtualDisk, unit.Domain);
+        Assert.Equal(@"D:\" + project, unit.PrimaryPath);
+    }
+
+    [Fact]
+    public void VerifiedGeneratedBuildOutputAllowsDependencyManifestsButNeverNestedRepository()
+    {
+        var tree = new Tree();
+        tree.File(@"repo\package.json", 20);
+        tree.File(@"repo\node_modules\dependency\package.json", 20);
+        tree.File(@"repo\node_modules\dependency\payload.bin", 8 * MiB);
+        var generated = new RuleDefinition("fixture.generated", "构建缓存", "dev-build", RiskTier.T1SafeRegenerable,
+            new RuleAnchors(["node_modules"], NextTo: ["package.json"]), DirectDeleteAllowed: true);
+        var aggregator = new SemanticDiskAggregator(Rules(generated));
+        var result = aggregator.Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        Assert.Equal(@"D:\repo\node_modules", Assert.Single(Assert.Single(result.OfflineT1Cards).TargetPaths));
+        tree.Dir(@"repo\node_modules\dependency\.git");
+        var guarded = aggregator.Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(guarded, tree);
+        Assert.Empty(guarded.OfflineT1Cards);
+    }
+
+    [Fact]
+    public void VerifiedPortableInstallCanStillSupplyAppContext()
+    {
+        var tree = new Tree();
+        tree.File(@"Portable\Slack\Cache\payload", 8 * MiB);
+        var packs = new RulePackLoader().LoadFromDirectory(RulePackLoader.ResolveDefaultRulesDirectory()!);
+        var anchor = new LiveAnchorRecord("slack", AnchorKind.Win32RegistryUninstall, "Slack", null, null, @"D:\Portable\Slack", null);
+        var result = new SemanticDiskAggregator(new RulePackEvaluator(packs.Packs)).Aggregate(ScanId, [tree.Arena], [anchor]);
+        AssertClosed(result, tree);
+        Assert.Equal(@"D:\Portable\Slack\Cache", Assert.Single(Assert.Single(result.OfflineT1Cards).TargetPaths));
+    }
+
+    [Fact]
+    public void OfflineTargetsRespectExecutionHardFenceAndPreserveAllowedTempChildren()
+    {
+        var tree = new Tree();
+        tree.File(@"Windows\Temp\payload", MiB);
+        tree.File(@"Users\U\AppData\Local\Temp\payload", 2 * MiB);
+        tree.File(@"work\cache\payload", 3 * MiB);
+        tree.File(@"work\cache\WindowsApps\payload", 4 * MiB);
+        var rule = new RuleDefinition("temp", "临时缓存", "system", RiskTier.T1SafeRegenerable,
+            new RuleAnchors(["Temp", "cache"]), DirectDeleteAllowed: true);
+        var result = new SemanticDiskAggregator(Rules(rule)).Aggregate(ScanId, [tree.Arena], []);
+        AssertClosed(result, tree);
+        var card = Assert.Single(result.OfflineT1Cards);
+        Assert.All(card.TargetPaths, path => Assert.Null(ExecutionPathFence.EvaluateStaticHardFence(path)));
+        Assert.Equal(5 * MiB, card.TotalAllocatedBytes);
+        Assert.Contains(@"D:\Users\U\AppData\Local\Temp\payload", card.TargetPaths);
+        Assert.Contains(@"D:\work\cache\payload", card.TargetPaths);
+        Assert.DoesNotContain(card.TargetPaths, path => path.StartsWith(@"D:\Windows", StringComparison.OrdinalIgnoreCase));
+    }
 
     private sealed class RecordingGuard : IUnifiedPathGuard
     {

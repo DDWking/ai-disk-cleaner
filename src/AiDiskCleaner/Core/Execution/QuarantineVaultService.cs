@@ -1,7 +1,5 @@
-using System.ComponentModel;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -13,8 +11,8 @@ using Microsoft.Data.Sqlite;
 namespace AiDiskCleaner.Core.Execution;
 
 /// <summary>
-/// DP7 same-volume 7-day zero-copy Quarantine Vault backed by atomic Win32 MoveFileExW
-/// (MOVEFILE_WRITE_THROUGH only — never MOVEFILE_COPY_ALLOWED), pre-move intent journaling
+/// DP7 same-volume 7-day zero-copy Quarantine Vault backed by retained-handle atomic renames
+/// (never copy or replace an existing target), pre-move intent journaling
 /// (crash-recoverable Staging -> Quarantined transitions), atomic state claims for restore/purge,
 /// physical non-reparse vault verification, cross-instance manifest serialization,
 /// self-contained per-transaction manifest.json files, and SQLite quarantine_ledger rows.
@@ -66,6 +64,11 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         CancellationToken ct)
         => MoveToQuarantineInternalAsync(originalPath, transactionId, originAction, reviewSignature, auditReason: null, ct);
 
+    public Task<QuarantineEntryRecord> MoveApprovedToQuarantineAsync(
+        string originalPath, string transactionId, ExecutorAction originAction,
+        string reviewSignature, string actionOptionsJson, CancellationToken ct)
+        => MoveToQuarantineInternalAsync(originalPath, transactionId, originAction, reviewSignature, null, ct, actionOptionsJson);
+
     internal Task<QuarantineEntryRecord> MoveToQuarantineWithReasonAsync(
         string originalPath,
         string transactionId,
@@ -81,7 +84,8 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         ExecutorAction originAction,
         string reviewSignature,
         string? auditReason,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? actionOptionsJson = null)
     {
         ct.ThrowIfCancellationRequested();
         ValidateSafeIdentifier(transactionId, nameof(transactionId));
@@ -98,12 +102,9 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         }
 
         var canonicalOriginal = fence.CanonicalPath;
-        if (!ExecutionNative.TryGetAttributes(canonicalOriginal, out var origAttrs, out var attrErr))
-        {
-            throw new FileNotFoundException(
-                $"Quarantine target does not exist or cannot be accessed (Win32 error {attrErr}).",
-                canonicalOriginal);
-        }
+        using var source = RetainedPathHandle.Open(canonicalOriginal, deleteAccess: true);
+        if (actionOptionsJson is not null) source.VerifyApproval(actionOptionsJson);
+        var origAttrs = source.Attributes;
 
         // Preflight protected descendants before moving a whole directory into quarantine
         if ((origAttrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0)
@@ -119,24 +120,11 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
             ?? throw new IOException($"Cannot determine drive root for '{canonicalOriginal}'.");
 
         var vaultRoot = ResolveVaultRootForDrive(driveRoot);
-        Directory.CreateDirectory(vaultRoot);
-
-        // Verify the physical vault root chain contains NO reparse points and matches the source volume
-        if (!VerifyPhysicalDirectoryChain(vaultRoot, out var verifiedVaultFinalRoot, out var vaultVerifyErr))
-        {
-            throw new IOException($"Quarantine vault directory failed physical verification: {vaultVerifyErr}");
-        }
-
-        var hasOrigVol = ExecutionNative.TryGetVolumeIdentity(canonicalOriginal, out var origVolRoot, out var origVolSerial);
-        var hasVaultVol = ExecutionNative.TryGetVolumeIdentity(verifiedVaultFinalRoot, out var vaultVolRoot, out var vaultVolSerial);
-        if (!hasOrigVol || !hasVaultVol ||
-            !string.Equals(origVolRoot, vaultVolRoot, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(origVolSerial, vaultVolSerial, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new IOException(
-                $"Same-volume quarantine required: target '{canonicalOriginal}' ({origVolRoot} / {origVolSerial}) " +
-                $"is on a different volume than vault '{vaultRoot}' ({vaultVolRoot} / {vaultVolSerial}).");
-        }
+        using var vault = RetainedPathHandle.Open(vaultRoot, directoryOnly: true, createDirectories: true);
+        var verifiedVaultFinalRoot = vault.CanonicalPath;
+        var origVolSerial = source.VolumeSerial;
+        if (origVolSerial != vault.VolumeSerial)
+            throw new IOException("Same-volume quarantine required.");
 
         var allocation = SafeFileOperations.SafeMeasureAllocation(canonicalOriginal, ct);
         var allocatedBytes = allocation.DedupedAllocatedBytes;
@@ -145,14 +133,8 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         var txnDir = Path.Combine(verifiedVaultFinalRoot, transactionId);
         var itemContainerDir = Path.Combine(txnDir, itemHash);
         EnsureChildStrictlyInside(verifiedVaultFinalRoot, itemContainerDir);
-        Directory.CreateDirectory(itemContainerDir);
-
-        // Verify newly created txnDir & itemContainerDir physically (no reparse swap)
-        if (!VerifyPhysicalDirectoryChain(itemContainerDir, out var verifiedItemContainer, out var containerVerifyErr) ||
-            !IsStrictlyInsideFinalPath(verifiedVaultFinalRoot, verifiedItemContainer))
-        {
-            throw new IOException($"Quarantine container failed physical verification: {containerVerifyErr}");
-        }
+        using var container = RetainedPathHandle.Open(itemContainerDir, directoryOnly: true, createDirectories: true);
+        var verifiedItemContainer = container.CanonicalPath;
 
         var safeLeafName = SanitizeLeafName(Path.GetFileName(canonicalOriginal));
         var quarantinePayloadPath = Path.Combine(verifiedItemContainer, safeLeafName);
@@ -170,9 +152,9 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
             ReviewSignature: reviewSignature.Trim(),
             QuarantinedAtUtc: nowUtc,
             ExpiresAtUtc: expiresAtUtc,
-            State: "Staging");
+            State: "Staging") { TargetIdentity = source.Identity };
 
-        // Durable write-ahead intent: journal originalPath + destination BEFORE issuing MoveFileExW
+        // Durable write-ahead intent: journal originalPath + destination BEFORE the handle rename
         // so even a process crash right after the rename leaves full recovery metadata!
         using var operation = TransactionLock.Acquire(transactionId, ct);
         InsertLedgerRecord(stagingRecord);
@@ -180,28 +162,30 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
             ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [itemHash] = auditReason }
             : null);
 
-        var srcExt = ExecutionNative.ToExtendedPath(canonicalOriginal);
-        var dstExt = ExecutionNative.ToExtendedPath(quarantinePayloadPath);
-
-        // CRITICAL: MOVEFILE_WRITE_THROUGH (0x8) ONLY — NEVER MOVEFILE_COPY_ALLOWED!
-        // Guarantees O(1) atomic NTFS metadata rename on the same volume and fails fast across volumes.
-        if (!ExecutionNative.MoveFileExW(srcExt, dstExt, ExecutionNative.MOVEFILE_WRITE_THROUGH))
+        try
         {
-            var moveErr = Marshal.GetLastWin32Error();
+            source.RenameTo(container, safeLeafName);
+        }
+        catch (IOException)
+        {
             DeleteStagingLedgerRecord(transactionId, itemHash);
-            TryDeleteEmptyDirectory(verifiedItemContainer);
             SyncTransactionManifest(txnDir, transactionId, discardedItemHash: itemHash);
-            throw new IOException(
-                $"Atomic MoveFileExW failed moving '{canonicalOriginal}' into quarantine (Win32 error {moveErr}).",
-                new Win32Exception(moveErr));
+            throw;
         }
 
         var committedRecord = stagingRecord with { State = "Quarantined" };
         // The intent already records both paths; recovery can finish a failed ledger write after the rename.
-        UpdateLedgerState(transactionId, itemHash, origVolSerial, "Quarantined");
-        SyncTransactionManifest(txnDir, transactionId, auditReasonByItemHash: auditReason is not null
-            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [itemHash] = auditReason }
-            : null);
+        try
+        {
+            UpdateLedgerState(transactionId, itemHash, origVolSerial, "Quarantined");
+            SyncTransactionManifest(txnDir, transactionId, auditReasonByItemHash: auditReason is not null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [itemHash] = auditReason }
+                : null);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            committedRecord = committedRecord with { PersistenceError = "Rename completed; staging intent requires reconciliation: " + ex.Message };
+        }
 
         return Task.FromResult(committedRecord);
     }
@@ -238,10 +222,10 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
                 return Task.FromResult(false);
             }
 
-            if (!ExecutionNative.TryGetAttributes(verifiedPayloadPath, out _, out _))
-            {
+            using var source = RetainedPathHandle.Open(verifiedPayloadPath, deleteAccess: true);
+            if (source.VolumeSerial != entry.VolumeSerial ||
+                entry.TargetIdentity is not null && source.Identity != entry.TargetIdentity)
                 return Task.FromResult(false);
-            }
 
             // Verify no ancestor of OriginalPath was turned into a junction/symlink since quarantine
             var ancestorCheck = _pathFence.CheckAncestorsOnly(entry.OriginalPath);
@@ -257,30 +241,19 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
             }
 
             var parentDir = Path.GetDirectoryName(entry.OriginalPath);
-            if (!string.IsNullOrWhiteSpace(parentDir) && !Directory.Exists(parentDir))
-            {
-                Directory.CreateDirectory(parentDir);
-            }
-
-            var srcExt = ExecutionNative.ToExtendedPath(verifiedPayloadPath);
-            var dstExt = ExecutionNative.ToExtendedPath(entry.OriginalPath);
-
-            // Atomic zero-copy move back; no MOVEFILE_REPLACE_EXISTING, no MOVEFILE_COPY_ALLOWED.
-            if (!ExecutionNative.MoveFileExW(srcExt, dstExt, ExecutionNative.MOVEFILE_WRITE_THROUGH))
-            {
-                return Task.FromResult(false);
-            }
+            using var destination = RetainedPathHandle.Open(parentDir!, directoryOnly: true, createDirectories: true);
+            source.RenameTo(destination, Path.GetFileName(entry.OriginalPath));
 
             restoredOk = true;
-            var itemContainerDir = Path.GetDirectoryName(verifiedPayloadPath);
-            if (!string.IsNullOrWhiteSpace(itemContainerDir))
-            {
-                TryDeleteEmptyDirectory(itemContainerDir);
-            }
-
             UpdateLedgerState(entry.TransactionId, entry.ItemHash, entry.VolumeSerial, "Restored");
             SyncTransactionManifest(verifiedTxnDir, entry.TransactionId);
+            source.Dispose();
+            TryDeleteEmptyDirectory(Path.GetDirectoryName(verifiedPayloadPath)!);
             return Task.FromResult(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Task.FromResult(restoredOk);
         }
         finally
         {
@@ -360,12 +333,16 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
                 bool isRegularFile = (payloadAttrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) == 0;
                 try
                 {
+                    using var payload = RetainedPathHandle.Open(verifiedPayloadPath, deleteAccess: true);
+                    if (payload.VolumeSerial != entry.VolumeSerial ||
+                        entry.TargetIdentity is not null && payload.Identity != entry.TargetIdentity)
+                        throw new IOException("Quarantine payload identity changed.");
                     // Measure exclusive freeable bytes (respecting hard links surviving outside the vault)
                     var measurement = SafeFileOperations.SafeMeasureAllocation(verifiedPayloadPath, ct);
                     exclusiveReclaim = measurement.ExclusiveFreeableBytes;
 
                     // Safe handle-anchored non-reparse-traversing deletion
-                    SafeFileOperations.SafeDeleteNoReparse(verifiedPayloadPath, ct);
+                    SafeFileOperations.DeleteRetained(payload, ct);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -440,19 +417,18 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         ReconcileUnfinishedStagingIntents();
 
         var prefix = NormalizeDrivePrefix(driveLetter);
-        // Surface both intact 'Quarantined' entries and interrupted/locked 'Purging' entries so UI can retry purge
-        // (RestoreFromQuarantineAsync still strictly refuses any entry not in 'Quarantined' state!).
-        var active = LoadEntriesByStates("Quarantined", "Purging");
-        long sum = 0;
-        foreach (var entry in active)
-        {
-            if (entry.OriginalPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                sum += entry.AllocatedBytes;
-            }
-        }
-
-        return Task.FromResult(sum);
+        using var conn = _catalogStore.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT COALESCE(SUM(bytes), 0) FROM (
+                SELECT MAX(allocated_bytes) AS bytes FROM quarantine_ledger
+                WHERE state IN ('Quarantined', 'Purging', 'Restoring')
+                  AND UPPER(SUBSTR(original_path, 1, 3)) = $drive
+                GROUP BY vol_serial, COALESCE(target_identity, txn_id || ':' || item_hash)
+            );
+            """;
+        cmd.Parameters.AddWithValue("$drive", prefix);
+        return Task.FromResult(Convert.ToInt64(cmd.ExecuteScalar()));
     }
 
     public string ResolveVaultRootForDrive(string driveLetterOrRoot)
@@ -597,54 +573,17 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         verifiedFinalPath = string.Empty;
         error = string.Empty;
 
-        var normalized = ReviewSignatureCodec.NormalizeCanonicalPath(directoryPath);
-        var segments = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length < 2)
+        try
         {
-            error = "Vault directory must not be a drive root.";
+            using var chain = RetainedPathHandle.Open(directoryPath, directoryOnly: true);
+            verifiedFinalPath = chain.CanonicalPath;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            error = ex.Message;
             return false;
         }
-
-        // Walk every component from Drive:\seg1 through directoryPath itself rejecting any ReparsePoint
-        var current = segments[0];
-        for (var i = 1; i < segments.Length; i++)
-        {
-            current = current + "\\" + segments[i];
-            if (!ExecutionNative.TryGetAttributes(current, out var attrs, out var err))
-            {
-                error = $"Cannot inspect vault directory '{current}' (Win32 error {err}).";
-                return false;
-            }
-
-            if ((attrs & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-            {
-                error = $"Vault directory component '{current}' is a reparse point.";
-                return false;
-            }
-
-            if ((attrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) == 0)
-            {
-                error = $"Vault path component '{current}' is not a directory.";
-                return false;
-            }
-        }
-
-        using var handle = ExecutionNative.CreateFileW(
-            ExecutionNative.ToExtendedPath(normalized),
-            ExecutionNative.FILE_READ_ATTRIBUTES,
-            ExecutionNative.FILE_SHARE_READ | ExecutionNative.FILE_SHARE_WRITE | ExecutionNative.FILE_SHARE_DELETE,
-            IntPtr.Zero,
-            ExecutionNative.OPEN_EXISTING,
-            ExecutionNative.FILE_FLAG_BACKUP_SEMANTICS | ExecutionNative.FILE_FLAG_OPEN_REPARSE_POINT | ExecutionNative.FILE_FLAG_OPEN_NO_RECALL,
-            IntPtr.Zero);
-
-        if (handle.IsInvalid || !ExecutionNative.TryGetFinalPathName(handle, out verifiedFinalPath))
-        {
-            error = $"Failed to resolve final physical path for vault directory '{normalized}'.";
-            return false;
-        }
-
-        return true;
     }
 
     private static bool IsStrictlyInsideFinalPath(string verifiedParentDir, string candidateChildPath)
@@ -667,6 +606,11 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
     private void InsertLedgerRecord(QuarantineEntryRecord record)
     {
         using var conn = _catalogStore.OpenConnection();
+        using (var durability = conn.CreateCommand())
+        {
+            durability.CommandText = "PRAGMA synchronous = FULL;";
+            durability.ExecuteNonQuery();
+        }
         using var tx = conn.BeginTransaction();
 
         using (var cmd = conn.CreateCommand())
@@ -676,11 +620,11 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
                 INSERT INTO quarantine_ledger (
                     txn_id, item_hash, vol_serial, original_path, quarantine_path,
                     allocated_bytes, action_kind, review_signature,
-                    quarantined_at_utc, expires_at_utc, state
+                    quarantined_at_utc, expires_at_utc, state, target_identity
                 ) VALUES (
                     $txnId, $itemHash, $volSerial, $originalPath, $quarantinePath,
                     $allocatedBytes, $actionKind, $reviewSignature,
-                    $quarantinedAtUtc, $expiresAtUtc, $state
+                    $quarantinedAtUtc, $expiresAtUtc, $state, $identity
                 );
                 """;
             cmd.Parameters.AddWithValue("$txnId", record.TransactionId);
@@ -694,6 +638,7 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
             cmd.Parameters.AddWithValue("$quarantinedAtUtc", record.QuarantinedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
             cmd.Parameters.AddWithValue("$expiresAtUtc", record.ExpiresAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
             cmd.Parameters.AddWithValue("$state", record.State);
+            cmd.Parameters.AddWithValue("$identity", (object?)record.TargetIdentity ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
 
@@ -782,13 +727,18 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         cmd.CommandText = """
             UPDATE volumes
             SET quarantine_pending_bytes = (
-                SELECT COALESCE(SUM(allocated_bytes), 0)
-                FROM quarantine_ledger
-                WHERE vol_serial = $vol AND state = 'Quarantined'
+                SELECT COALESCE(SUM(bytes), 0) FROM (
+                    SELECT MAX(allocated_bytes) AS bytes FROM quarantine_ledger
+                    WHERE UPPER(vol_serial) = $vol AND state IN ('Quarantined', 'Purging', 'Restoring')
+                      AND UPPER(SUBSTR(original_path, 1, 1)) = UPPER(SUBSTR(volumes.drive_letter, 1, 1))
+                    GROUP BY COALESCE(target_identity, txn_id || ':' || item_hash)
+                )
             )
-            WHERE vol_serial = $vol;
+            WHERE UPPER(vol_serial) = $vol
+               OR UPPER(vol_serial) = UPPER(SUBSTR(drive_letter, 1, 1)) || '-' || $vol
+               OR UPPER(vol_serial) GLOB UPPER(SUBSTR(drive_letter, 1, 1)) || '-' || $vol || ':SCOPE:*';
             """;
-        cmd.Parameters.AddWithValue("$vol", volumeSerial);
+        cmd.Parameters.AddWithValue("$vol", volumeSerial.ToUpperInvariant());
         cmd.ExecuteNonQuery();
     }
 
@@ -799,7 +749,7 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         cmd.CommandText = """
             SELECT txn_id, item_hash, vol_serial, original_path, quarantine_path,
                    allocated_bytes, action_kind, review_signature,
-                   quarantined_at_utc, expires_at_utc, state
+                   quarantined_at_utc, expires_at_utc, state, target_identity
             FROM quarantine_ledger
             WHERE txn_id = $txnId AND item_hash = $itemHash;
             """;
@@ -818,7 +768,7 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         cmd.CommandText = """
             SELECT txn_id, item_hash, vol_serial, original_path, quarantine_path,
                    allocated_bytes, action_kind, review_signature,
-                   quarantined_at_utc, expires_at_utc, state
+                   quarantined_at_utc, expires_at_utc, state, target_identity
             FROM quarantine_ledger
             WHERE txn_id = $txnId
             ORDER BY quarantined_at_utc ASC;
@@ -856,7 +806,7 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
         cmd.CommandText = $"""
             SELECT txn_id, item_hash, vol_serial, original_path, quarantine_path,
                    allocated_bytes, action_kind, review_signature,
-                   quarantined_at_utc, expires_at_utc, state
+                   quarantined_at_utc, expires_at_utc, state, target_identity
             FROM quarantine_ledger
             WHERE state IN ({string.Join(", ", placeholders)})
             ORDER BY quarantined_at_utc ASC;
@@ -889,7 +839,7 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
             ReviewSignature: reader.GetString(7),
             QuarantinedAtUtc: DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
             ExpiresAtUtc: DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-            State: reader.GetString(10));
+            State: reader.GetString(10)) { TargetIdentity = reader.IsDBNull(11) ? null : reader.GetString(11) };
     }
 
     /// <summary>
@@ -984,7 +934,7 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
                     QuarantinedAtUtc: row.QuarantinedAtUtc,
                     ExpiresAtUtc: row.ExpiresAtUtc,
                     State: row.State,
-                    AuditReason: preservedReason);
+                    AuditReason: preservedReason) { TargetIdentity = row.TargetIdentity };
             }
 
             var updated = new QuarantineTransactionManifest(
@@ -1113,10 +1063,8 @@ public sealed partial class QuarantineVaultService : IQuarantineVaultService
     {
         try
         {
-            if (Directory.Exists(dirPath) && !Directory.EnumerateFileSystemEntries(dirPath).Any())
-            {
-                Directory.Delete(dirPath, recursive: false);
-            }
+            using var directory = RetainedPathHandle.Open(dirPath, deleteAccess: true, directoryOnly: true);
+            directory.Delete(); // The filesystem atomically refuses disposition of a nonempty directory.
         }
         catch
         {
@@ -1149,4 +1097,7 @@ public sealed record QuarantineManifestItem(
     DateTimeOffset QuarantinedAtUtc,
     DateTimeOffset ExpiresAtUtc,
     string State,
-    string? AuditReason = null);
+    string? AuditReason = null)
+{
+    public string? TargetIdentity { get; init; }
+}

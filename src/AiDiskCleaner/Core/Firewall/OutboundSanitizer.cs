@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -84,7 +85,7 @@ internal static class OutboundSanitizer
         RegexTimeout);
 
     private static readonly Regex SecretKeyValueRegex = new(
-        @"(?<keep>[""']?\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|connection[_-]?string|conn[_-]?string|account[_-]?key|sas[_-]?token|session[_-]?id|secret[_-]?key|access[_-]?key|secret|token|password|passwd|pwd|credential|cookie)\b[""']?[ \t]*[:=][ \t]*)(?![""']?<REDACTED_)(?:""[^""\r\n]{1,}(?:""|(?=\r|\n|$))|'[^'\r\n]{1,}(?:'|(?=\r|\n|$))|[^\s""',;\r\n}][^\r\n,;""']*?(?=[,;}\r\n]|$))",
+        @"(?<keep>[""']?\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|connection[_-]?string|conn[_-]?string|account[_-]?key|sas[_-]?token|session[_-]?id|secret[_-]?key|access[_-]?key|secret|token|password|passwd|pwd|credential|cookie)\b[""']?[ \t]*[:=](?>\s*))(?![""']?<REDACTED_)(?:[|>][+-]?[ \t]*(?:\r?\n[ \t]+[^\r\n]*)+|""(?:\\[\s\S]|[^""\\])*(?:""|\z)|'(?:''|[^'])*(?:'|\z)|[^\s""',;\r\n}][^\r\n,;""']*?(?=[,;}\r\n]|$))",
         CompiledCI,
         RegexTimeout);
 
@@ -222,15 +223,17 @@ internal static class OutboundSanitizer
         s = ReplaceKeep(s, AuthorizationBearerRegex, RedactedToken, ref total);
         s = ReplaceKeep(s, BearerTokenRegex, RedactedToken, ref total);
 
-        // 7. Redact connection string & query string secrets
+        // 7. Consume complete multiline values before the narrower line-level rules.
+        s = ReplaceKeep(s, SecretKeyValueRegex, RedactedSecret, ref total);
+
+        // 8. Redact connection string & query string secrets
         s = ReplaceKeep(s, ConnectionStringSecretRegex, RedactedSecret, ref total);
         s = ReplaceKeep(s, QueryStringSecretRegex, RedactedSecret, ref total);
 
-        // 8. Redact sensitive key=value / JSON "api_key": "..." and env assignments
-        s = ReplaceKeep(s, SecretKeyValueRegex, RedactedSecret, ref total);
+        // 9. Redact env assignments
         s = ReplaceKeep(s, EnvSecretAssignmentRegex, RedactedSecret, ref total);
 
-        // 9. Scrub PII: \Users\<name>, UserProfile, username, machine name, WeChat, QQ, SID, Steam
+        // 10. Scrub PII: \Users\<name>, UserProfile, username, machine name, WeChat, QQ, SID, Steam
         s = ReplaceKeep(s, UsersPathRegex, UserToken, ref total);
         s = ScrubCurrentUserProfilePrefixes(s, ref total);
 
@@ -331,22 +334,22 @@ internal static class OutboundSanitizer
     private static string WrapEnvelope(string safeNonce, string sanitizedInner)
         => $"<untrusted_disk_data nonce=\"{safeNonce}\">\n{sanitizedInner}\n</untrusted_disk_data>";
 
-    private static string StripInvisibleAndControlChars(string input, out int strippedCount)
+    internal static string StripInvisibleAndControlChars(string input, out int strippedCount)
     {
         strippedCount = 0;
         StringBuilder? sb = null;
 
         for (int i = 0; i < input.Length; i++)
         {
-            char c = input[i];
-            if (IsForbiddenInvisibleOrControl(c))
+            if (IsForbiddenInvisibleOrControl(input, i))
             {
                 sb ??= new StringBuilder(input.Length).Append(input, 0, i);
                 strippedCount++;
+                if (char.IsHighSurrogate(input[i]) && i + 1 < input.Length && char.IsLowSurrogate(input[i + 1])) i++;
                 continue;
             }
 
-            sb?.Append(c);
+            sb?.Append(input[i]);
         }
 
         return sb is null ? input : sb.ToString();
@@ -354,9 +357,9 @@ internal static class OutboundSanitizer
 
     private static bool ContainsInvisibleOrControlChars(string input)
     {
-        foreach (char c in input)
+        for (int i = 0; i < input.Length; i++)
         {
-            if (IsForbiddenInvisibleOrControl(c))
+            if (IsForbiddenInvisibleOrControl(input, i))
             {
                 return true;
             }
@@ -365,21 +368,12 @@ internal static class OutboundSanitizer
         return false;
     }
 
-    private static bool IsForbiddenInvisibleOrControl(char c)
+    private static bool IsForbiddenInvisibleOrControl(string input, int index)
     {
-        // Zero-width & bidi control chars explicitly specified by DP2
-        if (c is (>= '\u200B' and <= '\u200F')
-            or (>= '\u202A' and <= '\u202E')
-            or (>= '\u2066' and <= '\u2069')
-            or '\uFEFF'
-            or '\u061C'
-            or '\u2060')
-        {
-            return true;
-        }
-
-        // Unsafe C0/DEL control characters (preserve \r, \n, \t)
-        return (c < '\u0020' && c != '\r' && c != '\n' && c != '\t') || c == '\u007F';
+        // Inspect code points, including supplementary-plane format characters.
+        var category = CharUnicodeInfo.GetUnicodeCategory(input, index);
+        return category == UnicodeCategory.Format ||
+            category == UnicodeCategory.Control && input[index] is not ('\r' or '\n' or '\t');
     }
 
     private static string ReplaceFixed(string input, Regex regex, string replacement, ref int total)

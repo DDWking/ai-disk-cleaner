@@ -92,6 +92,11 @@ public sealed class RulePackLoader
     }
 
     public RulePackLoadResult LoadFromFiles(IEnumerable<string> jsonFilePaths)
+        => LoadFromSources(jsonFilePaths, File.ReadAllText);
+
+    internal RulePackLoadResult LoadFromJson(string rawJson) => LoadFromSources(["<memory>"], _ => rawJson);
+
+    private static RulePackLoadResult LoadFromSources(IEnumerable<string> jsonFilePaths, Func<string, string> read)
     {
         var packs = new List<RulePackDocument>();
         var allRules = new List<RuleDefinition>();
@@ -101,16 +106,10 @@ public sealed class RulePackLoader
 
         foreach (var file in jsonFilePaths)
         {
-            if (!File.Exists(file))
-            {
-                errors.Add(new RulePackValidationError(file, null, "Rule pack file not found."));
-                continue;
-            }
-
             string rawJson;
             try
             {
-                rawJson = File.ReadAllText(file);
+                rawJson = read(file);
             }
             catch (Exception ex)
             {
@@ -121,6 +120,7 @@ public sealed class RulePackLoader
             int errorsBeforePack = errors.Count;
 
             ValidateRawSchema(file, rawJson, errors);
+            if (errors.Count != errorsBeforePack) continue;
 
             RulePackDocument? pack;
             try
@@ -204,6 +204,7 @@ public sealed class RulePackLoader
                 errors.Add(new RulePackValidationError(file, null, "Top-level JSON value must be an object."));
                 return;
             }
+            ValidateOptionalProperties(root, null, [("description", JsonValueKind.String)]);
 
             if (!root.TryGetProperty("packId", out var packIdEl) || packIdEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(packIdEl.GetString()))
             {
@@ -260,18 +261,45 @@ public sealed class RulePackLoader
                 {
                     errors.Add(new RulePackValidationError(file, ruleId ?? $"#{idx}", "Schema violation: missing object 'anchors'."));
                 }
+                else
+                {
+                    ValidateOptionalProperties(anchorsEl, ruleId, [
+                        ("pathSegments", JsonValueKind.Array), ("nextTo", JsonValueKind.Array), ("contains", JsonValueKind.Array),
+                        ("envVars", JsonValueKind.Array), ("registryUninstallPatterns", JsonValueKind.Array),
+                        ("ownerProbeCommand", JsonValueKind.String), ("requiresAppContext", JsonValueKind.True)]);
+                }
+                ValidateOptionalProperties(item, ruleId, [
+                    ("safeSubs", JsonValueKind.Array), ("protectSubs", JsonValueKind.Array),
+                    ("ownerCleanupCommand", JsonValueKind.String), ("sideEffects", JsonValueKind.String), ("notes", JsonValueKind.String),
+                    ("directDeleteAllowed", JsonValueKind.True), ("neverBlanket", JsonValueKind.True)]);
 
                 idx++;
+            }
+        }
+
+        void ValidateOptionalProperties(JsonElement obj, string? ruleId, (string Name, JsonValueKind Kind)[] properties)
+        {
+            foreach (var (name, kind) in properties)
+            {
+                if (!obj.TryGetProperty(name, out var value)) continue;
+                bool valid = kind == JsonValueKind.True ? value.ValueKind is JsonValueKind.True or JsonValueKind.False : value.ValueKind == kind;
+                if (valid && kind == JsonValueKind.Array) valid = value.EnumerateArray().All(v => v.ValueKind == JsonValueKind.String);
+                if (!valid) errors.Add(new RulePackValidationError(file, ruleId, $"Schema violation: malformed '{name}'."));
             }
         }
     }
 
     private static void ValidateRule(
         string file,
-        RuleDefinition rule,
+        RuleDefinition? rule,
         HashSet<string> seenRuleIds,
         List<RulePackValidationError> errors)
     {
+        if (rule is null)
+        {
+            errors.Add(new RulePackValidationError(file, null, "Rule must not be null."));
+            return;
+        }
         if (string.IsNullOrWhiteSpace(rule.Id) || !RuleIdPattern.IsMatch(rule.Id))
         {
             errors.Add(new RulePackValidationError(file, rule.Id, $"Rule id '{rule.Id}' does not match pattern '^[a-z0-9][a-z0-9._-]*$'."));
@@ -326,6 +354,11 @@ public sealed class RulePackLoader
         var allStrings = EnumerateStrings(rule);
         foreach (var text in allStrings)
         {
+            if (text is null)
+            {
+                errors.Add(new RulePackValidationError(file, rule.Id, "String array elements must not be null."));
+                continue;
+            }
             if (text.Contains("wxid_", StringComparison.OrdinalIgnoreCase)
                 || Regex.IsMatch(text, @"[A-Za-z]:\\Users\\[^\\]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             {
@@ -344,6 +377,9 @@ public sealed class RulePackLoader
         {
             foreach (var s in rule.Anchors.PathSegments) yield return s;
         }
+        foreach (var values in new[] { rule.Anchors.NextTo, rule.Anchors.Contains, rule.Anchors.EnvVars, rule.Anchors.RegistryUninstallPatterns })
+            if (values is not null)
+                foreach (var s in values) yield return s;
 
         if (rule.SafeSubs is not null)
         {
@@ -453,7 +489,8 @@ public sealed class RulePackEvaluator
         string canonicalPath,
         IReadOnlyCollection<string>? siblingNames = null,
         IReadOnlyCollection<string>? childNames = null,
-        bool allowDiskMarkerProbe = false)
+        bool allowDiskMarkerProbe = false,
+        bool hasVerifiedAppContext = false)
     {
         if (!UnifiedPathGuard.TryNormalizeLocalWindowsPath(canonicalPath, out var normalized, out var segments, out _))
         {
@@ -461,6 +498,7 @@ public sealed class RulePackEvaluator
         }
 
         string selfName = segments.Length > 1 ? segments[^1] : string.Empty;
+        bool repositoryPath = segments.Skip(1).Any(DependencyEdgeExtractor.IsRepositoryMarker);
 
         RuleEvaluationMatch? bestProtected = null;
         int bestProtectedScore = int.MinValue;
@@ -484,6 +522,8 @@ public sealed class RulePackEvaluator
             {
                 continue;
             }
+            if (rule.Anchors.RequiresAppContext && envSource is null && !hasVerifiedAppContext
+                && !HasApplicationPathContext(segments, anchorEndSegmentIndex)) continue;
 
             // Structural marker verification (nextTo / contains).
             // Required whenever a rule specifies nextTo or contains, preventing name-only false positives.
@@ -581,6 +621,14 @@ public sealed class RulePackEvaluator
                 directDeleteEligible = rule.DirectDeleteAllowed && effectiveTier == RiskTier.T1SafeRegenerable;
             }
 
+            if (directDeleteEligible && (repositoryPath || (childNames is not null
+                && childNames.Any(name => DependencyEdgeExtractor.IsRepositoryMarker(name)
+                    || (DependencyEdgeExtractor.IsProjectMarker(name) && !IsVerifiedBuildOutput(rule, matchedMarker))))))
+            {
+                effectiveTier = RiskTier.T3ProtectedAsset;
+                directDeleteEligible = false;
+            }
+
             // Deeper path match dominates shallower ancestor matches for non-conflicting rules.
             int score = effectiveMatchEndIndex * 10_000 + anchorSpecificity * 10;
             if (isProtectedSub) score += 5000 + matchedProtectSub!.Length * 10;
@@ -624,6 +672,21 @@ public sealed class RulePackEvaluator
         }
 
         return bestProtected ?? bestGeneral;
+    }
+
+    internal static bool IsVerifiedBuildOutput(RuleDefinition rule, string? marker) =>
+        rule.Category == "dev-build" && rule.DirectDeleteAllowed && marker is not null;
+
+    private static bool HasApplicationPathContext(string[] segments, int anchorEnd)
+    {
+        if (anchorEnd >= 2 && (segments[1].Equals("Program Files", StringComparison.OrdinalIgnoreCase)
+            || segments[1].Equals("Program Files (x86)", StringComparison.OrdinalIgnoreCase)
+            || segments[1].Equals("ProgramData", StringComparison.OrdinalIgnoreCase))) return true;
+        return anchorEnd >= 5 && segments.Length > 5 && segments[1].Equals("Users", StringComparison.OrdinalIgnoreCase)
+            && segments[3].Equals("AppData", StringComparison.OrdinalIgnoreCase)
+            && (segments[4].Equals("Local", StringComparison.OrdinalIgnoreCase)
+                || segments[4].Equals("LocalLow", StringComparison.OrdinalIgnoreCase)
+                || segments[4].Equals("Roaming", StringComparison.OrdinalIgnoreCase));
     }
 
     private bool TryMatchAnchor(

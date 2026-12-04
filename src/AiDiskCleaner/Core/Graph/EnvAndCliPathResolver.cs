@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Scan;
 
 namespace AiDiskCleaner.Core.Graph;
 
@@ -130,7 +132,7 @@ public sealed class ProcessCliProbeRunner : ICliProbeRunner
         executablePath = string.Empty;
         effectiveArguments = arguments;
 
-        if (string.IsNullOrWhiteSpace(commandName))
+        if (string.IsNullOrWhiteSpace(commandName) || commandName.IndexOfAny(['\\', '/', ':']) >= 0)
         {
             return false;
         }
@@ -156,7 +158,7 @@ public sealed class ProcessCliProbeRunner : ICliProbeRunner
             }
 
             var candidate = Path.Combine(dir, exeName);
-            if (File.Exists(candidate))
+            if (File.Exists(candidate) && (!elevated || IsTrustedAdminOwnedFile(candidate)))
             {
                 executablePath = candidate;
                 effectiveArguments = arguments;
@@ -177,19 +179,19 @@ public sealed class ProcessCliProbeRunner : ICliProbeRunner
                 }
 
                 var cmdPath = Path.Combine(dir, commandName + ".cmd");
-                if (!File.Exists(cmdPath))
+                if (!File.Exists(cmdPath) || (elevated && !IsTrustedAdminOwnedFile(cmdPath)))
                 {
                     continue;
                 }
 
                 var nodeExe = Path.Combine(dir, "node.exe");
-                if (!File.Exists(nodeExe))
+                if (!File.Exists(nodeExe) || (elevated && !IsTrustedAdminOwnedFile(nodeExe)))
                 {
                     // Try resolving trusted node.exe from PATH.
                     nodeExe = searchDirs
                         .Where(d => !elevated || IsTrustedAdminOwnedDirectory(d))
                         .Select(d => Path.Combine(d, "node.exe"))
-                        .FirstOrDefault(File.Exists) ?? string.Empty;
+                        .FirstOrDefault(p => File.Exists(p) && (!elevated || IsTrustedAdminOwnedFile(p))) ?? string.Empty;
                 }
 
                 if (string.IsNullOrEmpty(nodeExe))
@@ -205,7 +207,7 @@ public sealed class ProcessCliProbeRunner : ICliProbeRunner
                         Path.Combine(dir, "node_modules", "corepack", "dist", "pnpm.js"),
                     };
 
-                var cliScript = scriptCandidates.FirstOrDefault(File.Exists);
+                var cliScript = scriptCandidates.FirstOrDefault(p => File.Exists(p) && (!elevated || IsTrustedAdminOwnedFile(p)));
                 if (!string.IsNullOrEmpty(cliScript))
                 {
                     executablePath = nodeExe;
@@ -222,34 +224,64 @@ public sealed class ProcessCliProbeRunner : ICliProbeRunner
 
     internal static bool IsTrustedAdminOwnedDirectory(string directoryPath)
     {
-        if (!UnifiedPathGuard.TryNormalizeLocalWindowsPath(directoryPath, out var norm, out _, out _))
+        return IsTrustedAdminOwnedPath(directoryPath, isDirectory: true);
+    }
+
+    private static bool IsTrustedAdminOwnedFile(string path) => IsTrustedAdminOwnedPath(path, isDirectory: false);
+
+    private static bool IsTrustedAdminOwnedPath(string path, bool isDirectory)
+    {
+        if (!OperatingSystem.IsWindows() || !IsWithinTrustedInstallRoot(path,
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86))) return false;
+        try
+        {
+            string directory = isDirectory ? path : Path.GetDirectoryName(path)!;
+            using var chain = ScanPathSafety.OpenDirectory(directory);
+            for (string? current = directory; current is not null; current = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current)))
+            {
+                var acl = new DirectoryInfo(current).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+                if (!HasAdminOnlyWriteAccess(new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0))) return false;
+            }
+            if (isDirectory) return true;
+            using var file = ScanPathSafety.OpenPinned(path, AiDiskCleaner.Native.V4ScanNative.FILE_READ_ATTRIBUTES);
+            ScanPathSafety.ValidateEntry(path, ScanPathSafety.InspectHandle(file), chain.VolumeSerial, isDirectory: false);
+            var fileAcl = new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            return HasAdminOnlyWriteAccess(new RawSecurityDescriptor(fileAcl.GetSecurityDescriptorBinaryForm(), 0));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
         {
             return false;
         }
+    }
 
-        var trustedRoots = new[]
+    internal static bool IsWithinTrustedInstallRoot(string path, string windows, params string[] programRoots)
+    {
+        if (!UnifiedPathGuard.TryNormalizeLocalWindowsPath(path, out var normalized, out _, out _)) return false;
+        var roots = programRoots.AsEnumerable();
+        if (!string.IsNullOrWhiteSpace(windows)) roots = roots.Concat([Path.Join(windows, "System32"), Path.Join(windows, "SysWOW64")]);
+        return roots.Any(root => UnifiedPathGuard.TryNormalizeLocalWindowsPath(root, out var normRoot, out _, out _)
+            && (normalized.Equals(normRoot, StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith(normRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    internal static bool HasAdminOnlyWriteAccess(RawSecurityDescriptor descriptor)
+    {
+        static bool Trusted(SecurityIdentifier? sid) => sid?.Value is "S-1-5-18" or "S-1-5-32-544"
+            or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        if (!Trusted(descriptor.Owner) || descriptor.DiscretionaryAcl is not { } dacl) return false;
+        const int mutation = (int)(FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership) | unchecked((int)0x50000000); // GENERIC_WRITE / ALL
+        foreach (GenericAce entry in dacl)
         {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-        };
-
-        foreach (var root in trustedRoots)
-        {
-            if (string.IsNullOrWhiteSpace(root))
-            {
-                continue;
-            }
-
-            if (UnifiedPathGuard.TryNormalizeLocalWindowsPath(root, out var normRoot, out _, out _)
-                && (norm.Equals(normRoot, StringComparison.OrdinalIgnoreCase)
-                    || norm.StartsWith(normRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)))
-            {
-                return true;
-            }
+            if ((entry.AceFlags & AceFlags.InheritOnly) != 0) continue;
+            if (entry is not CommonAce ace || ace.IsCallback) return false;
+            // Conservative effective-access bound: group membership and deny interactions cannot widen this allowlist.
+            if (ace.AceQualifier == AceQualifier.AccessAllowed && !Trusted(ace.SecurityIdentifier)
+                && (ace.AccessMask & mutation) != 0) return false;
         }
-
-        return false;
+        return true;
     }
 
     private static bool CheckIsElevated()

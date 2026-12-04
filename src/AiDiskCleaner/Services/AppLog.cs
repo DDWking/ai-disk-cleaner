@@ -30,8 +30,8 @@ public sealed record LogEntry(
         if (ElapsedMs is { } ms) sb.Append(" ms=").Append(ms.ToString("0"));
         if (Count is { } n) sb.Append(" n=").Append(n);
         if (!string.IsNullOrEmpty(ExceptionType)) sb.Append(" ex=").Append(ExceptionType);
-        if (!string.IsNullOrEmpty(Message)) sb.Append(" | ").Append(Message);
-        if (!string.IsNullOrEmpty(UserMessage)) sb.Append(" | user=").Append(UserMessage);
+        if (!string.IsNullOrEmpty(Message)) sb.Append(" | ").Append(LogRedactor.ScrubAll(Message));
+        if (!string.IsNullOrEmpty(UserMessage)) sb.Append(" | user=").Append(LogRedactor.ScrubAll(UserMessage));
         return sb.ToString();
     }
 
@@ -145,7 +145,7 @@ public static class AppLog
 
     public static void Error(string module, string message, Exception? ex = null)
         => Write(new LogEntry(DateTime.UtcNow, LogLevel.Error, module, "", "", LogRedactor.ScrubAll(message),
-            null, null, ex?.GetType().Name, ex == null ? null : AppError.From(ex).UserMessage));
+            null, null, ex?.GetType().Name, ex == null ? null : LogRedactor.ScrubAll(AppError.From(ex).UserMessage)));
 
     /// <summary>把异常按分类记一笔，返回用户可读的一句话。调用方拿它去弹提示。</summary>
     public static string Record(string module, Exception ex, string? context = null)
@@ -154,8 +154,8 @@ public static class AppLog
         Write(new LogEntry(DateTime.UtcNow,
             err.Kind == AppErrorKind.Canceled ? LogLevel.Info : LogLevel.Error,
             module, "", context ?? "", err.Technical, null, null,
-            ex.GetType().Name, err.Kind == AppErrorKind.Canceled ? null : err.UserMessage));
-        return err.UserMessage;
+            ex.GetType().Name, err.Kind == AppErrorKind.Canceled ? null : LogRedactor.ScrubAll(err.UserMessage)));
+        return LogRedactor.ScrubAll(err.UserMessage);
     }
 
     /// <summary>写一行。任何失败都吞掉——日志坏了不能拖垮主流程。</summary>

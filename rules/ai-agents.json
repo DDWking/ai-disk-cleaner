@@ -79,7 +79,8 @@
       "category": "ai-ml",
       "riskTier": "T3ProtectedAsset",
       "anchors": {
-        "pathSegments": ["ComfyUI", "stable-diffusion-webui", "Unsloth\\models"]
+        "pathSegments": ["ComfyUI", "stable-diffusion-webui", "Unsloth\\models"],
+        "requiresAppContext": true
       },
       "safeSubs": ["temp"],
       "protectSubs": ["models", "checkpoints", "loras", "vae", "output", "custom_nodes", "*.safetensors", "*.ckpt", "*.gguf", "*.onnx"],

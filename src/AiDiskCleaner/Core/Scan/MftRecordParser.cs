@@ -36,6 +36,7 @@ public sealed class ParsedMftRecord
     public bool IsExtensionRecord => BaseFileReference != 0;
     public bool IsDirectory { get; init; }
     public ushort HeaderHardLinkCount { get; init; }
+    public bool HasIncompleteAttributeRecovery { get; set; }
 
     public uint FileAttributes { get; set; }
     public uint ReparseTag { get; set; }
@@ -160,6 +161,7 @@ public sealed class ParsedMftRecord
         }
 
         NamedDataStreamsAllocatedBytes += ext.NamedDataStreamsAllocatedBytes;
+        HasIncompleteAttributeRecovery |= ext.HasIncompleteAttributeRecovery;
     }
 
     /// <summary>
@@ -361,17 +363,21 @@ public static class MftRecordParser
         };
 
         int pos = attrOffset;
-        while (pos + 16 <= end)
+        bool reachedEnd = false;
+        while (pos + 4 <= end)
         {
             uint attrType = BinaryPrimitives.ReadUInt32LittleEndian(b[pos..]);
             if (attrType == AttrEndMarker)
             {
+                reachedEnd = true;
                 break;
             }
+            if (pos + 16 > end) break;
 
             uint attrLength = BinaryPrimitives.ReadUInt32LittleEndian(b[(pos + 4)..]);
             if (attrLength < 16 || attrLength > (uint)(end - pos))
             {
+                record.HasIncompleteAttributeRecovery = true;
                 break;
             }
 
@@ -383,6 +389,10 @@ public static class MftRecordParser
 
             switch (attrType)
             {
+                case AttrAttributeList:
+                    // shortcut: listed extents stay uncertain until every attribute-list entry is verified after merging.
+                    record.HasIncompleteAttributeRecovery = true;
+                    break;
                 case AttrStandardInformation when nonResident == 0:
                     ParseStandardInformation(b.Slice(pos, next - pos), record);
                     break;
@@ -412,6 +422,7 @@ public static class MftRecordParser
 
             pos = next;
         }
+        record.HasIncompleteAttributeRecovery |= !reachedEnd;
 
         if (finalizeImmediately)
         {

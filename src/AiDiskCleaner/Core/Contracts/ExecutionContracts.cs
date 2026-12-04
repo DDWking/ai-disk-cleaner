@@ -40,7 +40,10 @@ public sealed record CleanupItemOutcome(
     CleanupDisposition Disposition,
     long EstimatedBytes,
     string DetailMessage,
-    IReadOnlyList<string>? LockingProcesses = null);
+    IReadOnlyList<string>? LockingProcesses = null)
+{
+    public string? AuditError { get; init; }
+}
 
 /// <summary>
 /// Transaction-level report reconciling DriveInfo physical free-space delta before and after execution.
@@ -69,7 +72,11 @@ public sealed record QuarantineEntryRecord(
     string ReviewSignature,
     DateTimeOffset QuarantinedAtUtc,
     DateTimeOffset ExpiresAtUtc,
-    string State);
+    string State)
+{
+    public string? TargetIdentity { get; init; }
+    public string? PersistenceError { get; init; }
+}
 
 /// <summary>
 /// Same-volume atomic zero-copy quarantine service with 1-click restore and expiration purge.
@@ -82,6 +89,11 @@ public interface IQuarantineVaultService : INamed
         ExecutorAction originAction,
         string reviewSignature,
         CancellationToken ct);
+
+    Task<QuarantineEntryRecord> MoveApprovedToQuarantineAsync(
+        string originalPath, string transactionId, ExecutorAction originAction,
+        string reviewSignature, string actionOptionsJson, CancellationToken ct)
+        => throw new UnauthorizedAccessException("This vault does not support retained-handle approval verification.");
 
     Task<bool> RestoreFromQuarantineAsync(
         string transactionId,

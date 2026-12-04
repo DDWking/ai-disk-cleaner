@@ -1,0 +1,202 @@
+using System.Buffers.Binary;
+using System.IO;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Scan;
+using AiDiskCleaner.Native;
+using Xunit;
+
+namespace AiDiskCleaner.Tests.Scan;
+
+public sealed class ScanSafetyRegressionTests
+{
+    [Theory]
+    [InlineData(V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT, V4ScanNative.IO_REPARSE_TAG_MOUNT_POINT)]
+    [InlineData(V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT, V4ScanNative.IO_REPARSE_TAG_SYMLINK)]
+    [InlineData(V4ScanNative.FILE_ATTRIBUTE_RECALL_ON_OPEN, 0u)]
+    [InlineData(V4ScanNative.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, 0u)]
+    [InlineData(V4ScanNative.FILE_ATTRIBUTE_OFFLINE, 0u)]
+    [InlineData(V4ScanNative.FILE_ATTRIBUTE_UNPINNED, V4ScanNative.IO_REPARSE_TAG_CLOUD)]
+    public void RootAndMetadataAncestorValidationStopsBeforeCrossingUnsafeDirectory(uint attributes, uint tag)
+    {
+        var visited = new List<string>();
+        Assert.Throws<IOException>(() => ScanPathSafety.ValidateDirectoryChain(@"Z:\cloud\scoop\apps", path =>
+        {
+            visited.Add(path);
+            return new ScanPathSafety.Metadata(V4ScanNative.FILE_ATTRIBUTE_DIRECTORY | (path == @"Z:\cloud" ? attributes : 0),
+                path == @"Z:\cloud" ? tag : 0, 123, path);
+        }));
+        Assert.Equal(new[] { @"Z:\", @"Z:\cloud" }, visited);
+        Assert.Throws<IOException>(() => ScanPathSafety.ValidateEntry(@"Z:\manifest.json",
+            new(attributes, tag, 123, @"Z:\manifest.json"), 123, isDirectory: false));
+    }
+
+    [Fact]
+    public void ValidatedRootMustKeepPhysicalPathAndVolumeIdentity()
+    {
+        Assert.Equal(123u, ScanPathSafety.ValidateDirectoryChain(@"Z:\fixtures\root", p => new(V4ScanNative.FILE_ATTRIBUTE_DIRECTORY, 0, 123, @"\\?\" + p)));
+        Assert.Throws<IOException>(() => ScanPathSafety.ValidateDirectoryChain(@"Z:\mount\root",
+            p => new(V4ScanNative.FILE_ATTRIBUTE_DIRECTORY, 0, p == @"Z:\" ? 123u : 456u, p)));
+        Assert.Throws<IOException>(() => ScanPathSafety.ValidateDirectoryChain(@"Z:\mount\root",
+            p => new(V4ScanNative.FILE_ATTRIBUTE_DIRECTORY, 0, 123, p == @"Z:\mount" ? @"Y:\elsewhere" : p)));
+        Assert.Throws<IOException>(() => ScanPathSafety.ValidateDirectoryChain(@"Z:\file",
+            p => new(p == @"Z:\" ? V4ScanNative.FILE_ATTRIBUTE_DIRECTORY : 0, 0, 123, p)));
+    }
+
+    [Fact]
+    public void InternalDeadlinePreservesPublishedAnchorsAndMarksChannelIncomplete()
+    {
+        using var budget = new CancellationTokenSource();
+        var channel = new LiveAnchorCollector.ChannelBuffer();
+        var anchor = new LiveAnchorRecord("fixture", AnchorKind.Win32RegistryUninstall, "Fixture", null, null, null, null);
+        var records = channel.Run(add =>
+        {
+            add(anchor);
+            budget.Cancel();
+            budget.Token.ThrowIfCancellationRequested();
+        }, budget.Token, CancellationToken.None);
+        Assert.Same(anchor, Assert.Single(records));
+        Assert.Same(anchor, Assert.Single(channel.Snapshot(out bool complete)));
+        Assert.False(complete);
+        Assert.False(channel.IsComplete);
+    }
+
+    [Fact]
+    public void ChannelCompletenessDistinguishesCompletionFailureAndCallerCancellation()
+    {
+        var complete = new LiveAnchorCollector.ChannelBuffer();
+        complete.Run(_ => { }, CancellationToken.None, CancellationToken.None);
+        Assert.True(complete.IsComplete);
+        var failed = new LiveAnchorCollector.ChannelBuffer();
+        Assert.Empty(failed.Run(_ => throw new IOException("fixture"), CancellationToken.None, CancellationToken.None));
+        Assert.False(failed.IsComplete);
+        using var caller = new CancellationTokenSource();
+        caller.Cancel();
+        Assert.Throws<OperationCanceledException>(() => new LiveAnchorCollector.ChannelBuffer().Run(_ => { }, caller.Token, caller.Token));
+    }
+
+    [Fact]
+    public void RunningChannelExposesImmutablePartialSnapshotBeforeCompletion()
+    {
+        var channel = new LiveAnchorCollector.ChannelBuffer();
+        IReadOnlyList<LiveAnchorRecord>? partial = null;
+        bool partialComplete = true;
+        var anchor = new LiveAnchorRecord("fixture", AnchorKind.StoreAppx, "Fixture", null, null, null, null);
+        channel.Run(add =>
+        {
+            add(anchor);
+            partial = channel.Snapshot(out partialComplete);
+            add(anchor with { AnchorId = "second" });
+        }, CancellationToken.None, CancellationToken.None);
+        Assert.NotNull(partial);
+        Assert.False(partialComplete);
+        Assert.Single(partial);
+        Assert.Equal(2, channel.Snapshot().Count);
+        Assert.True(channel.IsComplete);
+    }
+
+    [Theory]
+    [InlineData(2, 1, false, 0L)]
+    [InlineData(3, 2, false, 0L)]
+    [InlineData(1, 2, false, 4096L)]
+    [InlineData(2, 2, false, 4096L)]
+    [InlineData(1, 1, true, null)]
+    [InlineData(3, 1, true, null)]
+    public void MftHeaderLinkCountIsALowerBoundAndIncompleteRecoveryCannotClaimExclusiveBytes(
+        int headerLinks, int recoveredNames, bool incomplete, long? expectedExclusive)
+    {
+        var records = new ParsedMftRecord?[32];
+        records[5] = new ParsedMftRecord { RecordNumber = 5, SequenceNumber = 1, IsDirectory = true };
+        var file = new ParsedMftRecord { RecordNumber = 30, SequenceNumber = 1, HeaderHardLinkCount = (ushort)headerLinks,
+            AllocatedBytes = 4096, LogicalSize = 4096, HasIncompleteAttributeRecovery = incomplete };
+        for (int i = 0; i < recoveredNames; i++) file.NameLinks.Add(new(records[5]!.FullFileReferenceNumber, $"link-{i}", 1, 0, 0));
+        records[30] = file;
+        var arena = InMemoryVolumeScanService.BuildArenaFromParsedMft(records, records.Length, "fixture", "Z:", @"Z:\");
+        Assert.Equal(expectedExclusive, arena.GetRollupExclusiveFreeableBytes(arena.RootNodeIdx));
+        int child = arena.GetFirstChild(arena.RootNodeIdx);
+        Assert.Equal(Math.Max(headerLinks, recoveredNames), arena.BuildNodeRecord(child, child, arena.RootNodeIdx).LinkCount);
+        Assert.Equal(!incomplete, arena.IsSlotLinkCountKnown(arena.GetFileSlot(child)));
+        if (headerLinks > recoveredNames) Assert.NotEqual(4096L, arena.GetRollupExclusiveFreeableBytes(child));
+    }
+
+    [Theory]
+    [InlineData(0x20u, 24u)]
+    [InlineData(0x30u, 2000u)]
+    public void UnverifiedAttributeListAndTruncatedAttributesMarkRecoveryIncomplete(uint type, uint length)
+    {
+        byte[] raw = new byte[1024];
+        "FILE"u8.CopyTo(raw);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(0x10), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(0x12), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(0x14), 0x38);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(0x16), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(0x18), 0x58);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(0x38), type);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(0x3C), length);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(0x50), uint.MaxValue);
+        var parsed = MftRecordParser.ParseRecord(raw, 30, 4096);
+        Assert.NotNull(parsed);
+        Assert.True(parsed.HasIncompleteAttributeRecovery);
+    }
+
+    [Fact]
+    public void EmptyMftExtentRecoveryFailsInsteadOfFabricatingContiguousDiskCoverage()
+    {
+        Assert.Throws<IOException>(() => InMemoryVolumeScanService.RequireVerifiedMftRuns([], 16384, 4096));
+        var verified = InMemoryVolumeScanService.RequireVerifiedMftRuns([(0, 100, 2), (2, 900, 2)], 16384, 4096);
+        Assert.Equal(new[] { (0L, 100L, 2L), (2L, 900L, 2L) }, verified);
+        Assert.Throws<IOException>(() => InMemoryVolumeScanService.RequireVerifiedMftRuns([(0, 100, 1)], 16384, 4096));
+    }
+
+    [Theory]
+    [InlineData(87)]
+    [InlineData(50)]
+    [InlineData(1)]
+    public void Fat32AndExfatUnsupportedTagInfoErrorsFallBackSafelyWhenNotReparsePoint(int win32Error)
+    {
+        bool ok = V4ScanNative.ResolveAttributeTagFallback(
+            tagSucceeded: false,
+            lastWin32Error: win32Error,
+            tagAttributes: 0u,
+            tagReparseTag: 0u,
+            knownAttributes: V4ScanNative.FILE_ATTRIBUTE_DIRECTORY,
+            out uint attrs,
+            out uint reparseTag);
+
+        Assert.True(ok);
+        Assert.Equal(V4ScanNative.FILE_ATTRIBUTE_DIRECTORY, attrs);
+        Assert.Equal(0u, reparseTag);
+    }
+
+    [Fact]
+    public void AttributeTagFallbackFailsClosedForReparsePointsAndAccessErrors()
+    {
+        Assert.True(V4ScanNative.ResolveAttributeTagFallback(
+            tagSucceeded: true,
+            lastWin32Error: 0,
+            tagAttributes: V4ScanNative.FILE_ATTRIBUTE_DIRECTORY | V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT,
+            tagReparseTag: V4ScanNative.IO_REPARSE_TAG_MOUNT_POINT,
+            knownAttributes: V4ScanNative.FILE_ATTRIBUTE_DIRECTORY,
+            out uint ntfsAttrs,
+            out uint ntfsTag));
+        Assert.Equal(V4ScanNative.IO_REPARSE_TAG_MOUNT_POINT, ntfsTag);
+        Assert.NotEqual(0u, ntfsAttrs & V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT);
+
+        Assert.False(V4ScanNative.ResolveAttributeTagFallback(
+            tagSucceeded: false,
+            lastWin32Error: 87,
+            tagAttributes: 0u,
+            tagReparseTag: 0u,
+            knownAttributes: V4ScanNative.FILE_ATTRIBUTE_DIRECTORY | V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT,
+            out _,
+            out _));
+
+        Assert.False(V4ScanNative.ResolveAttributeTagFallback(
+            tagSucceeded: false,
+            lastWin32Error: 5,
+            tagAttributes: 0u,
+            tagReparseTag: 0u,
+            knownAttributes: V4ScanNative.FILE_ATTRIBUTE_DIRECTORY,
+            out _,
+            out _));
+    }
+}

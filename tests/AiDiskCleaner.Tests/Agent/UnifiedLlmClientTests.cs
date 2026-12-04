@@ -897,7 +897,7 @@ public sealed class UnifiedLlmClientTests
 
         using var firstDoc = JsonDocument.Parse(handler.Calls[0].Body);
         Assert.Equal("low", firstDoc.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
-        Assert.False(firstDoc.RootElement.TryGetProperty("include", out _));
+        Assert.Equal("reasoning.encrypted_content", firstDoc.RootElement.GetProperty("include")[0].GetString());
 
         using var secondDoc = JsonDocument.Parse(handler.Calls[1].Body);
         Assert.False(secondDoc.RootElement.TryGetProperty("reasoning", out _));

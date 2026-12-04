@@ -74,6 +74,7 @@
       "riskTier": "T3ProtectedAsset",
       "anchors": {
         "pathSegments": ["DingTalk*", "DingDing", "DingLive"],
+        "requiresAppContext": true,
         "registryUninstallPatterns": ["*DingTalk*", "*钉钉*"]
       },
       "safeSubs": ["cache", "log", "temp", "Code Cache", "GPUCache", "DawnCache"],
@@ -90,6 +91,7 @@
       "riskTier": "T3ProtectedAsset",
       "anchors": {
         "pathSegments": ["LarkShell", "Feishu", "Lark"],
+        "requiresAppContext": true,
         "registryUninstallPatterns": ["*Feishu*", "*Lark*", "*飞书*"]
       },
       "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "logs", "temp"],
@@ -105,6 +107,7 @@
       "riskTier": "T3ProtectedAsset",
       "anchors": {
         "pathSegments": ["Discord", "discordptb", "discordcanary"],
+        "requiresAppContext": true,
         "registryUninstallPatterns": ["*Discord*"]
       },
       "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache", "Crashpad"],
@@ -135,6 +138,7 @@
       "riskTier": "T3ProtectedAsset",
       "anchors": {
         "pathSegments": ["Slack"],
+        "requiresAppContext": true,
         "registryUninstallPatterns": ["*Slack*"]
       },
       "safeSubs": ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache", "logs"],

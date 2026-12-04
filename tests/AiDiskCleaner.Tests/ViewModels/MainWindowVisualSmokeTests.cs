@@ -197,7 +197,7 @@ public sealed class MainWindowVisualSmokeTests
         }
     }
 
-    private static class StaWpfHost
+    internal static class StaWpfHost
     {
         private static readonly Lazy<Dispatcher> DispatcherHost = new(StartHost, LazyThreadSafetyMode.ExecutionAndPublication);
 

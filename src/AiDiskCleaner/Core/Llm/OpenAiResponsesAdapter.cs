@@ -48,6 +48,8 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
             ["input"] = inputItems,
             ["max_output_tokens"] = maxTokens,
             ["stream"] = effectiveStream,
+            // store:false continuations need the opaque reasoning even for low/default effort.
+            ["include"] = new[] { "reasoning.encrypted_content" },
         };
 
         if (!options.SuppressThinkingConfiguration && enableThinking)
@@ -60,8 +62,6 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
                     ["summary"] = "auto",
                 };
             }
-
-            payload["include"] = new[] { "reasoning.encrypted_content" };
         }
         else if (options.ReasoningEffortOverride is not null && options.IncludeReasoningEffort)
         {
@@ -122,10 +122,10 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
         if (ProtocolAdapterSupport.IsJsonMediaType(response))
         {
             string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseJsonBody(body);
+            return ParseJsonBody(body, config.ApiKey);
         }
 
-        return await ParseSseStreamAsync(response, ct).ConfigureAwait(false);
+        return await ParseSseStreamAsync(response, config.ApiKey, ct).ConfigureAwait(false);
     }
 
     public bool TryApply400Downgrade(
@@ -321,13 +321,13 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
         pendingMsgItemId = null;
     }
 
-    private static UnifiedLlmResponse ParseJsonBody(string body)
+    private static UnifiedLlmResponse ParseJsonBody(string body, string apiKey)
     {
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         if (root.TryGetProperty("error", out var err) && err.ValueKind != JsonValueKind.Null)
         {
-            throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, body);
+            throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, body, apiKey);
         }
 
         if (!root.TryGetProperty("output", out _) && !root.TryGetProperty("status", out _))
@@ -335,7 +335,7 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
             throw new LlmTransportException(
                 "Invalid OpenAI Responses JSON payload: missing 'output' and 'status'.",
                 LlmErrorKind.Protocol,
-                rawResponseBody: body);
+                rawResponseBody: body, apiKey: apiKey);
         }
 
         var parts = ParseOutputArray(root);
@@ -351,7 +351,7 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
             LlmWireProtocol.OpenAiResponses);
     }
 
-    private static async Task<UnifiedLlmResponse> ParseSseStreamAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<UnifiedLlmResponse> ParseSseStreamAsync(HttpResponseMessage response, string apiKey, CancellationToken ct)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         var outputs = new SortedDictionary<int, OutputItemAccumulator>();
@@ -383,7 +383,7 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
                 throw new LlmTransportException(
                     "Invalid JSON payload in OpenAI Responses SSE stream.",
                     LlmErrorKind.Protocol,
-                    rawResponseBody: frame.Data,
+                    rawResponseBody: frame.Data, apiKey: apiKey,
                     innerException: ex);
             }
 
@@ -398,7 +398,7 @@ public sealed class OpenAiResponsesAdapter : IUnifiedProtocolAdapter
                 if (string.Equals(eventType, "error", StringComparison.Ordinal) ||
                     string.Equals(eventType, "response.failed", StringComparison.Ordinal))
                 {
-                    throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, frame.Data);
+                    throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, frame.Data, apiKey);
                 }
 
                 switch (eventType)

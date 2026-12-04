@@ -138,10 +138,10 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
         if (ProtocolAdapterSupport.IsJsonMediaType(response))
         {
             string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseJsonBody(body);
+            return ParseJsonBody(body, config.ApiKey);
         }
 
-        return await ParseSseStreamAsync(response, ct).ConfigureAwait(false);
+        return await ParseSseStreamAsync(response, config.ApiKey, ct).ConfigureAwait(false);
     }
 
     public bool TryApply400Downgrade(
@@ -355,13 +355,13 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
         return messages;
     }
 
-    private static UnifiedLlmResponse ParseJsonBody(string body)
+    private static UnifiedLlmResponse ParseJsonBody(string body, string apiKey)
     {
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         if (root.TryGetProperty("error", out _))
         {
-            throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, body);
+            throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, body, apiKey);
         }
 
         var parts = new List<UnifiedContentPart>();
@@ -372,7 +372,7 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
             throw new LlmTransportException(
                 "Invalid OpenAI Chat Completions JSON response: missing 'choices' array.",
                 LlmErrorKind.Protocol,
-                rawResponseBody: body);
+                rawResponseBody: body, apiKey: apiKey);
         }
 
         if (choices.GetArrayLength() > 0)
@@ -430,7 +430,7 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
             LlmWireProtocol.OpenAiCompletions);
     }
 
-    private static async Task<UnifiedLlmResponse> ParseSseStreamAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<UnifiedLlmResponse> ParseSseStreamAsync(HttpResponseMessage response, string apiKey, CancellationToken ct)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         var textBuilder = new StringBuilder();
@@ -464,7 +464,7 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
                 throw new LlmTransportException(
                     "Invalid JSON payload inside OpenAI Chat Completions SSE frame.",
                     LlmErrorKind.Protocol,
-                    rawResponseBody: frame.Data,
+                    rawResponseBody: frame.Data, apiKey: apiKey,
                     innerException: ex);
             }
 
@@ -476,12 +476,12 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
                     throw new LlmTransportException(
                         "Unexpected non-object OpenAI SSE frame.",
                         LlmErrorKind.Protocol,
-                        rawResponseBody: frame.Data);
+                        rawResponseBody: frame.Data, apiKey: apiKey);
                 }
 
                 if (root.TryGetProperty("error", out _))
                 {
-                    throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, frame.Data);
+                    throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, frame.Data, apiKey);
                 }
 
                 if (root.TryGetProperty("choices", out var choices) &&

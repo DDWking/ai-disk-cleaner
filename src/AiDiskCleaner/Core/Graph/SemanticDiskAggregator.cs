@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Execution;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Core.Storage;
 
@@ -97,6 +98,7 @@ public sealed class SemanticDiskAggregator
             .Where(p => p.Kind == Kind.Cache && p.FileCount > 0 && p.Bytes > 0)
             .GroupBy(p => $"{p.Volume.Arena.VolumeSerial.ToUpperInvariant()}\n{p.Match!.Rule.Id.ToLowerInvariant()}", StringComparer.Ordinal)
             .Select(g => BuildGroupedCard(scanId, g.ToArray()))
+            .OfType<DecisionCardV2>()
             .OrderByDescending(c => c.TotalAllocatedBytes)
             .ThenBy(c => c.CardId, StringComparer.Ordinal)
             .ToList();
@@ -159,7 +161,8 @@ public sealed class SemanticDiskAggregator
         }
     }
 
-    private readonly record struct Frame(int Node, string Path, HashSet<string>? Siblings, Part? Known, Part? Boundary);
+    private readonly record struct Frame(int Node, string Path, HashSet<string>? Siblings, Part? Known, Part? Boundary,
+        bool HasAppContext = false, bool CacheBlocked = false);
 
     private void Discover(Volume v, HashSet<string> keeps, HashSet<string> keepAncestors, Dictionary<string, LiveAnchorRecord> installs,
         Dictionary<string, LiveAnchorRecord> stems, CancellationToken ct)
@@ -193,24 +196,36 @@ public sealed class SemanticDiskAggregator
                 (names ??= new(Paths)).Add(name);
                 bool childDir = a.IsDirectoryNode(c);
                 hasChildDirectory |= childDir;
-                if (Paths.Equals(name, ".git") || (!childDir && (Paths.Equals(name, "package.json") || Paths.Equals(name, "Cargo.toml")
-                    || Paths.Equals(name, "pyproject.toml") || name.EndsWith(".sln", StringComparison.OrdinalIgnoreCase))))
+                if (DependencyEdgeExtractor.IsRepositoryMarker(name) || (!childDir && DependencyEdgeExtractor.IsProjectMarker(name)))
                 {
                     if (marker is null || Paths.Compare(name, marker) < 0) marker = name;
                 }
             }
 
             var known = f.Known;
+            bool hasAppContext = f.HasAppContext || installs.ContainsKey(f.Path);
+            bool cacheBlocked = f.CacheBlocked;
+            bool executionBlocked = ExecutionPathFence.EvaluateStaticHardFence(f.Path) is not null;
             bool kept = keeps.Contains(f.Path) || (!dir && keepAncestors.Contains(f.Path))
                 || (n == root && keeps.Any(k => f.Path.StartsWith(k.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)));
             if (kept && known?.Kind != Kind.Keep) known = v.Add(n, f.Path, Kind.Keep);
             if (known?.ProtectsSubtree != true)
             {
-                var match = _rules.Evaluate(f.Path, f.Siblings, names, allowDiskMarkerProbe: false);
+                var match = _rules.Evaluate(f.Path, f.Siblings, names, allowDiskMarkerProbe: false, hasVerifiedAppContext: hasAppContext);
+                bool generated = match is not null && !v.ContainsRepository[n]
+                    && RulePackEvaluator.IsVerifiedBuildOutput(match.Rule, match.MatchedMarkerName);
+                if (match is not null && (match.DirectDeleteEligible || match.IsSafeSubMatch)
+                    && (v.ContainsRepository[n] || (v.ContainsProject[n] && !generated))) cacheBlocked = true;
+                if (cacheBlocked && !generated)
+                {
+                    if (known?.Kind == Kind.Cache || known is { Kind: Kind.Protected, ProtectsSubtree: false }) known = null;
+                    if (match is { IsProtectedSubMatch: false }) match = null;
+                }
+                if (executionBlocked && known?.Kind == Kind.Cache) known = null;
                 Kind? kind = match switch
                 {
                     { IsProtectedSubMatch: true } or { EffectiveRiskTier: >= RiskTier.T3ProtectedAsset } => Kind.Protected,
-                    { DirectDeleteEligible: true } when guard.CanDirectDelete => Kind.Cache,
+                    { DirectDeleteEligible: true } when guard.CanDirectDelete && !executionBlocked => Kind.Cache,
                     _ => null,
                 };
                 if (match is not null && kind is null && known?.Kind == Kind.Cache) known = null;
@@ -225,7 +240,12 @@ public sealed class SemanticDiskAggregator
             var boundary = f.Boundary;
             if (dir && known is null && guard.Policy != PathGuardPolicy.BlockDeleteOnly)
             {
-                if (installs.TryGetValue(f.Path, out var anchor))
+                if (marker is not null && boundary?.Kind != Kind.Project)
+                {
+                    boundary = v.Add(n, f.Path, Kind.Project);
+                    boundary.ProjectMarker = marker;
+                }
+                else if (installs.TryGetValue(f.Path, out var anchor))
                 {
                     boundary = v.Add(n, f.Path, Kind.Active);
                     boundary.Anchor = anchor;
@@ -277,7 +297,7 @@ public sealed class SemanticDiskAggregator
                 }
             }
             v.Owner[n] = owner;
-            if (!guard.CanDirectDelete || keepAncestors.Contains(f.Path)) v.UnsafeWhole[n] = true;
+            if (!guard.CanDirectDelete || executionBlocked || keepAncestors.Contains(f.Path)) v.UnsafeWhole[n] = true;
             if (dir && owner is not null)
             {
                 if (n != owner.Node) owner.DirCount++;
@@ -292,7 +312,7 @@ public sealed class SemanticDiskAggregator
                 }
             }
             for (int c = a.GetFirstChild(n); c >= 0; c = a.GetNextSibling(c))
-                stack.Push(new Frame(c, Path.Join(f.Path, a.GetNodeName(c)), names, known, boundary));
+                stack.Push(new Frame(c, Path.Join(f.Path, a.GetNodeName(c)), names, known, boundary, hasAppContext, cacheBlocked));
         }
     }
 
@@ -320,6 +340,7 @@ public sealed class SemanticDiskAggregator
         public readonly ScanArena Arena;
         public readonly Part?[] Owner;
         public readonly bool[] UnsafeWhole;
+        public readonly bool[] ContainsRepository, ContainsProject;
         public readonly List<Part> Parts = [];
         public readonly Part Strays;
         private readonly bool[] _claimedSlots;
@@ -333,6 +354,18 @@ public sealed class SemanticDiskAggregator
             if (arena.RootNodeIdx >= 0) _ = arena.GetRollupAllocatedBytes(arena.RootNodeIdx); // Lazy, also reconciles fresh synthetic arenas.
             Owner = new Part?[arena.NodeCount];
             UnsafeWhole = new bool[arena.NodeCount];
+            ContainsRepository = new bool[arena.NodeCount];
+            ContainsProject = new bool[arena.NodeCount];
+            for (int n = arena.NodeCount - 1; n >= 0; n--)
+            {
+                string name = arena.GetNodeName(n);
+                ContainsRepository[n] |= DependencyEdgeExtractor.IsRepositoryMarker(name);
+                ContainsProject[n] |= ContainsRepository[n] || (!arena.IsDirectoryNode(n) && DependencyEdgeExtractor.IsProjectMarker(name));
+                int parent = arena.GetParentNodeIdx(n);
+                if (parent < 0) continue;
+                ContainsRepository[parent] |= ContainsRepository[n];
+                ContainsProject[parent] |= ContainsProject[n];
+            }
             _claimedSlots = new bool[arena.FileSlotCount];
             _representative = new int[arena.FileSlotCount];
             Strays = Add(arena.RootNodeIdx, arena.RootCanonicalPath, Kind.Stray);
@@ -503,12 +536,13 @@ public sealed class SemanticDiskAggregator
     private static readonly string[] ChineseCacheKeywords =
         ["缓存", "日志", "临时", "产物", "更新", "存储", "安装包"];
 
-    private static DecisionCardV2 BuildGroupedCard(string scanId, IReadOnlyList<Part> group)
+    private static DecisionCardV2? BuildGroupedCard(string scanId, IReadOnlyList<Part> group)
     {
         var first = group[0];
         var rule = first.Match!.Rule;
-        string[] paths = ReviewSignatureCodec.NormalizeAndSortPaths(group.SelectMany(p => p.Targets)).ToArray();
-        if (paths.Length == 0) throw new InvalidDataException("缓存清理卡缺少可安全删除的目标。");
+        string[] paths = ReviewSignatureCodec.NormalizeAndSortPaths(group.SelectMany(p => p.Targets)
+            .Where(p => ExecutionPathFence.EvaluateStaticHardFence(p) is null)).ToArray();
+        if (paths.Length == 0) return null;
 
         string fallbackTitle = first.Match.ComponentRole switch
         {

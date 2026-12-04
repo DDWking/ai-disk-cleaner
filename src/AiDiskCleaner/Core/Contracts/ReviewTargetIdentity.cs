@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AiDiskCleaner.Native;
+using Microsoft.Win32.SafeHandles;
 
 namespace AiDiskCleaner.Core.Contracts;
 
@@ -24,6 +25,12 @@ public static class ReviewTargetIdentity
 
     public static bool VerifyTarget(string options, string canonicalPath)
     {
+        using var handle = V4ScanNative.OpenMetadataHandle(canonicalPath);
+        return VerifyTarget(options, canonicalPath, handle);
+    }
+
+    public static bool VerifyTarget(string options, string canonicalPath, SafeFileHandle handle)
+    {
         if (string.IsNullOrWhiteSpace(options)) return false;
         using var json = JsonDocument.Parse(options);
         return json.RootElement.ValueKind == JsonValueKind.Object &&
@@ -31,7 +38,7 @@ public static class ReviewTargetIdentity
                targets.ValueKind == JsonValueKind.Object &&
                targets.TryGetProperty(PathKey(canonicalPath), out var expected) &&
                expected.ValueKind == JsonValueKind.String &&
-               ReadIdentity(canonicalPath) is { } current &&
+               ReadIdentity(handle) is { } current &&
                string.Equals(expected.GetString(), current, StringComparison.Ordinal);
     }
 
@@ -42,6 +49,11 @@ public static class ReviewTargetIdentity
     {
         if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != System.IO.Path.DirectorySeparatorChar) return null;
         using var handle = V4ScanNative.OpenMetadataHandle(path);
+        return ReadIdentity(handle);
+    }
+
+    internal static string? ReadIdentity(SafeFileHandle handle)
+    {
         if (handle.IsInvalid || !V4ScanNative.GetFileIdInfo(handle, V4ScanNative.FileIdInfoClass, out var id,
                 (uint)Marshal.SizeOf<V4ScanNative.FileIdInfo>()) || (id.FileId.Low == 0 && id.FileId.High == 0))
         {

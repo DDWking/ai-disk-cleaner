@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -41,6 +42,7 @@ public sealed class V4ModelConfigStore
     {
         lock (_gate)
         {
+            using var storageLock = new StorageLock(ConfigDirectory);
             if (!File.Exists(ConfigFilePath))
             {
                 var migrated = TryMigrateLegacyV3Config();
@@ -110,9 +112,11 @@ public sealed class V4ModelConfigStore
             byte[]? priorSecretBackup = null;
             bool hadPriorSecret = false;
             bool secretMutated = false;
+            StorageLock? storageLock = null;
 
             try
             {
+                storageLock = new StorageLock(ConfigDirectory);
                 Directory.CreateDirectory(ConfigDirectory);
 
                 var normalizedBaseUrl = (config.BaseUrl ?? string.Empty).Trim();
@@ -209,6 +213,7 @@ public sealed class V4ModelConfigStore
             {
                 TryDeleteTemp(tmpConfig);
                 TryDeleteTemp(tmpSecret);
+                storageLock?.Dispose();
             }
         }
     }
@@ -220,6 +225,7 @@ public sealed class V4ModelConfigStore
         {
             try
             {
+                using var storageLock = new StorageLock(ConfigDirectory);
                 if (File.Exists(SecretFilePath))
                 {
                     File.Delete(SecretFilePath);
@@ -237,6 +243,35 @@ public sealed class V4ModelConfigStore
     }
 
     public void ClearApiKey() => _ = TryClearApiKey(out _);
+
+    internal static string GetStorageMutexName(string directory)
+    {
+        string normalized = directory.Replace('/', '\\');
+        if (normalized.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) normalized = @"\\" + normalized[8..];
+        else if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal)) normalized = normalized[4..];
+        normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(normalized));
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized.ToUpperInvariant())));
+        return @"Global\AiDiskCleaner.V4ModelConfig." + hash;
+    }
+
+    private sealed class StorageLock : IDisposable
+    {
+        private readonly Mutex _mutex;
+
+        public StorageLock(string directory)
+        {
+            _mutex = new Mutex(false, GetStorageMutexName(directory));
+            try { _mutex.WaitOne(); }
+            catch (AbandonedMutexException) { /* Ownership transfers to this thread; endpoint binding still guards crash leftovers. */ }
+            catch { _mutex.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            _mutex.ReleaseMutex();
+            _mutex.Dispose();
+        }
+    }
 
     public static bool IsConfiguredForAi(SingleModelConfig? config)
         => config is not null

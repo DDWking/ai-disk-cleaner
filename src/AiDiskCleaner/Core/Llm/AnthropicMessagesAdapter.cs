@@ -134,10 +134,10 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
         if (ProtocolAdapterSupport.IsJsonMediaType(response))
         {
             string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseJsonBody(body);
+            return ParseJsonBody(body, config.ApiKey);
         }
 
-        return await ParseSseStreamAsync(response, ct).ConfigureAwait(false);
+        return await ParseSseStreamAsync(response, config.ApiKey, ct).ConfigureAwait(false);
     }
 
     public bool TryApply400Downgrade(
@@ -366,14 +366,14 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
     private static Dictionary<string, object?> CreateEphemeralCacheControl()
         => new() { ["type"] = "ephemeral" };
 
-    private static UnifiedLlmResponse ParseJsonBody(string body)
+    private static UnifiedLlmResponse ParseJsonBody(string body, string apiKey)
     {
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         if (root.TryGetProperty("type", out var rootType) &&
             string.Equals(rootType.GetString(), "error", StringComparison.Ordinal))
         {
-            throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, body);
+            throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, body, apiKey);
         }
 
         if (!root.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
@@ -381,7 +381,7 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
             throw new LlmTransportException(
                 "Invalid Anthropic Messages JSON response: missing 'content' array.",
                 LlmErrorKind.Protocol,
-                rawResponseBody: body);
+                rawResponseBody: body, apiKey: apiKey);
         }
 
         var parts = new List<UnifiedContentPart>();
@@ -440,7 +440,7 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
             LlmWireProtocol.AnthropicMessages);
     }
 
-    private static async Task<UnifiedLlmResponse> ParseSseStreamAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<UnifiedLlmResponse> ParseSseStreamAsync(HttpResponseMessage response, string apiKey, CancellationToken ct)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         var blocks = new SortedDictionary<int, AnthropicBlockAccumulator>();
@@ -469,7 +469,7 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
                 throw new LlmTransportException(
                     "Invalid JSON in Anthropic Messages SSE stream.",
                     LlmErrorKind.Protocol,
-                    rawResponseBody: frame.Data,
+                    rawResponseBody: frame.Data, apiKey: apiKey,
                     innerException: ex);
             }
 
@@ -482,7 +482,7 @@ public sealed class AnthropicMessagesAdapter : IUnifiedProtocolAdapter
 
                 if (string.Equals(eventType, "error", StringComparison.Ordinal))
                 {
-                    throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, frame.Data);
+                    throw ProtocolAdapterSupport.MapHttpError(System.Net.HttpStatusCode.BadRequest, frame.Data, apiKey);
                 }
 
                 switch (eventType)

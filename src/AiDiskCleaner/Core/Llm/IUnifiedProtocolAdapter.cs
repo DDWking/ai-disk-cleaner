@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Services;
 
 namespace AiDiskCleaner.Core.Llm;
 
@@ -156,9 +157,30 @@ internal static class ProtocolAdapterSupport
         return trimmed.Length <= 320 ? trimmed : trimmed[..320];
     }
 
-    internal static LlmTransportException MapHttpError(HttpStatusCode statusCode, string body)
+    internal static string ScrubDiagnostic(string? text, string? apiKey = null)
     {
-        string detail = ExtractErrorMessage(body);
+        string safe = text ?? string.Empty;
+        if (!string.IsNullOrEmpty(apiKey))
+        {
+            safe = safe.Replace(apiKey, LogRedactor.Mask, StringComparison.Ordinal)
+                .Replace(JsonSerializer.Serialize(apiKey)[1..^1], LogRedactor.Mask, StringComparison.Ordinal)
+                .Replace(Uri.EscapeDataString(apiKey), LogRedactor.Mask, StringComparison.Ordinal);
+        }
+        return LogRedactor.ScrubAll(safe);
+    }
+
+    internal static Exception? ScrubException(Exception? exception, string? apiKey)
+    {
+        if (exception is null) return null;
+        string original = exception.ToString();
+        string safe = ScrubDiagnostic(original, apiKey);
+        return safe == original ? exception : new Exception(safe);
+    }
+
+    internal static LlmTransportException MapHttpError(HttpStatusCode statusCode, string body, string? apiKey = null)
+    {
+        body = ScrubDiagnostic(body, apiKey);
+        string detail = ScrubDiagnostic(ExtractErrorMessage(body), apiKey);
         string lower = detail.ToLowerInvariant();
         int code = (int)statusCode;
 

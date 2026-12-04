@@ -103,6 +103,17 @@ public sealed record DependencyExtractionResult(
 /// </summary>
 public sealed class DependencyEdgeExtractor
 {
+    internal static bool IsRepositoryMarker(string name) => name.Equals(".git", StringComparison.OrdinalIgnoreCase)
+        || name.Equals(".hg", StringComparison.OrdinalIgnoreCase) || name.Equals(".svn", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsProjectMarker(string name) => IsRepositoryMarker(name)
+        || name.Equals("package.json", StringComparison.OrdinalIgnoreCase) || name.Equals("Cargo.toml", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("pyproject.toml", StringComparison.OrdinalIgnoreCase) || name.Equals("pom.xml", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("build.sbt", StringComparison.OrdinalIgnoreCase) || name.Equals("CMakeLists.txt", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase);
+
     private const int MaxConfigReadBytes = 128 * 1024;
 
     private static readonly Regex SteamVdfPathRegex = new(

@@ -630,7 +630,8 @@
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                       WindowChrome.IsHitTestVisibleInChrome="True">
             <Button Style="{StaticResource ChipButton}" Padding="9,3" Margin="0,0,6,0"
-                    Command="{Binding OpenSettingsCommand}" ToolTip="{Binding ModelStatusText}">
+                    Command="{Binding OpenSettingsCommand}" ToolTip="{Binding ModelStatusText}"
+                    AutomationProperties.Name="模型设置">
               <StackPanel Orientation="Horizontal">
                 <Ellipse Width="7" Height="7" Margin="0,0,5,0" VerticalAlignment="Center">
                   <Ellipse.Style>
@@ -660,7 +661,8 @@
             </Button>
 
             <Button Style="{StaticResource ChipButton}" Padding="9,3" Margin="0,0,6,0"
-                    Command="{Binding OpenQuarantineDrawerCommand}" ToolTip="查看 7 天可恢复隔离仓">
+                    Command="{Binding OpenQuarantineDrawerCommand}" ToolTip="查看 7 天可恢复隔离仓"
+                    AutomationProperties.Name="隔离仓">
               <StackPanel Orientation="Horizontal">
                 <TextBlock Text="隔离仓" FontSize="11.5" VerticalAlignment="Center"/>
                 <Border Background="{DynamicResource BrandAccentSoft}" CornerRadius="7" Padding="5,0.5" Margin="5,0,0,0"
@@ -1337,8 +1339,10 @@
                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel">
                 <DataGrid.ContextMenu>
                   <ContextMenu>
-                    <MenuItem Header="重试卸载" Click="UninstallRetry_Click"/>
-                    <MenuItem Header="打开官方卸载程序" Click="UninstallOpenOfficial_Click"/>
+                    <MenuItem Header="重试卸载" Click="UninstallRetry_Click"
+                              IsEnabled="{Binding PlacementTarget.SelectedItem.CanUninstall, RelativeSource={RelativeSource AncestorType=ContextMenu}, FallbackValue=False}"/>
+                    <MenuItem Header="打开官方卸载程序" Click="UninstallOpenOfficial_Click"
+                              IsEnabled="{Binding PlacementTarget.SelectedItem.CanUninstall, RelativeSource={RelativeSource AncestorType=ContextMenu}, FallbackValue=False}"/>
                   </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.Columns>
@@ -1420,7 +1424,8 @@
     <Grid Visibility="{Binding IsConfirmDialogOpen, Converter={StaticResource BoolToVis}}">
       <Border Background="{DynamicResource Overlay}"/>
       <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-              CornerRadius="12" Width="460" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center">
+              CornerRadius="12" Width="460" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              KeyboardNavigation.TabNavigation="Cycle">
         <StackPanel>
           <TextBlock Text="确认清理操作" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="0,0,0,8"/>
           <TextBlock Text="{Binding PendingConfirmSummary.HeadlineText}" FontSize="13.5" FontWeight="Medium"
@@ -1528,7 +1533,8 @@
     <Grid Visibility="{Binding IsSettingsDialogOpen, Converter={StaticResource BoolToVis}}">
       <Border Background="{DynamicResource Overlay}"/>
       <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-              CornerRadius="12" Width="480" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center">
+              CornerRadius="12" Width="480" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              KeyboardNavigation.TabNavigation="Cycle">
         <StackPanel DataContext="{Binding ModelSettings}">
           <Grid Margin="0,0,0,14">
             <TextBlock Text="模型与外观设置" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}"/>
@@ -1599,7 +1605,8 @@
     <Grid x:Name="ModalAlertOverlay" Visibility="Collapsed">
       <Border Background="{DynamicResource Overlay}"/>
       <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-              CornerRadius="12" Width="440" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center">
+              CornerRadius="12" Width="440" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              KeyboardNavigation.TabNavigation="Cycle">
         <StackPanel>
           <TextBlock x:Name="ModalAlertTitle" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="0,0,0,8"/>
           <TextBlock x:Name="ModalAlertBody" FontSize="12.5" Foreground="{DynamicResource TextDim}"

@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Graph;
 using AiDiskCleaner.Services;
-using Microsoft.Win32.SafeHandles;
 
 namespace AiDiskCleaner.Core.Execution;
 
@@ -579,42 +578,25 @@ public readonly record struct AllocationMeasurement(
 /// </summary>
 public static class SafeFileOperations
 {
-    private sealed class AnchoredDirFrame : IDisposable
-    {
-        public string ExtendedPath { get; }
-        public string VerifiedFinalPath { get; }
-        public uint Attributes { get; }
-        public SafeFileHandle Handle { get; }
-        public Queue<string> PendingChildDirs { get; } = new();
-        public bool Enumerated { get; set; }
-
-        public AnchoredDirFrame(string extendedPath, string verifiedFinalPath, uint attributes, SafeFileHandle handle)
-        {
-            ExtendedPath = extendedPath;
-            VerifiedFinalPath = verifiedFinalPath;
-            Attributes = attributes;
-            Handle = handle;
-        }
-
-        public void Dispose() => Handle.Dispose();
-    }
-
     /// <summary>
     /// Recursively deletes a file or directory tree WITHOUT ever traversing into child reparse points
     /// and while holding verified directory handles (without FILE_SHARE_DELETE) on every active ancestor
     /// in the traversal stack to prevent TOCTOU directory-to-junction substitution.
     /// </summary>
     public static void SafeDeleteNoReparse(string canonicalPath, CancellationToken ct = default, IExecutionPathFence? pathFence = null)
+        => SafeDeleteNoReparse(canonicalPath, ct, pathFence, reviewOptions: null);
+
+    internal static void SafeDeleteNoReparse(string canonicalPath, CancellationToken ct, IExecutionPathFence? pathFence,
+        string? reviewOptions)
     {
         ct.ThrowIfCancellationRequested();
-        var extendedRoot = ExecutionNative.ToExtendedPath(canonicalPath);
         if (pathFence is not null)
         {
             var verdict = pathFence.Evaluate(canonicalPath, ExecutorAction.DirectDelete);
             if (!verdict.IsAllowed) throw new IOException(verdict.Reason);
         }
 
-        if (!ExecutionNative.TryGetAttributes(canonicalPath, out var rootAttrs, out var err))
+        if (!ExecutionNative.TryGetAttributes(canonicalPath, out _, out var err))
         {
             if (err is ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND)
             {
@@ -624,34 +606,25 @@ public static class SafeFileOperations
             throw new IOException($"Failed to inspect '{canonicalPath}': Win32 error {err}.", new Win32Exception(err));
         }
 
-        if (ExecutionNative.IsCloudPlaceholderAttributes(rootAttrs))
+        using var root = RetainedPathHandle.Open(canonicalPath, deleteAccess: true, allowLeafReparse: pathFence is null && reviewOptions is null);
+        if (reviewOptions is not null) root.VerifyApproval(reviewOptions);
+        if (root.IsDirectory && pathFence is not null)
         {
-            throw new IOException($"Refused to delete CFAPI cloud placeholder '{canonicalPath}'.");
+            var descendants = pathFence.CheckProtectedDescendants(root.CanonicalPath, ExecutorAction.DirectDelete, ct);
+            if (!descendants.IsAllowed) throw new UnauthorizedAccessException(descendants.Reason);
         }
+        DeleteRetained(root, ct, pathFence);
+    }
 
-        if ((rootAttrs & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    internal static void DeleteRetained(RetainedPathHandle root, CancellationToken ct, IExecutionPathFence? pathFence = null)
+    {
+        if (!root.IsDirectory || (root.Attributes & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
         {
-            if (pathFence is not null) throw new IOException($"Refused to delete reparse target '{canonicalPath}'.");
-            UnlinkReparseEntry(extendedRoot, rootAttrs);
+            root.Delete();
             return;
         }
-
-        if ((rootAttrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) == 0)
-        {
-            DeleteRegularFile(extendedRoot);
-            return;
-        }
-
-        // Open and anchor the root directory handle without FILE_SHARE_DELETE so it cannot be swapped mid-delete.
-        var rootFrame = OpenAnchoredDirectory(extendedRoot, expectedParentFinalPath: null, expectedChildName: null);
-        if (rootFrame is null)
-        {
-            return;
-        }
-
-        var stack = new Stack<AnchoredDirFrame>();
-        stack.Push(rootFrame);
-
+        var stack = new Stack<(RetainedPathHandle Target, IEnumerator<string> Children)>();
+        stack.Push((root, Directory.EnumerateFileSystemEntries(root.CanonicalPath).GetEnumerator()));
         try
         {
             while (stack.Count > 0)
@@ -659,41 +632,38 @@ public static class SafeFileOperations
                 ct.ThrowIfCancellationRequested();
                 var current = stack.Peek();
 
-                if (!current.Enumerated)
+                if (current.Children.MoveNext())
                 {
-                    current.Enumerated = true;
-                    EnumerateAndDeleteImmediateChildren(current, ct, pathFence);
-                }
-
-                if (current.PendingChildDirs.Count > 0)
-                {
-                    var childName = current.PendingChildDirs.Dequeue();
-                    var childExt = current.ExtendedPath.EndsWith('\\')
-                        ? current.ExtendedPath + childName
-                        : current.ExtendedPath + "\\" + childName;
-
-                    var childFrame = OpenAnchoredDirectory(childExt, current.VerifiedFinalPath, childName);
-                    if (childFrame is not null)
+                    var child = current.Target.OpenChild(Path.GetFileName(current.Children.Current), allowReparse: true);
+                    try
                     {
-                        stack.Push(childFrame);
+                        var reason = pathFence?.GetProtectedDescendantReason(child.CanonicalPath, child.Attributes, child.ReparseTag);
+                        if (reason is not null) throw new IOException($"Refused to delete protected descendant '{child.CanonicalPath}': {reason}");
+                        if (child.IsDirectory && (child.Attributes & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+                        {
+                            stack.Push((child, Directory.EnumerateFileSystemEntries(child.CanonicalPath).GetEnumerator()));
+                            child = null!; // Ownership passes to the traversal stack.
+                        }
+                        else child.Delete();
                     }
-
+                    finally { child?.Dispose(); }
                     continue;
                 }
 
-                // All children deleted: release the anchor handle immediately before removing the empty directory.
+                // Dispose enumeration before disposition, but retain the verified directory handle through deletion.
+                current.Children.Dispose();
+                current.Target.Delete();
                 stack.Pop();
-                var pathToRemove = current.ExtendedPath;
-                var attrsToRemove = current.Attributes;
-                current.Dispose();
-                RemoveRegularDirectory(pathToRemove, attrsToRemove);
+                if (!ReferenceEquals(current.Target, root)) current.Target.Dispose();
             }
         }
         finally
         {
             while (stack.Count > 0)
             {
-                stack.Pop().Dispose();
+                var frame = stack.Pop();
+                frame.Children.Dispose();
+                if (!ReferenceEquals(frame.Target, root)) frame.Target.Dispose();
             }
         }
     }
@@ -939,226 +909,4 @@ public static class SafeFileOperations
         return results;
     }
 
-    private static AnchoredDirFrame? OpenAnchoredDirectory(
-        string extendedDirPath,
-        string? expectedParentFinalPath,
-        string? expectedChildName)
-    {
-        // Omitting FILE_SHARE_DELETE pins this directory so another process cannot rename/delete/replace
-        // it with a junction while we traverse and delete its children.
-        const uint flags = ExecutionNative.FILE_FLAG_BACKUP_SEMANTICS
-            | ExecutionNative.FILE_FLAG_OPEN_REPARSE_POINT
-            | ExecutionNative.FILE_FLAG_OPEN_NO_RECALL;
-
-        var handle = ExecutionNative.CreateFileW(
-            extendedDirPath,
-            ExecutionNative.FILE_READ_ATTRIBUTES,
-            ExecutionNative.FILE_SHARE_READ | ExecutionNative.FILE_SHARE_WRITE,
-            IntPtr.Zero,
-            ExecutionNative.OPEN_EXISTING,
-            flags,
-            IntPtr.Zero);
-
-        if (handle.IsInvalid)
-        {
-            var err = Marshal.GetLastWin32Error();
-            handle.Dispose();
-            if (err is ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND)
-            {
-                return null;
-            }
-
-            throw new IOException(
-                $"Failed to anchor directory '{ExecutionNative.StripExtendedPrefix(extendedDirPath)}': Win32 error {err}.",
-                new Win32Exception(err));
-        }
-
-        if (!ExecutionNative.GetFileInformationByHandle(handle, out var info))
-        {
-            var err = Marshal.GetLastWin32Error();
-            handle.Dispose();
-            throw new IOException(
-                $"Failed to inspect anchored directory handle '{ExecutionNative.StripExtendedPrefix(extendedDirPath)}': Win32 error {err}.",
-                new Win32Exception(err));
-        }
-
-        if ((info.dwFileAttributes & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-        {
-            handle.Dispose();
-            throw new IOException($"Refused to traverse changed reparse directory '{ExecutionNative.StripExtendedPrefix(extendedDirPath)}'.");
-        }
-
-        if (ExecutionNative.IsCloudPlaceholderAttributes(info.dwFileAttributes))
-        {
-            handle.Dispose();
-            throw new IOException($"Refused to traverse CFAPI cloud placeholder directory '{ExecutionNative.StripExtendedPrefix(extendedDirPath)}'.");
-        }
-
-        if ((info.dwFileAttributes & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) == 0)
-        {
-            handle.Dispose();
-            throw new IOException($"Expected a directory at '{ExecutionNative.StripExtendedPrefix(extendedDirPath)}'.");
-        }
-
-        if (!ExecutionNative.TryGetFinalPathName(handle, out var finalPath))
-        {
-            handle.Dispose();
-            throw new IOException($"Failed to verify final path for directory '{ExecutionNative.StripExtendedPrefix(extendedDirPath)}'.");
-        }
-
-        // Verify the resolved final path is strictly the expected child of our already-pinned parent directory
-        var expectedFinal = expectedParentFinalPath is null ? ExecutionNative.StripExtendedPrefix(extendedDirPath).TrimEnd('\\') : expectedParentFinalPath.TrimEnd('\\') + "\\" + expectedChildName;
-        if (!string.Equals(finalPath, expectedFinal, StringComparison.OrdinalIgnoreCase))
-        {
-            handle.Dispose();
-            throw new IOException($"Directory path mismatch during deletion (expected '{expectedFinal}', resolved '{finalPath}').");
-        }
-
-        return new AnchoredDirFrame(extendedDirPath, finalPath, info.dwFileAttributes, handle);
-    }
-
-    private static void EnumerateAndDeleteImmediateChildren(AnchoredDirFrame frame, CancellationToken ct, IExecutionPathFence? pathFence)
-    {
-        var searchPattern = frame.ExtendedPath.EndsWith('\\') ? frame.ExtendedPath + "*" : frame.ExtendedPath + @"\*";
-        var findHandle = ExecutionNative.FindFirstFileW(searchPattern, out var data);
-        if (findHandle == ExecutionNative.INVALID_HANDLE_VALUE)
-        {
-            var findErr = Marshal.GetLastWin32Error();
-            if (findErr is ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_NO_MORE_FILES)
-            {
-                return;
-            }
-
-            throw new IOException(
-                $"Failed to enumerate '{ExecutionNative.StripExtendedPrefix(frame.ExtendedPath)}': Win32 error {findErr}.",
-                new Win32Exception(findErr));
-        }
-
-        try
-        {
-            do
-            {
-                ct.ThrowIfCancellationRequested();
-                var name = data.cFileName;
-                if (name == "." || name == "..")
-                {
-                    continue;
-                }
-
-                var childPath = frame.ExtendedPath.EndsWith('\\')
-                    ? frame.ExtendedPath + name
-                    : frame.ExtendedPath + "\\" + name;
-                var childAttrs = data.dwFileAttributes;
-                var reason = pathFence?.GetProtectedDescendantReason(ExecutionNative.StripExtendedPrefix(childPath), childAttrs, data.dwReserved0);
-                if (reason is not null) throw new IOException($"Refused to delete protected descendant '{childPath}': {reason}");
-
-                if ((childAttrs & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-                {
-                    // CRITICAL: Unlink the junction/symlink itself — NEVER recurse into its target!
-                    if (ExecutionNative.IsCloudReparseTag(data.dwReserved0))
-                    {
-                        throw new IOException($"Refused to delete cloud placeholder entry '{ExecutionNative.StripExtendedPrefix(childPath)}'.");
-                    }
-
-                    UnlinkReparseEntry(childPath, childAttrs);
-                }
-                else if (ExecutionNative.IsCloudPlaceholderAttributes(childAttrs))
-                {
-                    throw new IOException($"Refused to delete CFAPI cloud placeholder '{ExecutionNative.StripExtendedPrefix(childPath)}'.");
-                }
-                else if ((childAttrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0)
-                {
-                    frame.PendingChildDirs.Enqueue(name);
-                }
-                else
-                {
-                    DeleteRegularFile(childPath);
-                }
-            }
-            while (ExecutionNative.FindNextFileW(findHandle, out data));
-
-            var lastErr = Marshal.GetLastWin32Error();
-            if (lastErr != ExecutionNative.ERROR_NO_MORE_FILES && lastErr != ExecutionNative.ERROR_SUCCESS)
-            {
-                throw new IOException(
-                    $"Directory enumeration failed for '{ExecutionNative.StripExtendedPrefix(frame.ExtendedPath)}': Win32 error {lastErr}.",
-                    new Win32Exception(lastErr));
-            }
-        }
-        finally
-        {
-            ExecutionNative.FindClose(findHandle);
-        }
-    }
-
-    private static void UnlinkReparseEntry(string extendedPath, uint attrs)
-    {
-        if ((attrs & ExecutionNative.FILE_ATTRIBUTE_READONLY) != 0)
-        {
-            ExecutionNative.SetFileAttributesW(extendedPath, attrs & ~ExecutionNative.FILE_ATTRIBUTE_READONLY);
-        }
-
-        bool ok = (attrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0
-            ? ExecutionNative.RemoveDirectoryW(extendedPath)
-            : ExecutionNative.DeleteFileW(extendedPath);
-
-        if (!ok)
-        {
-            var err = Marshal.GetLastWin32Error();
-            if (err is not (ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND))
-            {
-                throw new IOException(
-                    $"Failed to unlink reparse entry '{ExecutionNative.StripExtendedPrefix(extendedPath)}': Win32 error {err}.",
-                    new Win32Exception(err));
-            }
-        }
-    }
-
-    private static void DeleteRegularFile(string extendedPath)
-    {
-        using var handle = ExecutionNative.CreateFileW(extendedPath, ExecutionNative.DELETE_ACCESS | ExecutionNative.FILE_READ_ATTRIBUTES,
-            ExecutionNative.FILE_SHARE_READ | ExecutionNative.FILE_SHARE_WRITE, IntPtr.Zero, ExecutionNative.OPEN_EXISTING,
-            ExecutionNative.FILE_FLAG_OPEN_NO_RECALL | ExecutionNative.FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-        if (handle.IsInvalid)
-        {
-            var err = Marshal.GetLastWin32Error();
-            if (err is ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND) return;
-            throw new IOException($"Cannot open '{extendedPath}' for deletion.", new Win32Exception(err));
-        }
-
-        if (!ExecutionNative.GetFileInformationByHandle(handle, out var info) ||
-            (info.dwFileAttributes & (ExecutionNative.FILE_ATTRIBUTE_DIRECTORY | ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
-            ExecutionNative.IsCloudPlaceholderAttributes(info.dwFileAttributes) ||
-            !ExecutionNative.TryGetFinalPathName(handle, out var finalPath) ||
-            !string.Equals(finalPath, ExecutionNative.StripExtendedPrefix(extendedPath), StringComparison.OrdinalIgnoreCase))
-        {
-            throw new IOException($"Cannot verify regular file identity at '{extendedPath}'.");
-        }
-
-        // NTFS attributes are shared by all hard links. Ignore readonly only for the approved link's disposition.
-        var readOnly = (info.dwFileAttributes & ExecutionNative.FILE_ATTRIBUTE_READONLY) != 0;
-        var flags = readOnly ? ExecutionNative.FileDispositionDelete | ExecutionNative.FileDispositionIgnoreReadonlyAttribute : ExecutionNative.FileDispositionDelete;
-        var infoClass = readOnly ? ExecutionNative.FileDispositionInfoEx : ExecutionNative.FileDispositionInfo;
-        if (!ExecutionNative.SetFileInformationByHandle(handle, infoClass, in flags, sizeof(uint)))
-            throw new IOException($"Cannot delete '{extendedPath}'.", new Win32Exception(Marshal.GetLastWin32Error()));
-    }
-
-    private static void RemoveRegularDirectory(string extendedPath, uint attrs)
-    {
-        if ((attrs & ExecutionNative.FILE_ATTRIBUTE_READONLY) != 0)
-        {
-            ExecutionNative.SetFileAttributesW(extendedPath, attrs & ~ExecutionNative.FILE_ATTRIBUTE_READONLY);
-        }
-
-        if (!ExecutionNative.RemoveDirectoryW(extendedPath))
-        {
-            var err = Marshal.GetLastWin32Error();
-            if (err is not (ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND))
-            {
-                throw new IOException(
-                    $"Failed to remove directory '{ExecutionNative.StripExtendedPrefix(extendedPath)}': Win32 error {err}.",
-                    new Win32Exception(err));
-            }
-        }
-    }
 }

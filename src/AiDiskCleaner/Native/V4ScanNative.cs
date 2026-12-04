@@ -864,6 +864,52 @@ public static class V4ScanNative
         return gotStd || hasFileId;
     }
 
+    internal static bool ResolveAttributeTagFallback(
+        bool tagSucceeded,
+        int lastWin32Error,
+        uint tagAttributes,
+        uint tagReparseTag,
+        uint knownAttributes,
+        out uint attributes,
+        out uint reparseTag)
+    {
+        if (tagSucceeded)
+        {
+            attributes = tagAttributes;
+            reparseTag = tagReparseTag;
+            return true;
+        }
+
+        // FAT32/exFAT return ERROR_INVALID_PARAMETER (87), ERROR_NOT_SUPPORTED (50),
+        // or ERROR_INVALID_FUNCTION (1) for FileAttributeTagInfo because reparse tags do not exist there.
+        // Fail closed when a reparse attribute is set or the failure is an access/handle error.
+        if (lastWin32Error is 87 or 50 or 1 && (knownAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        {
+            attributes = knownAttributes;
+            reparseTag = 0u;
+            return true;
+        }
+
+        attributes = 0u;
+        reparseTag = 0u;
+        return false;
+    }
+
+    public static bool TryGetAttributeTagOrFallback(
+        SafeFileHandle handle,
+        uint knownAttributes,
+        out uint attributes,
+        out uint reparseTag)
+    {
+        if (GetFileAttributeTagInfo(handle, FileAttributeTagInfoClass, out var tag, (uint)Marshal.SizeOf<FileAttributeTagInfo>()))
+        {
+            return ResolveAttributeTagFallback(true, 0, tag.FileAttributes, tag.ReparseTag, knownAttributes, out attributes, out reparseTag);
+        }
+
+        int err = Marshal.GetLastWin32Error();
+        return ResolveAttributeTagFallback(false, err, 0u, 0u, knownAttributes, out attributes, out reparseTag);
+    }
+
     /// <summary>
     /// Reads physical on-disk compressed/sparse size via <c>GetCompressedFileSizeW</c>.
     /// Callers MUST NOT call this on unhydrated cloud placeholders without guarding first.

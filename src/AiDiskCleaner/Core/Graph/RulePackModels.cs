@@ -21,7 +21,8 @@ public sealed record RuleAnchors(
     [property: JsonPropertyName("contains")] IReadOnlyList<string>? Contains = null,
     [property: JsonPropertyName("envVars")] IReadOnlyList<string>? EnvVars = null,
     [property: JsonPropertyName("ownerProbeCommand")] string? OwnerProbeCommand = null,
-    [property: JsonPropertyName("registryUninstallPatterns")] IReadOnlyList<string>? RegistryUninstallPatterns = null);
+    [property: JsonPropertyName("registryUninstallPatterns")] IReadOnlyList<string>? RegistryUninstallPatterns = null,
+    [property: JsonPropertyName("requiresAppContext")] bool RequiresAppContext = false);
 
 /// <summary>
 /// Single declarative cleanup/protection rule within a rule pack.

@@ -68,7 +68,7 @@ public static class MessageTranslator
                         msgIndex,
                         partIndex,
                         targetProtocol,
-                        usedIds);
+                        usedIds, idRemap);
 
                     if (!string.IsNullOrEmpty(part.ToolCallId))
                     {
@@ -338,7 +338,7 @@ public static class MessageTranslator
             }
 
             // Fallback: sanitize orphan/unseen ToolResult ID safely for the target protocol.
-            var (sanitized, _) = NormalizeToolCallIds(part.ToolCallId, null, 0, 0, targetProtocol, usedIds);
+            var (sanitized, _) = NormalizeToolCallIds(part.ToolCallId, null, 0, 0, targetProtocol, usedIds, idRemap);
             idRemap[part.ToolCallId] = sanitized;
             return sanitized;
         }
@@ -366,7 +366,8 @@ public static class MessageTranslator
         int msgIndex,
         int partIndex,
         LlmWireProtocol targetProtocol,
-        HashSet<string> usedIds)
+        HashSet<string> usedIds,
+        Dictionary<string, string> idRemap)
     {
         string? callId = rawCallId;
         string? itemId = rawItemId;
@@ -396,7 +397,8 @@ public static class MessageTranslator
             callId = $"{prefix}_{msgIndex}_{partIndex}";
         }
 
-        string normalizedCallId = targetProtocol switch
+        string normalizedCallId = !string.IsNullOrEmpty(rawCallId) && idRemap.TryGetValue(rawCallId, out var mappedId)
+            ? mappedId : targetProtocol switch
         {
             LlmWireProtocol.AnthropicMessages => SanitizeId(callId, allowOnlySafeChars: true, maxLength: 64, usedIds),
             LlmWireProtocol.OpenAiCompletions => SanitizeId(callId, allowOnlySafeChars: false, maxLength: 64, usedIds),
@@ -439,12 +441,12 @@ public static class MessageTranslator
 
         // Only disambiguate if another distinct original string collided onto the same normalized ID
         // after truncation/sanitization; valid unique IDs are kept byte-identical.
-        if (needsChange && usedIds.Contains(cleaned))
+        int collision = 0;
+        while (!usedIds.Add(cleaned))
         {
-            cleaned = AppendHashSuffix(cleaned, candidate, maxLength);
+            cleaned = AppendHashSuffix(cleaned, candidate + "#" + collision++, maxLength);
         }
 
-        usedIds.Add(cleaned);
         return cleaned;
     }
 

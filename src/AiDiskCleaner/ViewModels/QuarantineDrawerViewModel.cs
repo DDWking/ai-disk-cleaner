@@ -21,6 +21,7 @@ public sealed class QuarantineDrawerViewModel : ObservableObject
     private readonly IQuarantineVaultService _vaultService;
     private readonly IUiDispatcher _dispatcher;
     private readonly Action? _onMutated;
+    private string? _driveLetter;
     private bool _isBusy;
     private string? _statusMessage;
 
@@ -29,7 +30,7 @@ public sealed class QuarantineDrawerViewModel : ObservableObject
         _vaultService = vaultService ?? throw new ArgumentNullException(nameof(vaultService));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _onMutated = onMutated;
-        RefreshCommand = new AsyncRelayCommand(() => RefreshAsync(), () => !IsBusy);
+        RefreshCommand = new AsyncRelayCommand(() => RefreshAsync(_driveLetter), () => !IsBusy);
         RestoreEntryCommand = new AsyncRelayCommand<QuarantineEntryViewModel>(RestoreAsync, entry => entry is not null && !IsBusy);
         PurgeEntryCommand = new AsyncRelayCommand<QuarantineEntryViewModel>(PurgeAsync, entry => entry is not null && !IsBusy);
         PurgeExpiredCommand = new AsyncRelayCommand(PurgeExpiredAsync, () => !IsBusy && Entries.Any(static entry => entry.IsExpired));
@@ -47,13 +48,18 @@ public sealed class QuarantineDrawerViewModel : ObservableObject
     public ICommand PurgeEntryCommand { get; }
     public ICommand PurgeExpiredCommand { get; }
 
-    public async Task RefreshAsync(string? driveLetter = null, CancellationToken ct = default)
+    public async Task RefreshAsync(string? driveLetter = null, CancellationToken ct = default, bool clearStatus = true)
     {
+        if (!string.IsNullOrWhiteSpace(driveLetter))
+        {
+            _driveLetter = driveLetter;
+        }
         IsBusy = true;
-        StatusMessage = null;
+        if (clearStatus) StatusMessage = null;
         try
         {
-            var rows = await _vaultService.ListActiveEntriesAsync(driveLetter, ct);
+            string? effectiveDrive = driveLetter ?? _driveLetter;
+            var rows = await Task.Run(() => _vaultService.ListActiveEntriesAsync(effectiveDrive, ct), ct);
             DateTimeOffset now = DateTimeOffset.UtcNow;
             var mapped = rows.Select(row => new QuarantineEntryViewModel(
                 row.TransactionId,
@@ -89,10 +95,10 @@ public sealed class QuarantineDrawerViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            bool restored = await _vaultService.RestoreFromQuarantineAsync(entry.TransactionId, entry.ItemHash, CancellationToken.None);
+            bool restored = await Task.Run(() => _vaultService.RestoreFromQuarantineAsync(entry.TransactionId, entry.ItemHash, CancellationToken.None));
             StatusMessage = restored ? "已恢复文件。" : "文件未能恢复，记录可能已变化。";
             if (restored) _onMutated?.Invoke();
-            await RefreshAsync();
+            await RefreshAsync(_driveLetter, clearStatus: false);
         }
         catch { StatusMessage = "恢复失败，原文件仍保留在隔离区。"; }
         finally { IsBusy = false; }
@@ -104,10 +110,10 @@ public sealed class QuarantineDrawerViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            long count = await _vaultService.PurgeExpiredOrSelectedAsync([(entry.TransactionId, entry.ItemHash)], false, CancellationToken.None);
+            long count = await Task.Run(() => _vaultService.PurgeExpiredOrSelectedAsync([(entry.TransactionId, entry.ItemHash)], false, CancellationToken.None));
             StatusMessage = count > 0 ? "已彻底删除所选文件。" : "所选记录未变化。";
             if (count > 0) _onMutated?.Invoke();
-            await RefreshAsync();
+            await RefreshAsync(_driveLetter, clearStatus: false);
         }
         catch { StatusMessage = "删除失败，隔离记录仍保留。"; }
         finally { IsBusy = false; }
@@ -115,13 +121,23 @@ public sealed class QuarantineDrawerViewModel : ObservableObject
 
     private async Task PurgeExpiredAsync()
     {
+        var expiredTargets = Entries
+            .Where(static entry => entry.IsExpired)
+            .Select(static entry => (entry.TransactionId, entry.ItemHash))
+            .ToArray();
+        if (expiredTargets.Length == 0)
+        {
+            StatusMessage = "当前磁盘没有到期文件需要清理。";
+            return;
+        }
+
         IsBusy = true;
         try
         {
-            long count = await _vaultService.PurgeExpiredOrSelectedAsync(null, true, CancellationToken.None);
+            long count = await Task.Run(() => _vaultService.PurgeExpiredOrSelectedAsync(expiredTargets, false, CancellationToken.None));
             StatusMessage = count > 0 ? $"已清理 {count} 项到期文件。" : "没有到期文件需要清理。";
             if (count > 0) _onMutated?.Invoke();
-            await RefreshAsync();
+            await RefreshAsync(_driveLetter, clearStatus: false);
         }
         catch { StatusMessage = "清理到期文件失败，请稍后重试。"; }
         finally { IsBusy = false; }

@@ -48,6 +48,12 @@ public sealed class Tier2DirectoryScanner
     {
         options ??= new Tier2ScanOptions();
         string normalizedRoot = ScanArena.NormalizeRootPath(rootPath);
+        using var rootChain = ScanPathSafety.OpenDirectory(normalizedRoot);
+        string? physicalDrive = V4ScanNative.ExtractDrivePrefix(normalizedRoot);
+        if (!string.Equals(physicalDrive, driveLetter.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+            || !V4ScanNative.TryGetVolumeInfo(physicalDrive + "\\", out var serial, out _)
+            || !serial.Equals(rootChain.VolumeSerial.ToString("X8"), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Tier-2 root handle does not belong to the requested volume.");
 
         if (bytesPerCluster <= 0)
         {
@@ -62,7 +68,7 @@ public sealed class Tier2DirectoryScanner
         long rootMtime = 0L;
         long rootAtime = 0L;
         uint rootAttrs = V4ScanNative.FILE_ATTRIBUTE_DIRECTORY;
-        ProbeRootMetadata(normalizedRoot, ref rootIdLow, ref rootIdHigh, ref rootMtime, ref rootAtime, ref rootAttrs);
+        ProbeRootMetadata(rootChain.RootHandle, ref rootIdLow, ref rootIdHigh, ref rootMtime, ref rootAtime, ref rootAttrs);
         int rootNodeIdx = arena.AddRootNode(rootIdLow, rootIdHigh, rootMtime, rootAtime, rootAttrs);
 
         var blocked = new ConcurrentBag<BlockedSubtreeNotice>();
@@ -531,19 +537,13 @@ public sealed class Tier2DirectoryScanner
     }
 
     private static void ProbeRootMetadata(
-        string rootPath,
+        SafeFileHandle handle,
         ref ulong fileIdLow,
         ref ulong fileIdHigh,
         ref long mtimeUtc,
         ref long atimeUtc,
         ref uint attrs)
     {
-        using SafeFileHandle handle = V4ScanNative.OpenMetadataHandle(rootPath, V4ScanNative.FILE_READ_ATTRIBUTES);
-        if (handle.IsInvalid)
-        {
-            return;
-        }
-
         if (V4ScanNative.GetFileIdInfo(handle, V4ScanNative.FileIdInfoClass, out var idInfo,
                 (uint)Marshal.SizeOf<V4ScanNative.FileIdInfo>()))
         {
