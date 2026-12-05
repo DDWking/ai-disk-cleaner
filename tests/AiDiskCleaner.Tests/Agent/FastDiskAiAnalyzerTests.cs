@@ -927,6 +927,242 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.Equal(u0.PrimaryPath, Assert.Single(keepOnlyResult.KeptItems).CanonicalPath);
     }
 
+    private sealed class Planner(Func<SemanticAggregationResult, IReadOnlyList<DiskOutlineNode>, DiskPartitionPlan> plan) : IDiskPartitionPlanner
+    {
+        public string Name => "offline-planner";
+        public int Calls { get; private set; }
+        public Task<DiskPartitionPlan> PlanAsync(SingleModelConfig modelConfig, SemanticAggregationResult aggregation,
+            IReadOnlyList<DiskOutlineNode> outline, string compactOutlineText, CancellationToken ct)
+        {
+            Calls++;
+            Assert.Equal(DiskOutlineBuilder.FormatCompactOutline(outline, aggregation), compactOutlineText);
+            return Task.FromResult(plan(aggregation, outline));
+        }
+    }
+
+    private static UnifiedLlmResponse KeepPack(UnifiedLlmRequest request) => Response(Call("commit_verdicts_batch",
+        new { verdicts = Array.Empty<BatchedAiVerdictProposal>(), keptUnitIds = Ids(request) }));
+
+    private static Model ApprovingModel(IEnumerable<SemanticUnit> units)
+    {
+        var lookup = units.ToDictionary(u => u.UnitId);
+        return Script(r =>
+        {
+            if (r.CanonicalToolsBlock0.Count > 0) return Commit(Ids(r).Select(id => Proposal(lookup[id])).ToArray());
+            using var doc = JsonDocument.Parse(Body(r));
+            return Reviews(doc.RootElement.GetProperty("proposals").EnumerateArray()
+                .Select(p => Approve(Proposal(lookup[p.GetProperty("unitId").GetString()!]))).ToArray());
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlannerKeepsAreExcludedFromPacksAndProtectOverlappingChildren(bool summarizedCluster)
+    {
+        var units = Enumerable.Range(0, 41).Select(n => Unit(n)).ToArray();
+        units[0] = Unit(0, path: @"D:\data\personal-archive");
+        units[1] = Unit(1, path: Path.Combine(units[0].PrimaryPath, "cache"));
+        units[2] = Unit(2, path: units[0].PrimaryPath + ".old");
+        if (summarizedCluster)
+        {
+            units[0] = units[0] with { Domain = SemanticUnitDomain.MicroOrphanCluster,
+                MemberPaths = Enumerable.Range(0, 17).Select(n => $@"D:\archives\retained-{n}").ToArray() };
+            units[1] = Unit(1, path: Path.Combine(units[0].MemberPaths[0], "cache"));
+            units[2] = Unit(2, path: Path.Combine(units[0].PrimaryPath, "independent"));
+        }
+        var planner = new Planner((aggregation, outline) =>
+        {
+            Assert.Equal(41, aggregation.AiUnits.Count);
+            Assert.Contains(outline, n => n.NodeId == units[0].UnitId);
+            return new([new(units[0].UnitId, PartitionDirectiveKind.SkipKeep, null, "个人档案应保留。")], Usage, false);
+        });
+        var model = ApprovingModel(units);
+        var channel = Channel.CreateUnbounded<AgentUiEvent>();
+
+        var result = await new FastDiskAiAnalyzer(model, planner: planner).AnalyzeAsync(Config, Snapshot(units), NoArenas, channel.Writer, default);
+
+        Assert.Equal(1, planner.Calls);
+        Assert.True(result.PlannerTriggered);
+        Assert.False(result.PlannerFellBack);
+        Assert.Equal(1, result.PlannerSkippedUnits);
+        Assert.Equal(0, result.PlannerExpandedDirs);
+        Assert.InRange(result.PlannerElapsedMs, 0, result.TotalElapsedMs);
+        var plannerKeep = Assert.Single(result.KeptItems, k => k.CanonicalPath == units[0].PrimaryPath);
+        Assert.StartsWith("个人档案应保留。", plannerKeep.ReasonProtected);
+        Assert.Equal(summarizedCluster ? KeepPathScope.EntityOnly : KeepPathScope.Subtree, plannerKeep.Scope);
+        Assert.Contains(result.KeptItems, k => k.CanonicalPath == units[1].PrimaryPath);
+        var sentIds = model.Requests.Where(r => r.CanonicalToolsBlock0.Count > 0).SelectMany(Ids).ToArray();
+        Assert.DoesNotContain(units[0].UnitId, sentIds);
+        Assert.DoesNotContain(units[1].UnitId, sentIds);
+        Assert.Equal(39, result.ApprovedCards.Count);
+        Assert.Contains(result.ApprovedCards, c => c.EntityId == units[2].UnitId);
+        Assert.Empty(result.RevokedCardIds);
+        Assert.Equal(Enumerable.Repeat(Usage, model.Requests.Count + 1).Aggregate(UnifiedTokenUsage.Zero, (sum, u) => sum.Add(u)), result.TotalUsage);
+        var events = new List<AgentUiEvent>();
+        while (channel.Reader.TryRead(out var item)) events.Add(item);
+        Assert.Equal(AgentUiEventKind.SessionStarted, events[0].Kind);
+        Assert.Equal("正在规划全盘分块结构…", events[0].Message);
+        Assert.Null(events[0].PartitionProgress);
+        Assert.DoesNotContain(events, e => e.Kind == AgentUiEventKind.SessionWarning);
+        var progress = events[^1].PartitionProgress!;
+        Assert.Equal(41, progress.TotalEntities);
+        Assert.Equal(progress.TotalEntities, progress.CompletedEntities);
+    }
+
+    [Fact]
+    public async Task PlannerExpansionExposesChildCacheToTheRealBatchedReviewer()
+    {
+        const string parentPath = @"D:\PlannerWorkspace";
+        string cachePath = Path.Combine(parentPath, "Cache");
+        var arena = new ScanArena("vol", "D:", parentPath);
+        int root = arena.AddRootNode();
+        long cacheBytes = 2L * 1024 * 1024 * 1024;
+        int Add(int parent, string name, bool directory, long bytes)
+        {
+            int slot = arena.GetOrAddFileSlot((ulong)arena.FileSlotCount + 20, 0, true, directory, bytes, bytes, 0, 0, 0,
+                directory ? UnifiedPathGuard.FileAttributeDirectory : 0, 0, 1, true, false, false, false);
+            return arena.AddTreeLink(parent, slot, name);
+        }
+        int cache = Add(root, "Cache", true, 0);
+        Add(cache, "generated.tmp", false, cacheBytes);
+        int source = Add(root, "Source", true, 0);
+        Add(source, "project.cs", false, 4 * cacheBytes);
+        arena.ComputeRollups();
+        var parent = Unit(0, SemanticUnitDomain.DevEnvAndVirtualDisk, parentPath);
+        parent = parent with
+        {
+            AllocatedBytes = 5 * cacheBytes, ExclusiveFreeableBytes = 5 * cacheBytes, HardlinkSharedBytes = 0,
+            Dossier = parent.Dossier with { AllocatedBytes = 5 * cacheBytes, ExclusiveFreeableBytes = 5 * cacheBytes,
+                FileCount = 2, DirCount = 2, TopExtensions = [(".cs", 0.8), (".tmp", 0.2)] },
+        };
+        var snapshot = Snapshot(Enumerable.Range(1, 40).Select(n => Unit(n)).Prepend(parent).ToArray());
+        var arenas = new Dictionary<string, ScanArena> { [arena.VolumeSerial] = arena };
+        Model CacheAwareModel() => Script(r =>
+        {
+            if (r.CanonicalToolsBlock0.Count == 0)
+            {
+                using var doc = JsonDocument.Parse(Body(r));
+                var proposal = Assert.Single(doc.RootElement.GetProperty("proposals").EnumerateArray());
+                Assert.Equal(cachePath, Assert.Single(proposal.GetProperty("targetPaths").EnumerateArray()).GetString());
+                return Reviews(new BatchedUnitReviewVerdict(proposal.GetProperty("unitId").GetString()!, true, RiskTier.T1SafeRegenerable,
+                    ExecutorAction.DirectDelete, [cachePath], "已核实可再生的缓存。"));
+            }
+            var rows = Regex.Matches(Body(r), @"unitId: ([^\r\n]+)\r?\n路径: ([^\r\n]+)").Cast<Match>()
+                .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+            Assert.Equal(Ids(r).Length, rows.Count);
+            var cacheRow = rows.SingleOrDefault(p => p.Value == cachePath);
+            BatchedAiVerdictProposal[] proposals = cacheRow.Key is null ? [] :
+                [new(cacheRow.Key, "clean", "开发缓存", "缓存可重新生成。", "下次使用时重新生成。", null,
+                    ExecutorAction.DirectDelete, [cachePath], ["缓存与源码已分开核对。"])];
+            return Response(Call("commit_verdicts_batch", new { verdicts = proposals,
+                keptUnitIds = rows.Where(p => p.Value != cachePath).Select(p => p.Key) }));
+        });
+        var baselineModel = CacheAwareModel();
+        var baseline = await new FastDiskAiAnalyzer(baselineModel, enablePlanner: false).AnalyzeAsync(Config, snapshot, arenas, null, default);
+        Assert.Empty(baseline.ApprovedCards);
+        Assert.Contains(baselineModel.Requests.SelectMany(Ids), id => id == parent.UnitId);
+        var planner = new Planner((_, outline) =>
+        {
+            Assert.True(Assert.Single(outline, n => n.NodeId == parent.UnitId).CanExpand);
+            return new([new(parent.UnitId, PartitionDirectiveKind.ExpandSubtree, "开发", null)], Usage, false);
+        });
+        var model = CacheAwareModel();
+        var channel = Channel.CreateUnbounded<AgentUiEvent>();
+
+        var result = await new FastDiskAiAnalyzer(model, planner: planner).AnalyzeAsync(Config, snapshot, arenas, channel.Writer, default);
+
+        var card = Assert.Single(result.ApprovedCards);
+        Assert.Equal(cachePath, Assert.Single(card.TargetPaths));
+        Assert.NotEqual(parent.UnitId, card.EntityId);
+        Assert.Equal(cacheBytes, card.TotalAllocatedBytes);
+        Assert.True(card.PassedRedTeamReview);
+        Assert.False(card.IsSelectedInBasket);
+        Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, card.ScanId, card.RecommendedAction, card.TargetPaths, null, card.ActionOptionsJson));
+        Assert.Single(model.Requests, r => r.CanonicalToolsBlock0.Count == 0);
+        Assert.DoesNotContain(parent.UnitId, model.Requests.Where(r => r.CanonicalToolsBlock0.Count > 0).SelectMany(Ids));
+        Assert.Contains(result.KeptItems, k => k.CanonicalPath == Path.Combine(parentPath, "Source"));
+        Assert.True(result.PlannerTriggered);
+        Assert.False(result.PlannerFellBack);
+        Assert.Equal(1, result.PlannerExpandedDirs);
+        Assert.Equal(0, result.PlannerSkippedUnits);
+        AgentPartitionProgress? lastProgress = null;
+        while (channel.Reader.TryRead(out var item)) lastProgress = item.PartitionProgress ?? lastProgress;
+        Assert.Equal(42, lastProgress!.TotalEntities);
+        Assert.Equal(lastProgress.TotalEntities, lastProgress.CompletedEntities);
+    }
+
+    [Fact]
+    public async Task PlannerTagsColocateRelatedUnitsWithoutMixingDomainsOrSplittingThemForWarmup()
+    {
+        var units = Enumerable.Range(0, 70).Select(n => Unit(n, n < 8 ? SemanticUnitDomain.AppDataOrphan : SemanticUnitDomain.DevEnvAndVirtualDisk)).ToArray();
+        var tagged = units.Take(8).Append(units[^1]).ToArray();
+        var planner = new Planner((_, _) => new(tagged.Select(u => new PartitionDirective(u.UnitId,
+            PartitionDirectiveKind.GroupBatch, "相关目录", null)).ToArray(), Usage, false));
+        var model = Script(KeepPack);
+
+        var result = await new FastDiskAiAnalyzer(model, planner: planner).AnalyzeAsync(Config, Snapshot(units), NoArenas, null, default);
+
+        var packs = model.Requests.Select(Ids).ToArray();
+        Assert.True(packs.Length > 4);
+        Assert.Equal(units.Take(8).Select(u => u.UnitId).Order(), packs[0].Order());
+        Assert.Equal(units[^1].UnitId, Assert.Single(Assert.Single(packs, p => p.Contains(units[^1].UnitId))));
+        Assert.Equal(units.Select(u => u.UnitId).Order(), packs.SelectMany(p => p).Order());
+        var lookup = units.ToDictionary(u => u.UnitId);
+        Assert.All(packs, p => { Assert.InRange(p.Length, 1, 15); Assert.Single(p.Select(id => lookup[id].Domain).Distinct()); });
+        Assert.Equal(70, result.KeptItems.Count);
+        Assert.Equal(0, result.PlannerSkippedUnits);
+        Assert.Equal(0, result.PlannerExpandedDirs);
+        Assert.All(units, u => Assert.Null(u.PlannerBatchTag));
+    }
+
+    [Fact]
+    public async Task PlannerFallbackPreservesDeterministicPacksWarmupAndRedTeamApprovals()
+    {
+        var units = Enumerable.Range(0, 72).Select(n => Unit(n)).ToArray();
+        var planner = new Planner((_, _) => new([new(units[0].UnitId, PartitionDirectiveKind.SkipKeep, null, null)],
+            Usage, FellBackToDeterministic: true, FallbackReason: "Protocol/invalid_response"));
+        var baselineModel = ApprovingModel(units);
+        var baseline = await new FastDiskAiAnalyzer(baselineModel, enablePlanner: false).AnalyzeAsync(Config, Snapshot(units), NoArenas, null, default);
+        var model = ApprovingModel(units);
+
+        var result = await new FastDiskAiAnalyzer(model, planner: planner).AnalyzeAsync(Config, Snapshot(units), NoArenas, null, default);
+
+        Assert.True(result.PlannerTriggered);
+        Assert.True(result.PlannerFellBack);
+        Assert.Equal(0, result.PlannerSkippedUnits);
+        Assert.Equal(0, result.PlannerExpandedDirs);
+        Assert.Equal(72, result.ApprovedCards.Count);
+        Assert.Equal(baseline.ApprovedCards.Select(c => c.EntityId).Order(), result.ApprovedCards.Select(c => c.EntityId).Order());
+        Assert.All(result.ApprovedCards, c => Assert.True(c.PassedRedTeamReview));
+        Assert.Empty(result.KeptItems);
+        Assert.Empty(result.RevokedCardIds);
+        Assert.Equal(baseline.TotalUsage.Add(Usage), result.TotalUsage);
+        Assert.Equal(baseline.TotalPacks, result.TotalPacks);
+        Assert.Equal(result.TotalPacks, result.CompletedPacks);
+        var packs = model.Requests.Where(r => r.CanonicalToolsBlock0.Count > 0).Select(Ids).ToArray();
+        Assert.Equal(2, packs[0].Length);
+        Assert.Equal(baselineModel.Requests.Where(r => r.CanonicalToolsBlock0.Count > 0).Select(r => string.Join(',', Ids(r))),
+            packs.Select(p => string.Join(',', p)));
+    }
+
+    [Fact]
+    public async Task DefaultPlannerFallsBackGracefullyWithAnExistingExplorationOnlyFake()
+    {
+        var units = Enumerable.Range(0, 41).Select(n => Unit(n)).ToArray();
+        var model = ApprovingModel(units);
+
+        var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(units), NoArenas, null, default);
+
+        Assert.True(result.PlannerTriggered);
+        Assert.True(result.PlannerFellBack);
+        Assert.Single(model.Requests, r => r.CanonicalToolsBlock0.Count == 1 && r.CanonicalToolsBlock0[0].Name == "submit_partition_plan");
+        Assert.Equal(41, result.ApprovedCards.Count);
+        Assert.Empty(result.KeptItems);
+        Assert.Equal(result.TotalPacks, result.CompletedPacks);
+        Assert.Equal(Enumerable.Repeat(Usage, model.Requests.Count).Aggregate(UnifiedTokenUsage.Zero, (sum, u) => sum.Add(u)), result.TotalUsage);
+    }
+
     [Fact]
     public async Task RealCDriveLiveMagpieAiBenchmark()
     {
@@ -972,7 +1208,8 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             long aggMs = aggSw.ElapsedMilliseconds;
             trace.Enqueue($"[+{totalClock.ElapsedMilliseconds}ms] Aggregated({driveRoot}): OfflineT1={aggregation.OfflineT1Cards.Count} RawUnits={aggregation.RawZone2And3CountBeforeCap} AiUnits={aggregation.AiUnits.Count} ScanMs={scanMs} AggMs={aggMs}");
 
-            var analyzer = new FastDiskAiAnalyzer(client, catalogStore: store, maxConcurrency: 16, maxTurnsPerPack: 2);
+            bool enablePlanner = Environment.GetEnvironmentVariable("DASHAOHUO_DISABLE_PLANNER") != "1";
+            var analyzer = new FastDiskAiAnalyzer(client, catalogStore: store, maxConcurrency: 16, maxTurnsPerPack: 2, enablePlanner: enablePlanner);
             var liveArenas = new Dictionary<string, ScanArena>(StringComparer.OrdinalIgnoreCase)
             {
                 [scan.Arena.VolumeSerial] = scan.Arena,
@@ -1041,6 +1278,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
                 $"BENCH_AI_METRICS: Drive={driveRoot}; ModelId={config.ModelId}; ProbeProtocol={probe.ResolvedProtocol}; ProbeMs={probe.LatencyMs}; ScanMs={scanMs}; AggregateMs={aggMs}; " +
                 $"OfflineT1Cards={aggregation.OfflineT1Cards.Count}; RawUnits={aggregation.RawZone2And3CountBeforeCap}; AiUnits={aggregation.AiUnits.Count}; DirectUnits={directUnits.Length}; OverflowUnits={overflowUnits.Length}; " +
                 $"UnknownBytes={unknownBytes}; DirectBytes={directBytes}; OverflowBytes={overflowBytes}; DirectCoverage={directCoverage:F6}; " +
+                $"PlannerTriggered={result.PlannerTriggered}; PlannerFellBack={result.PlannerFellBack}; PlannerMs={result.PlannerElapsedMs}; PlannerSkipped={result.PlannerSkippedUnits}; PlannerExpanded={result.PlannerExpandedDirs}; " +
                 $"TotalPacks={result.TotalPacks}; CompletedPacks={result.CompletedPacks}; WarningCount={warningCount}; PeakConcurrency={result.PeakObservedConcurrency}; " +
                 $"FirstCardLatencyMs={result.FirstCardLatencyMs}; TotalAiElapsedMs={result.TotalElapsedMs}; ApprovedAiCards={result.ApprovedCards.Count}; ApprovedBytes={approvedBytes}; " +
                 $"StreamedEvents={streamedCount}; RevokedEvents={revokedEventsCount}; KeptItems={result.KeptItems.Count}; RevokedCards={result.RevokedCardIds.Count}; " +

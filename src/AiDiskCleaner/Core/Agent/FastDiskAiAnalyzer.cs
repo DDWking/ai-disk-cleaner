@@ -61,13 +61,15 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
     private readonly int _maxConcurrency;
     private readonly int _maxTurnsPerPack;
     private readonly bool _useFastTriageMode;
+    private readonly IDiskPartitionPlanner? _planner;
 
     // StrConv needs code page 936 even when a pack completes without sampling a file.
     static FastDiskAiAnalyzer() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
     public FastDiskAiAnalyzer(IUnifiedLlmClient llmClient, IBatchedPlanReviewer? reviewer = null,
         IUnifiedPathGuard? pathGuard = null, OutboundContentFirewall? firewall = null, SqliteCatalogStore? catalogStore = null,
-        int maxConcurrency = 16, int maxTurnsPerPack = 4, LlmRateGate? sharedRateGate = null, bool useFastTriageMode = true)
+        int maxConcurrency = 16, int maxTurnsPerPack = 4, LlmRateGate? sharedRateGate = null, bool useFastTriageMode = true,
+        IDiskPartitionPlanner? planner = null, bool enablePlanner = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTurnsPerPack);
         _client = llmClient ?? throw new ArgumentNullException(nameof(llmClient));
@@ -79,6 +81,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         _maxConcurrency = Math.Clamp(maxConcurrency, 1, 24);
         _maxTurnsPerPack = maxTurnsPerPack;
         _useFastTriageMode = useFastTriageMode;
+        _planner = enablePlanner ? planner ?? new DiskPartitionPlanner(llmClient) : null;
     }
 
     public string Name => nameof(FastDiskAiAnalyzer);
@@ -94,12 +97,42 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         var keptEntityPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in aggregation.ProtectedItems) Remember(item);
         var persisted = BatchedRedTeamReviewer.ReadKeeps(_catalogStore);
-        var protectedTrees = new WindowsPathOverlapIndex(persisted.Concat(keptItems.Values.Where(k => k.Scope == KeepPathScope.Subtree).Select(k => k.CanonicalPath)));
+        keptOverlapPaths.UnionWith(persisted);
+        keptOverlapPaths.UnionWith(keptItems.Values.Where(k => k.Scope == KeepPathScope.Subtree).Select(k => k.CanonicalPath));
+        var totalUsage = UnifiedTokenUsage.Zero;
+        IReadOnlyList<SemanticUnit> plannedUnits = aggregation.AiUnits;
+        bool plannerTriggered = _planner is not null && aggregation.AiUnits.Count > 40 && !string.IsNullOrWhiteSpace(modelConfig.ModelId);
+        bool plannerFellBack = false;
+        long plannerElapsedMs = 0;
+        int plannerSkipped = 0, plannerExpanded = 0;
+        if (plannerTriggered)
+        {
+            if (uiEvents is not null) await uiEvents.WriteAsync(new AgentUiEvent(AgentUiEventKind.SessionStarted,
+                "disk-planner", "正在规划全盘分块结构…"), ct).ConfigureAwait(false);
+            var plannerClock = Stopwatch.StartNew();
+            var outline = DiskOutlineBuilder.BuildCompressedOutline(aggregation);
+            var plan = await _planner!.PlanAsync(modelConfig, aggregation, outline,
+                DiskOutlineBuilder.FormatCompactOutline(outline, aggregation), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            totalUsage = totalUsage.Add(plan.Usage);
+            plannerFellBack = plan.FellBackToDeterministic;
+            if (!plannerFellBack)
+            {
+                var applied = DiskOutlineBuilder.ApplyPartitionPlan(aggregation, liveArenas, plan, keptOverlapPaths);
+                plannedUnits = applied.Units;
+                foreach (var item in applied.PlannerKeptItems) Remember(item);
+                keptOverlapPaths.UnionWith(applied.PlannerKeepOverlapPaths);
+                plannerSkipped = applied.SkippedUnitCount;
+                plannerExpanded = applied.ExpandedDirectoryCount;
+            }
+            plannerElapsedMs = plannerClock.ElapsedMilliseconds;
+        }
+        var protectedTrees = new WindowsPathOverlapIndex(keptOverlapPaths);
         var protectedEntities = new WindowsPathOverlapIndex(keptItems.Values.Where(k => k.Scope == KeepPathScope.EntityOnly).Select(k => k.CanonicalPath));
         var eligible = new List<SemanticUnit>();
         var arenas = liveArenas.Values.OrderByDescending(a => a.RootCanonicalPath.Length).ToArray();
         PathGuardVerdict Evaluate(string path) => EvaluatePath(path, arenas);
-        foreach (var unit in aggregation.AiUnits)
+        foreach (var unit in plannedUnits)
         {
             ct.ThrowIfCancellationRequested();
             var members = new List<string>();
@@ -142,8 +175,8 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         var approved = new Dictionary<string, DecisionCardV2>(StringComparer.Ordinal);
         var revoked = new List<string>();
         var offlineTargets = new WindowsPathOverlapIndex(aggregation.OfflineT1Cards.SelectMany(c => c.TargetPaths));
-        var totalUsage = UnifiedTokenUsage.Zero;
-        int completedUnits = aggregation.AiUnits.Count - eligible.Count, completedPacks = 0, active = 0, peak = 0;
+        int totalUnits = plannedUnits.Count + plannerSkipped;
+        int completedUnits = totalUnits - eligible.Count, completedPacks = 0, active = 0, peak = 0;
         long? firstCardMs = null;
         using var _commitBarrierLock = new SemaphoreSlim(1, 1);
         if (packs.Count > 0)
@@ -181,7 +214,8 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         }
         op.Done($"approved={approved.Count} kept={keptItems.Count} revoked={revoked.Count} tokens={(long)totalUsage.InputTokens + totalUsage.OutputTokens}", approved.Count);
         return new FastAiAnalysisResult(aggregation.ScanId, approved.Values.ToArray(), keptItems.Values.ToArray(), revoked,
-            totalUsage, packs.Count, completedPacks, peak, firstCardMs ?? 0, clock.ElapsedMilliseconds);
+            totalUsage, packs.Count, completedPacks, peak, firstCardMs ?? 0, clock.ElapsedMilliseconds,
+            plannerTriggered, plannerFellBack, plannerElapsedMs, plannerSkipped, plannerExpanded);
 
         void Remember(KeptTrustItem item)
         {
@@ -273,7 +307,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                     completedPacks++;
                     if (uiEvents is not null) await uiEvents.WriteAsync(new AgentUiEvent(AgentUiEventKind.PartitionProgress, id,
                         $"已完成 {completedPacks}/{packs.Count} 批。", CumulativeUsage: totalUsage,
-                        PartitionProgress: new(completedUnits, aggregation.AiUnits.Count, completedPacks, packs.Count, _rateGate.MaxConcurrency)), ct).ConfigureAwait(false);
+                        PartitionProgress: new(completedUnits, totalUnits, completedPacks, packs.Count, _rateGate.MaxConcurrency)), ct).ConfigureAwait(false);
                 }
                 finally { _commitBarrierLock.Release(); }
             }
@@ -290,7 +324,8 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
     private static List<SemanticUnit[]> MakePacks(IEnumerable<SemanticUnit> units)
     {
         var packs = new List<SemanticUnit[]>();
-        foreach (var domain in units.GroupBy(u => u.Domain).OrderBy(g => g.Key))
+        foreach (var domain in units.GroupBy(u => (Batch: u.PlannerBatchTag is { } tag ? $"batch:{tag}" : null, u.Domain))
+            .OrderBy(g => g.Key.Domain).ThenBy(g => g.Key.Batch, StringComparer.Ordinal))
         {
             var ordered = domain.OrderByDescending(u => u.AllocatedBytes).ThenBy(u => u.UnitId, StringComparer.Ordinal).ToArray();
             int count = Math.Max((ordered.Length + 14) / 15, (ordered.Length + 6) / 12);
@@ -301,7 +336,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                 offset += size;
             }
         }
-        if (packs.Count > 4 && packs[0].Length > 6)
+        if (packs.Count > 4 && packs[0].Length > 6 && packs[0].All(u => u.PlannerBatchTag is null))
         {
             var first = packs[0];
             packs[0] = first[..2];

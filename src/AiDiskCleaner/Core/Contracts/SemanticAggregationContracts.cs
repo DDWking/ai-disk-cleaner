@@ -158,6 +158,16 @@ public sealed record DiskPartitionPlan(
     IReadOnlyList<PartitionDirective> Directives, UnifiedTokenUsage Usage,
     bool FellBackToDeterministic, string? FallbackReason = null);
 
+public interface IDiskPartitionPlanner : INamed
+{
+    Task<DiskPartitionPlan> PlanAsync(
+        SingleModelConfig modelConfig,
+        SemanticAggregationResult aggregation,
+        IReadOnlyList<DiskOutlineNode> outline,
+        string compactOutlineText,
+        CancellationToken ct);
+}
+
 public sealed record AppliedPartitionPlanResult(
     IReadOnlyList<SemanticUnit> Units, IReadOnlyList<KeptTrustItem> PlannerKeptItems,
     IReadOnlyList<string> PlannerKeepOverlapPaths, int SkippedUnitCount, int ExpandedDirectoryCount);
@@ -256,7 +266,12 @@ public sealed record FastAiAnalysisResult(
     int CompletedPacks,
     int PeakObservedConcurrency,
     long FirstCardLatencyMs,
-    long TotalElapsedMs);
+    long TotalElapsedMs,
+    bool PlannerTriggered = false,
+    bool PlannerFellBack = false,
+    long PlannerElapsedMs = 0,
+    int PlannerSkippedUnits = 0,
+    int PlannerExpandedDirs = 0);
 
 /// <summary>
 /// High-concurrency Chinese AI disk analysis contract (Slice 3).
