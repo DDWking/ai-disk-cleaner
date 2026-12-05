@@ -1164,6 +1164,40 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task PlannerReceivesTopSixtyOutlineNodesOnLargeAggregations()
+    {
+        var units = Enumerable.Range(1, 85).Select(n =>
+        {
+            var baseUnit = Unit(n);
+            long bytes = n * 10L * 1024 * 1024;
+            return baseUnit with
+            {
+                AllocatedBytes = bytes,
+                ExclusiveFreeableBytes = bytes,
+                Dossier = baseUnit.Dossier with { AllocatedBytes = bytes, ExclusiveFreeableBytes = bytes },
+            };
+        }).ToArray();
+        IReadOnlyList<DiskOutlineNode>? capturedOutline = null;
+        var planner = new Planner((_, outline) =>
+        {
+            capturedOutline = outline;
+            return new([], Usage, false);
+        });
+
+        var result = await new FastDiskAiAnalyzer(Script(KeepPack), planner: planner).AnalyzeAsync(
+            Config, Snapshot(units), NoArenas, null, default);
+
+        Assert.Equal(1, planner.Calls);
+        Assert.NotNull(capturedOutline);
+        Assert.Equal(60, capturedOutline!.Count);
+        Assert.Equal(units.OrderByDescending(u => u.AllocatedBytes).Take(60).Select(u => u.UnitId),
+            capturedOutline.Select(n => n.NodeId));
+        Assert.True(result.PlannerTriggered);
+        Assert.False(result.PlannerFellBack);
+        Assert.Equal(85, result.KeptItems.Count);
+    }
+
+    [Fact]
     public async Task RealCDriveLiveMagpieAiBenchmark()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("DASHAOHUO_RUN_REAL_AI_BENCH"), "1", StringComparison.Ordinal))

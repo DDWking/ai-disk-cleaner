@@ -110,7 +110,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
             if (uiEvents is not null) await uiEvents.WriteAsync(new AgentUiEvent(AgentUiEventKind.SessionStarted,
                 "disk-planner", "正在规划全盘分块结构…"), ct).ConfigureAwait(false);
             var plannerClock = Stopwatch.StartNew();
-            var outline = DiskOutlineBuilder.BuildCompressedOutline(aggregation);
+            var outline = DiskOutlineBuilder.BuildCompressedOutline(aggregation, maxNodes: 60);
             var plan = await _planner!.PlanAsync(modelConfig, aggregation, outline,
                 DiskOutlineBuilder.FormatCompactOutline(outline, aggregation), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
