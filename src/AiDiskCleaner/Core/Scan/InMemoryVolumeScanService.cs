@@ -47,86 +47,99 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
             ct.ThrowIfCancellationRequested();
 
             string root = ScanArena.NormalizeRootPath(driveLetterOrRoot);
-            if (!Directory.Exists(root))
-                throw new DirectoryNotFoundException($"Scan root does not exist: {root}");
-            using var rootChain = ScanPathSafety.OpenDirectory(root);
-            string drive = V4ScanNative.ExtractDrivePrefix(root) ?? "UNKNOWN:";
-            string driveRoot = drive.Length == 2 && drive[1] == ':' ? drive + "\\" : root;
-            bool fullDrive = drive.Length == 2 && string.Equals(root, driveRoot, StringComparison.OrdinalIgnoreCase);
-            bool haveVolumeInfo = V4ScanNative.TryGetVolumeInfo(driveRoot, out string serialHex, out string fsType);
-            if (haveVolumeInfo && !serialHex.Equals(rootChain.VolumeSerial.ToString("X8"), StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Scan root handle does not belong to the reported volume.");
-            string baseSerial = $"{drive[0]}-{rootChain.VolumeSerial:X8}";
-            string volumeSerial = fullDrive ? baseSerial : $"{baseSerial}:SCOPE:{ComputeStableHexHash(root)}";
-            bool isNtfs = string.Equals(fsType, "NTFS", StringComparison.OrdinalIgnoreCase);
-            V4ScanNative.TryGetDiskSpaceAndClusterSize(root, out long totalCapacity, out long totalUsed, out long freeBytes, out int bytesPerCluster);
-            string scanId = $"scan_{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}_{Guid.NewGuid():N}";
-
-            if (fullDrive && isNtfs)
+            var snapshotResult = await Task.Run(() =>
             {
-                V4ScanNative.TryEnableBackupPrivilege();
-                using SafeFileHandle volumeHandle = OpenVolumeReadHandle(drive);
-                if (!volumeHandle.IsInvalid && V4ScanNative.TryQueryNtfsVolumeData(volumeHandle, out var ntfs))
-                {
-                    ScanArena? arena = null;
-                    try
-                    {
-                        progress?.Report($"正在读取 {drive} 磁盘索引…");
-                        arena = await Task.Run(
-                            () => ScanMftPrivileged(volumeHandle, ntfs, volumeSerial, drive, root, progress, ct), ct)
-                            .ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
-                    {
-                        AppLog.Warn("Scan", $"MFT scan fallback for {drive}: {ex.GetType().Name}");
-                        progress?.Report("高速索引暂不可用，正在切换目录扫描…");
-                    }
+                if (!Directory.Exists(root))
+                    throw new DirectoryNotFoundException($"Scan root does not exist: {root}");
+                using var rootChain = ScanPathSafety.OpenDirectory(root);
+                string drive = V4ScanNative.ExtractDrivePrefix(root) ?? "UNKNOWN:";
+                string driveRoot = drive.Length == 2 && drive[1] == ':' ? drive + "\\" : root;
+                bool fullDrive = drive.Length == 2 && string.Equals(root, driveRoot, StringComparison.OrdinalIgnoreCase);
+                bool haveVolumeInfo = V4ScanNative.TryGetVolumeInfo(driveRoot, out string serialHex, out string fsType);
+                if (haveVolumeInfo && !serialHex.Equals(rootChain.VolumeSerial.ToString("X8"), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Scan root handle does not belong to the reported volume.");
+                string baseSerial = $"{drive[0]}-{rootChain.VolumeSerial:X8}";
+                string volumeSerial = fullDrive ? baseSerial : $"{baseSerial}:SCOPE:{ComputeStableHexHash(root)}";
+                bool isNtfs = string.Equals(fsType, "NTFS", StringComparison.OrdinalIgnoreCase);
+                V4ScanNative.TryGetDiskSpaceAndClusterSize(root, out long totalCapacity, out long totalUsed, out long freeBytes, out int bytesPerCluster);
+                string scanId = $"scan_{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}_{Guid.NewGuid():N}";
 
-                    if (arena is not null)
+                // Evict all prior cached volume arenas before allocating new MFT/Tier-2 structures
+                // so peak resident memory remains bounded to at most one active volume scan.
+                if (EvictLiveArenas() > 0)
+                {
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                }
+
+                if (fullDrive && isNtfs)
+                {
+                    V4ScanNative.TryEnableBackupPrivilege();
+                    using SafeFileHandle volumeHandle = OpenVolumeReadHandle(drive);
+                    if (!volumeHandle.IsInvalid && V4ScanNative.TryQueryNtfsVolumeData(volumeHandle, out var ntfs))
                     {
-                        if (ntfs.TotalClusters > 0 && ntfs.BytesPerCluster > 0)
+                        ScanArena? arena = null;
+                        try
                         {
-                            long ntfsCapacity = ntfs.TotalClusters * (long)ntfs.BytesPerCluster;
-                            long ntfsFree = Math.Max(0L, ntfs.FreeClusters) * ntfs.BytesPerCluster;
-                            if (ntfsCapacity > 0)
-                            {
-                                totalCapacity = ntfsCapacity;
-                                freeBytes = Math.Min(ntfsFree, ntfsCapacity);
-                                totalUsed = Math.Max(0L, totalCapacity - freeBytes);
-                            }
+                            progress?.Report($"正在读取 {drive} 磁盘索引…");
+                            arena = ScanMftPrivileged(volumeHandle, ntfs, volumeSerial, drive, root, progress, ct);
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+                        {
+                            AppLog.Warn("Scan", $"MFT scan fallback for {drive}: {ex.GetType().Name}");
+                            progress?.Report("高速索引暂不可用，正在切换目录扫描…");
                         }
 
-                        long reserved = Math.Max(0L, ntfs.TotalReserved) * ntfs.BytesPerCluster;
-                        var reconciliation = arena.BuildReconciliation(totalCapacity, totalUsed, freeBytes, reserved);
-                        DateTimeOffset scannedAt = DateTimeOffset.UtcNow;
-                        var snapshot = new VolumeScanSnapshot(scanId, reconciliation, fsType, ScanTierMode.MftPrivileged,
-                            0, 0, scannedAt, arena.BuildRootAndTopNodes(i => i, 64), Array.Empty<BlockedSubtreeNotice>());
-                        var result = new InMemoryVolumeScanResult(snapshot, arena);
-                        _liveSessions[volumeSerial] = new VolumeLiveSession(snapshot, arena);
-                        await SaveVolumeSummaryAsync(reconciliation, fsType, scannedAt, ct).ConfigureAwait(false);
-                        progress?.Report($"已完成 {drive} 索引扫描，共载入 {arena.NodeCount:N0} 个位置。");
-                        op.Done($"drive={drive} fs={fsType} tier=MftPrivileged nodes={arena.NodeCount} blocked=0", arena.NodeCount);
-                        return result;
+                        if (arena is not null)
+                        {
+                            if (ntfs.TotalClusters > 0 && ntfs.BytesPerCluster > 0)
+                            {
+                                long ntfsCapacity = ntfs.TotalClusters * (long)ntfs.BytesPerCluster;
+                                long ntfsFree = Math.Max(0L, ntfs.FreeClusters) * ntfs.BytesPerCluster;
+                                if (ntfsCapacity > 0)
+                                {
+                                    totalCapacity = ntfsCapacity;
+                                    freeBytes = Math.Min(ntfsFree, ntfsCapacity);
+                                    totalUsed = Math.Max(0L, totalCapacity - freeBytes);
+                                }
+                            }
+
+                            long reserved = Math.Max(0L, ntfs.TotalReserved) * ntfs.BytesPerCluster;
+                            var reconciliation = arena.BuildReconciliation(totalCapacity, totalUsed, freeBytes, reserved);
+                            DateTimeOffset scannedAt = DateTimeOffset.UtcNow;
+                            var snapshot = new VolumeScanSnapshot(scanId, reconciliation, fsType, ScanTierMode.MftPrivileged,
+                                0, 0, scannedAt, arena.BuildRootAndTopNodes(i => i, 64), Array.Empty<BlockedSubtreeNotice>());
+                            var result = new InMemoryVolumeScanResult(snapshot, arena);
+                            _liveSessions[volumeSerial] = new VolumeLiveSession(snapshot, arena);
+                            return (Result: result, Reconciliation: reconciliation, FsType: fsType, ScannedAt: scannedAt,
+                                DoneMessage: $"已完成 {drive} 索引扫描，共载入 {arena.NodeCount:N0} 个位置。",
+                                LogSummary: $"drive={drive} fs={fsType} tier=MftPrivileged nodes={arena.NodeCount} blocked=0",
+                                NodeCount: arena.NodeCount);
+                        }
                     }
                 }
-            }
 
-            progress?.Report($"正在扫描 {root} 目录结构…");
-            Tier2ScanResult tier2 = await Task.Run(
-                () => _tier2Scanner.Scan(root, volumeSerial, drive, _tier2Options, progress, ct, bytesPerCluster, isNtfs), ct)
-                .ConfigureAwait(false);
-            var tier2Reconciliation = tier2.Arena.BuildReconciliation(totalCapacity, totalUsed, freeBytes);
-            DateTimeOffset tier2ScannedAt = DateTimeOffset.UtcNow;
-            var tier2Snapshot = new VolumeScanSnapshot(scanId, tier2Reconciliation, fsType,
-                ScanTierMode.NtQueryDirectoryFallback, 0, 0, tier2ScannedAt,
-                tier2.Arena.BuildRootAndTopNodes(i => i, 64), tier2.BlockedSubtrees);
-            var tier2Result = new InMemoryVolumeScanResult(tier2Snapshot, tier2.Arena);
-            _liveSessions[volumeSerial] = new VolumeLiveSession(tier2Snapshot, tier2.Arena);
-            await SaveVolumeSummaryAsync(tier2Reconciliation, fsType, tier2ScannedAt, ct).ConfigureAwait(false);
-            progress?.Report($"已完成 {root} 目录扫描，共载入 {tier2.Arena.NodeCount:N0} 个位置。");
-            op.Done($"drive={drive} fs={fsType} tier=NtQueryDirectoryFallback nodes={tier2.Arena.NodeCount} blocked={tier2.BlockedSubtrees.Count}", tier2.Arena.NodeCount);
-            return tier2Result;
+                progress?.Report($"正在扫描 {root} 目录结构…");
+                Tier2ScanResult tier2 = _tier2Scanner.Scan(root, volumeSerial, drive, _tier2Options, progress, ct, bytesPerCluster, isNtfs);
+                var tier2Reconciliation = tier2.Arena.BuildReconciliation(totalCapacity, totalUsed, freeBytes);
+                DateTimeOffset tier2ScannedAt = DateTimeOffset.UtcNow;
+                var tier2Snapshot = new VolumeScanSnapshot(scanId, tier2Reconciliation, fsType,
+                    ScanTierMode.NtQueryDirectoryFallback, 0, 0, tier2ScannedAt,
+                    tier2.Arena.BuildRootAndTopNodes(i => i, 64), tier2.BlockedSubtrees);
+                var tier2Result = new InMemoryVolumeScanResult(tier2Snapshot, tier2.Arena);
+                _liveSessions[volumeSerial] = new VolumeLiveSession(tier2Snapshot, tier2.Arena);
+                return (Result: tier2Result, Reconciliation: tier2Reconciliation, FsType: fsType, ScannedAt: tier2ScannedAt,
+                    DoneMessage: $"已完成 {root} 目录扫描，共载入 {tier2.Arena.NodeCount:N0} 个位置。",
+                    LogSummary: $"drive={drive} fs={fsType} tier=NtQueryDirectoryFallback nodes={tier2.Arena.NodeCount} blocked={tier2.BlockedSubtrees.Count}",
+                    NodeCount: tier2.Arena.NodeCount);
+            }, ct).ConfigureAwait(false);
+
+            await SaveVolumeSummaryAsync(snapshotResult.Reconciliation, snapshotResult.FsType, snapshotResult.ScannedAt, ct).ConfigureAwait(false);
+            progress?.Report(snapshotResult.DoneMessage);
+            op.Done(snapshotResult.LogSummary, snapshotResult.NodeCount);
+            return snapshotResult.Result;
         }
         catch (OperationCanceledException)
         {
@@ -140,6 +153,26 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
     {
         _ = allowIncrementalUsn;
         return (await ScanVolumeWithArenaAsync(driveLetterOrRoot, progress, ct).ConfigureAwait(false)).Snapshot;
+    }
+
+    public int LiveArenaCount => _liveSessions.Count;
+
+    public int EvictLiveArenas(string? preserveVolumeSerial = null)
+    {
+        int removed = 0;
+        foreach (string key in _liveSessions.Keys.ToArray())
+        {
+            if (preserveVolumeSerial is not null &&
+                string.Equals(key, preserveVolumeSerial, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (_liveSessions.TryRemove(key, out _))
+            {
+                removed++;
+            }
+        }
+        return removed;
     }
 
     public bool TryGetLiveArena(string volumeSerial, out ScanArena? arena)
@@ -358,7 +391,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 recordNumber++;
             }
             if (progress is not null && (recordNumber & 0xFFFF) == 0)
-                progress.Report($"Parsing $MFT: {validCount:N0} active records ({recordNumber:N0} scanned)");
+                progress.Report($"正在解析 $MFT 索引：已识别 {validCount:N0} 项 ({recordNumber:N0})…");
         }
 
         using SafeFileHandle? mftById = TryOpenMftById(volumeHandle);
@@ -519,7 +552,11 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
             foreach (var link in record.NameLinks)
                 if (directoryNodes.TryGetValue(link.ParentRecordNumber, out int parentNode))
                     arena.AddTreeLink(parentNode, slot, link.Name);
+            records[i] = null;
         }
+        childDirectories.Clear();
+        directoryNodes.Clear();
+        Array.Clear(records, 0, totalRecords);
         arena.ComputeRollups();
         return arena;
     }

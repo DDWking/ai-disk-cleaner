@@ -229,7 +229,62 @@ public sealed class MainWorkbenchViewModelTests
 
         Assert.Equal(0, harness.AnchorCalls);
         Assert.Contains("取消", harness.ViewModel.StatusHeadline);
+        Assert.DoesNotContain("正在取消", harness.ViewModel.StatusHeadline);
         Assert.Empty(harness.ViewModel.FilteredItems);
+    }
+
+    [Fact]
+    public void Breadcrumbs_collapse_deep_paths_with_ellipsis_and_preserve_navigation()
+    {
+        var arena = new ScanArena("VOL-D", "X:", "X:\\");
+        int current = arena.AddRootNode();
+        string[] segments = ["Level1", "Level2", "VeryLongDirectoryNameBeyondLimit", "Level4", "LeafDir"];
+        long slotId = 100;
+        foreach (string seg in segments)
+        {
+            int slot = arena.GetOrAddFileSlot((ulong)slotId++, 0, true, true, 0, 0, 0, 0, 0, 0x10, 0, 1, true, false, false, false);
+            current = arena.AddTreeLink(current, slot, seg);
+        }
+        arena.ComputeRollups();
+
+        var browser = new DirectoryBrowserViewModel();
+        browser.LoadArena(arena);
+        browser.NavigateToPath(@"X:\Level1\Level2\VeryLongDirectoryNameBeyondLimit\Level4\LeafDir");
+
+        Assert.Equal(4, browser.Breadcrumbs.Count);
+        Assert.Equal("X:\\", browser.Breadcrumbs[0].Label);
+        Assert.True(browser.Breadcrumbs[0].HasNext);
+        Assert.False(browser.Breadcrumbs[0].IsCurrent);
+        Assert.Equal("…", browser.Breadcrumbs[1].Label);
+        Assert.True(browser.Breadcrumbs[1].IsEllipsis);
+        Assert.Equal(@"X:\Level1\Level2\VeryLongDirectoryNameBeyondLimit", browser.Breadcrumbs[1].CanonicalPath);
+        Assert.Equal("Level4", browser.Breadcrumbs[2].Label);
+        Assert.Equal("LeafDir", browser.Breadcrumbs[3].Label);
+        Assert.True(browser.Breadcrumbs[3].IsCurrent);
+        Assert.False(browser.Breadcrumbs[3].HasNext);
+
+        browser.NavigateToNodeCommand.Execute(browser.Breadcrumbs[1]);
+        Assert.Equal(@"X:\Level1\Level2\VeryLongDirectoryNameBeyondLimit", browser.CurrentPath);
+        Assert.Equal(4, browser.Breadcrumbs.Count);
+        Assert.StartsWith("VeryLongDirecto", browser.Breadcrumbs[3].Label);
+    }
+
+    [Fact]
+    public async Task Scanning_second_drive_evicts_first_arena_while_restoring_cards()
+    {
+        using var harness = new Harness(configured: false);
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+        Assert.True(harness.ViewModel.DirectoryBrowser.HasArena);
+
+        harness.ViewModel.SelectDriveCommand.Execute("Y:\\");
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 2);
+
+        harness.ViewModel.SelectDriveCommand.Execute("X:\\");
+        Assert.Equal(1, harness.ViewModel.AllCount);
+        Assert.False(harness.ViewModel.DirectoryBrowser.HasArena);
+        Assert.Contains("已释放", harness.ViewModel.DirectoryBrowser.EmptyMessage);
     }
 
     [Fact]

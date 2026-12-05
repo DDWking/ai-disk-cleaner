@@ -1512,7 +1512,7 @@
                         <Path Data="{StaticResource IconChevronLeft}" Width="11" Height="11" Stretch="Uniform"
                               Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                       </Button>
-                      <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                      <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
                         <ItemsControl ItemsSource="{Binding Breadcrumbs}" VerticalAlignment="Center">
                           <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -1521,10 +1521,25 @@
                           </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                              <Button Content="{Binding Label}" Style="{StaticResource GhostButton}" BorderThickness="0"
-                                      Padding="6,2" FontSize="11.5" Margin="0,0,2,0"
-                                      Command="{Binding DataContext.NavigateToNodeCommand, RelativeSource={RelativeSource AncestorType=DockPanel}}"
-                                      CommandParameter="{Binding}"/>
+                              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="{Binding Label}" ToolTip="{Binding CanonicalPath}" BorderThickness="0"
+                                        Padding="5,2" FontSize="11.5" Margin="0,0,2,0"
+                                        Command="{Binding DataContext.NavigateToNodeCommand, RelativeSource={RelativeSource AncestorType=DockPanel}}"
+                                        CommandParameter="{Binding}">
+                                  <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource GhostButton}">
+                                      <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                          <Setter Property="FontWeight" Value="SemiBold"/>
+                                          <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+                                        </DataTrigger>
+                                      </Style.Triggers>
+                                    </Style>
+                                  </Button.Style>
+                                </Button>
+                                <TextBlock Text="›" FontSize="12" Margin="1,0,3,0" Foreground="{DynamicResource TextDim}"
+                                           VerticalAlignment="Center" Visibility="{Binding HasNext, Converter={StaticResource BoolToVis}}"/>
+                              </StackPanel>
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>

@@ -37,6 +37,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private readonly Func<ElevationMode> _elevationModeProvider;
     private readonly Func<(bool Ok, string? Error)> _restartAsAdmin;
     private readonly Action<string> _openFolder;
+    private readonly Action? _evictCachedArenas;
     private readonly string _dataDirectoryPath;
     private readonly string _logDirectoryPath;
 
@@ -92,7 +93,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             services.Executor, services.Vault, services.Catalog, services.ModelConfig, services.LlmClient,
             new WpfUiDispatcher(), GetReadyDrives, CopyToClipboard, ShellReveal.Reveal,
             () => ThemeService.CurrentTheme == AppTheme.Dark,
-            dark => App.SaveTheme(dark ? AppTheme.Dark : AppTheme.Light)) { }
+            dark => App.SaveTheme(dark ? AppTheme.Dark : AppTheme.Light),
+            evictCachedArenas: services.EvictCachedArenas) { }
 
     public MainWorkbenchViewModel(
         Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>> scanAsync,
@@ -116,7 +118,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         Action<string>? openFolder = null,
         string? dataDirectoryPath = null,
         string? logDirectoryPath = null,
-        Func<ElevationMode>? elevationModeProvider = null)
+        Func<ElevationMode>? elevationModeProvider = null,
+        Action? evictCachedArenas = null)
     {
         _scanAsync = scanAsync ?? throw new ArgumentNullException(nameof(scanAsync));
         _collectAnchorsAsync = collectAnchorsAsync ?? throw new ArgumentNullException(nameof(collectAnchorsAsync));
@@ -137,6 +140,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             : ElevationHelper.GetCurrentElevationMode);
         _restartAsAdmin = restartAsAdmin ?? DefaultRestartAsAdmin;
         _openFolder = openFolder ?? (path => ShellReveal.Reveal(path));
+        _evictCachedArenas = evictCachedArenas;
         _dataDirectoryPath = string.IsNullOrWhiteSpace(dataDirectoryPath) ? AppPaths.ConfigDirectory : dataDirectoryPath;
         _logDirectoryPath = string.IsNullOrWhiteSpace(logDirectoryPath) ? AppLog.DirectoryPath : logDirectoryPath;
         CurrentElevationMode = _elevationModeProvider();
@@ -435,11 +439,13 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public string AiHeaderLabel => IsAiAnalyzing ? "AI 分析中" : IsModelConfigured ? "AI 已就绪" : "配置 AI";
     public string AiButtonTooltip => _lastAggregation is null
         ? "请先扫描磁盘，再启动 AI 深度分析"
-        : _lastAggregation.AiUnits.Count == 0
-            ? "当前磁盘没有额外的 AI 候选项目"
-            : _lastAggregation.Coverage is { } cov
-                ? FormattableString.Invariant($"使用 AI 模型深度分析 {cov.DirectUnitCount} 个重点候选单元（覆盖 {Math.Clamp(cov.DirectCoverageRatio * 100.0, 0.0, 100.0):F1}% 未知占用）")
-                : $"使用 AI 模型深度分析 {_lastAggregation.AiUnits.Count} 个候选项目";
+        : _lastArena is null
+            ? "当前磁盘目录树索引已释放，请先重新扫描再启动 AI 深度分析"
+            : _lastAggregation.AiUnits.Count == 0
+                ? "当前磁盘没有额外的 AI 候选项目"
+                : _lastAggregation.Coverage is { } cov
+                    ? FormattableString.Invariant($"使用 AI 模型深度分析 {cov.DirectUnitCount} 个重点候选单元（覆盖 {Math.Clamp(cov.DirectCoverageRatio * 100.0, 0.0, 100.0):F1}% 未知占用）")
+                    : $"使用 AI 模型深度分析 {_lastAggregation.AiUnits.Count} 个候选项目";
 
     public ElevationMode CurrentElevationMode { get; }
     public bool IsElevated { get; }
@@ -585,20 +591,23 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IsAiAnalyzing = false;
         IsProgressIndeterminate = true;
         ProgressPercent = 0;
-        ActiveProgressText = $"正在扫描 {drive.DisplayLabel}…";
+        ActiveProgressText = "正在校验磁盘并读取索引…";
         InvalidatePendingConfirmation();
         AiProgressText = string.Empty;
         WarningBannerText = null;
-        StatusHeadline = ActiveProgressText;
+        StatusHeadline = $"正在扫描 {drive.DisplayLabel}";
+        _lastArena = null;
+        DirectoryBrowser.LoadArena(null);
+        EvictSessionArenas();
+        _evictCachedArenas?.Invoke();
         RefreshFilteredItems();
 
         try
         {
-            var progress = new Progress<string>(message => _dispatcher.Invoke(() =>
+            var progress = new ThrottledUiProgress(120, message => _dispatcher.Invoke(() =>
             {
                 if (generation == Volatile.Read(ref _scanGeneration))
                 {
-                    StatusHeadline = message;
                     ActiveProgressText = message;
                 }
             }));
@@ -612,7 +621,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             if (!IsCurrent(generation)) return;
 
             ActiveProgressText = "正在匹配本地规则与聚合分区…";
-            StatusHeadline = ActiveProgressText;
+            StatusHeadline = $"正在分析 {drive.DisplayLabel} 本地规则";
             var keeps = await Task.Run(ReadPersistentKeepPaths, cts.Token);
             var aggregation = await _aggregateAsync(scan.Snapshot.ScanId, [scan.Arena], anchors,
                 [scan.Snapshot.Reconciliation], keeps, cts.Token);
@@ -639,7 +648,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            if (IsCurrent(generation)) StatusHeadline = "扫描已取消，已完成的结果仍可查看。";
+            if (IsCurrent(generation))
+                StatusHeadline = _items.Count > 0 ? "扫描已取消，已完成的结果仍可查看。" : "扫描已取消。";
         }
         catch (Exception ex)
         {
@@ -694,6 +704,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
         IsProgressIndeterminate = true;
         ProgressPercent = 0;
+        AiProgressText = string.Empty;
+        StatusHeadline = "正在准备 AI 深度分析";
         int directUnits = _lastAggregation.Coverage?.DirectUnitCount ?? _lastAggregation.AiUnits.Count;
         ActiveProgressText = $"AI 深度分析中 · 准备规划 {directUnits} 个候选单元…";
 
@@ -738,7 +750,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         long scanGeneration, long aiGeneration, CancellationToken ct)
     {
         IsAiAnalyzing = true;
-        AiProgressText = "正在进行 AI 深度分析…";
         ActiveProgressText = $"AI 深度分析中 · 共 {aggregation.Coverage?.DirectUnitCount ?? aggregation.AiUnits.Count} 个候选单元…";
         var channel = Channel.CreateUnbounded<AgentUiEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
@@ -821,7 +832,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             case AgentUiEventKind.SessionStarted or AgentUiEventKind.ModelThinking when !string.IsNullOrWhiteSpace(evt.Message):
                 IsProgressIndeterminate = true;
                 ProgressPercent = 0.0;
-                AiProgressText = evt.Message;
                 ActiveProgressText = evt.Message;
                 break;
             case AgentUiEventKind.PartitionProgress when evt.PartitionProgress is { } p:
@@ -831,14 +841,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                     ProgressPercent = 0.0;
                     if (!string.IsNullOrWhiteSpace(evt.Message))
                     {
-                        AiProgressText = evt.Message;
                         ActiveProgressText = evt.Message;
                     }
                     break;
                 }
                 IsProgressIndeterminate = false;
                 ProgressPercent = Math.Clamp(p.CompletedEntities * 100.0 / p.TotalEntities, 0.0, 100.0);
-                AiProgressText = $"已复核 {p.CompletedEntities}/{p.TotalEntities} 项。";
                 ActiveProgressText = $"AI 深度分析中 · 已复核 {p.CompletedEntities}/{p.TotalEntities} 项 ({ProgressPercent:0}%)";
                 break;
             case AgentUiEventKind.SessionWarning:
@@ -1003,10 +1011,32 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         OnCountsChanged();
     }
 
+    private void EvictSessionArenas(string? preserveDriveRoot = null)
+    {
+        foreach (string key in _driveSessions.Keys.ToArray())
+        {
+            if (preserveDriveRoot is not null &&
+                string.Equals(key, preserveDriveRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (_driveSessions.TryGetValue(key, out var existing) && existing.Arena is not null)
+            {
+                _driveSessions[key] = existing with { Arena = null };
+            }
+        }
+    }
+
     private void SaveDriveSession(string driveRoot)
     {
-        if (string.IsNullOrEmpty(_scanId) || _lastAggregation is null || _lastArena is null || _lastVolumeReconciliation is null)
+        if (string.IsNullOrEmpty(_scanId) || _lastAggregation is null || _lastVolumeReconciliation is null)
             return;
+
+        if (_lastArena is not null)
+        {
+            EvictSessionArenas(preserveDriveRoot: driveRoot);
+        }
 
         _driveSessions[driveRoot] = new DriveScanSession(
             driveRoot,
@@ -1026,7 +1056,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _lastArena = session.Arena;
         _lastAggregation = session.Aggregation;
         _lastVolumeReconciliation = session.Reconciliation;
-        DirectoryBrowser.LoadArena(session.Arena);
+        DirectoryBrowser.LoadArena(session.Arena, arenaEvicted: session.Arena is null);
 
         _items.Clear();
         foreach (var card in session.Cards)
@@ -1406,7 +1436,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             ActiveProgressText = string.Empty;
             IsProgressIndeterminate = false;
             ProgressPercent = 0;
-            StatusHeadline = "正在取消扫描…";
+            StatusHeadline = _items.Count > 0 ? "扫描已取消，已完成的结果仍可查看。" : "扫描已取消。";
         }
         if (IsAiAnalyzing)
         {
@@ -1429,9 +1459,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         RecalculateStorageBar();
         OnCountsChanged();
         AutoSelectFirstIfNeeded();
-        if (SelectedDrive is not null) SaveDriveSession(SelectedDrive.RootPath);
         AiProgressText = "已停止 AI 深度分析，已保留本地规则结果。";
-        StatusHeadline = AiProgressText;
+        StatusHeadline = $"本地规则共发现 {AllCount} 项清理内容。";
+        if (SelectedDrive is not null) SaveDriveSession(SelectedDrive.RootPath);
     }
 
     public void Dispose()
@@ -1672,13 +1702,13 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 var aggregator = await SemanticDiskAggregator.CreateDefaultAsync(ct).ConfigureAwait(false);
                 return aggregator.Aggregate(scanId, arenas, liveAnchors, volumes, keepPaths, ct: ct);
             }, ct),
-            analyzer, executor, vault, catalog, modelConfig, client);
+            analyzer, executor, vault, catalog, modelConfig, client, () => scanner.EvictLiveArenas());
     }
 
     private sealed record DriveScanSession(
         string DriveRoot,
         string ScanId,
-        ScanArena Arena,
+        ScanArena? Arena,
         SemanticAggregationResult Aggregation,
         VolumeReconciliation Reconciliation,
         IReadOnlyList<DecisionCardV2> Cards,
@@ -1695,5 +1725,24 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IQuarantineVaultService Vault,
         SqliteCatalogStore Catalog,
         V4ModelConfigStore ModelConfig,
-        IUnifiedLlmClient LlmClient);
+        IUnifiedLlmClient LlmClient,
+        Action? EvictCachedArenas = null);
+
+    private sealed class ThrottledUiProgress(long minIntervalMs, Action<string> dispatch) : IProgress<string>
+    {
+        private long _lastDispatchTick = Environment.TickCount64 - minIntervalMs;
+        private string? _lastMessage;
+
+        public void Report(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            if (string.Equals(value, Volatile.Read(ref _lastMessage), StringComparison.Ordinal)) return;
+            long now = Environment.TickCount64;
+            long prev = Volatile.Read(ref _lastDispatchTick);
+            if (now - prev < minIntervalMs) return;
+            if (Interlocked.CompareExchange(ref _lastDispatchTick, now, prev) != prev) return;
+            Volatile.Write(ref _lastMessage, value);
+            dispatch(value);
+        }
+    }
 }

@@ -14,11 +14,18 @@ public sealed record DirectoryNodeViewModel(
     string MetaText,
     double ShareRatio);
 
-public sealed record DirectoryBreadcrumbItem(int NodeId, string Label, string CanonicalPath);
+public sealed record DirectoryBreadcrumbItem(
+    int NodeId,
+    string Label,
+    string CanonicalPath,
+    bool IsEllipsis = false,
+    bool HasNext = false,
+    bool IsCurrent = false);
 
 public sealed class DirectoryBrowserViewModel : ObservableObject
 {
     private ScanArena? _arena;
+    private bool _arenaEvicted;
     private int _currentNodeId = -1;
     private string _currentPath = string.Empty;
     private string _emptyMessage = "未载入扫描结果。";
@@ -38,9 +45,10 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
     public ICommand NavigateUpCommand { get; }
     public ICommand NavigateToNodeCommand { get; }
 
-    public void LoadArena(ScanArena? arena)
+    public void LoadArena(ScanArena? arena, bool arenaEvicted = false)
     {
         _arena = arena;
+        _arenaEvicted = arena is null && arenaEvicted;
         _currentNodeId = arena?.RootNodeIdx ?? -1;
         _currentPath = arena?.RootCanonicalPath ?? string.Empty;
         OnPropertyChanged(nameof(HasArena));
@@ -88,7 +96,9 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
         Children.Clear();
         if (_arena is null || _currentNodeId < 0)
         {
-            _emptyMessage = "未载入扫描结果。";
+            _emptyMessage = _arenaEvicted
+                ? "该磁盘目录树索引已释放以节省内存，重新扫描后即可浏览完整目录树。"
+                : "未载入扫描结果。";
             OnPropertyChanged(nameof(EmptyMessage));
             OnPropertyChanged(nameof(CanNavigateUp));
             ((RelayCommand)NavigateUpCommand).RaiseCanExecuteChanged();
@@ -105,17 +115,48 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
             return;
         }
 
+        var rawChain = new List<(int NodeId, string Label, string CanonicalPath)>();
         int index = _currentNodeId;
         string path = current.CanonicalPath;
         while (index >= 0)
         {
             var node = InMemoryVolumeScanService.ResolveNodeByPath(_arena, path);
             if (node is not null)
-                Breadcrumbs.Insert(0, new DirectoryBreadcrumbItem(index,
-                    index == _arena.RootNodeIdx ? node.CanonicalPath : node.Name, node.CanonicalPath));
+            {
+                string rawLabel = index == _arena.RootNodeIdx ? node.CanonicalPath : node.Name;
+                rawChain.Add((index, TruncateSegmentLabel(rawLabel), node.CanonicalPath));
+            }
             int parent = _arena.GetParentNodeIdx(index);
             if (parent >= 0) path = parent == _arena.RootNodeIdx ? _arena.RootCanonicalPath : GetParentPath(path);
             index = parent;
+        }
+        rawChain.Reverse();
+
+        var compact = new List<DirectoryBreadcrumbItem>(4);
+        if (rawChain.Count > 4)
+        {
+            var root = rawChain[0];
+            var skippedParent = rawChain[^3];
+            var parent = rawChain[^2];
+            var leaf = rawChain[^1];
+            compact.Add(new DirectoryBreadcrumbItem(root.NodeId, root.Label, root.CanonicalPath));
+            compact.Add(new DirectoryBreadcrumbItem(skippedParent.NodeId, "…", skippedParent.CanonicalPath, IsEllipsis: true));
+            compact.Add(new DirectoryBreadcrumbItem(parent.NodeId, parent.Label, parent.CanonicalPath));
+            compact.Add(new DirectoryBreadcrumbItem(leaf.NodeId, leaf.Label, leaf.CanonicalPath));
+        }
+        else
+        {
+            foreach (var seg in rawChain)
+                compact.Add(new DirectoryBreadcrumbItem(seg.NodeId, seg.Label, seg.CanonicalPath));
+        }
+
+        for (int i = 0; i < compact.Count; i++)
+        {
+            Breadcrumbs.Add(compact[i] with
+            {
+                HasNext = i < compact.Count - 1,
+                IsCurrent = i == compact.Count - 1,
+            });
         }
 
         var children = InMemoryVolumeScanService.GetChildren(_arena, _currentNodeId, limit: 200);
@@ -138,6 +179,9 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
         OnPropertyChanged(nameof(CanNavigateUp));
         ((RelayCommand)NavigateUpCommand).RaiseCanExecuteChanged();
     }
+
+    private static string TruncateSegmentLabel(string label)
+        => label.Length > 18 ? label[..15] + "…" : label;
 
     private static string GetParentPath(string path)
     {

@@ -91,6 +91,25 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ScanningSecondScopedRootEvictsPreviousLiveArena()
+    {
+        string firstRoot = Directory.CreateDirectory(Path.Combine(_root, "first")).FullName;
+        string secondRoot = Directory.CreateDirectory(Path.Combine(_root, "second")).FullName;
+        File.WriteAllBytes(Path.Combine(firstRoot, "a.bin"), new byte[8 * 1024]);
+        File.WriteAllBytes(Path.Combine(secondRoot, "b.bin"), new byte[8 * 1024]);
+
+        var service = new InMemoryVolumeScanService();
+        var first = await service.ScanVolumeWithArenaAsync(firstRoot);
+        Assert.Equal(1, service.LiveArenaCount);
+        Assert.True(service.TryGetLiveArena(first.Snapshot.Reconciliation.VolumeSerial, out _));
+
+        var second = await service.ScanVolumeWithArenaAsync(secondRoot);
+        Assert.Equal(1, service.LiveArenaCount);
+        Assert.True(service.TryGetLiveArena(second.Snapshot.Reconciliation.VolumeSerial, out _));
+        Assert.False(service.TryGetLiveArena(first.Snapshot.Reconciliation.VolumeSerial, out _));
+    }
+
+    [Fact]
     public void VerifyContinuousMftCoverage_AcceptsContiguousMultiExtentRuns()
     {
         var runs = new (long Vcn, long Lcn, long Clusters)[]
