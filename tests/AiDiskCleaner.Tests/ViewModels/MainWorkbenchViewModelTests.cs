@@ -281,6 +281,49 @@ public sealed class MainWorkbenchViewModelTests
     }
 
     [Fact]
+    public async Task Candidate_headline_reflects_adaptive_coverage_and_planner_progress_updates()
+    {
+        var accounting = new ZoneAccountingSummary(0, 50, 995, 5, 1050);
+        var dummyDossier = new FolderDossier("X:\\Work", 995, 995, 1, 0, 0, 0, [], "未知", [], [], [], 0, 0, null);
+        var unit = new SemanticUnit("u1", DiskZoneKind.Zone2SemanticAiCandidate, SemanticUnitDomain.UserCustomAndLargeFiles,
+            "Work", "X:\\Work", ["X:\\Work"], ["VOL-X"], 995, 995, 0, 0, EntityLifecycleStatus.StandaloneDataset, null, [], dummyDossier);
+        var coverage = new AggregationCoverageMetrics(1000, 995, 5, 0.995, 5L * 1024 * 1024, 15, 12, 1);
+        var agg = new SemanticAggregationResult("scan-1", accounting, [Harness.MakeCard("safe", ExecutorAction.DirectDelete)],
+            [], [unit], [], [], string.Empty, 15, 3, coverage);
+
+        string? seenPlanProgress = null;
+        var analyzer = new FakeAnalyzer(async (_, _, _, writer, ct) =>
+        {
+            if (writer is not null)
+            {
+                await writer.WriteAsync(new AgentUiEvent(AgentUiEventKind.SessionStarted, "planner", "正在规划全盘分块结构…"), ct);
+            }
+            return Harness.EmptyAnalysis("scan-1");
+        });
+
+        using var harness = new Harness(configured: true, aggregation: agg, analyzer: analyzer);
+        harness.ViewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainWorkbenchViewModel.ActiveProgressText)
+                && harness.ViewModel.ActiveProgressText.Contains("规划全盘分块结构", StringComparison.Ordinal))
+            {
+                seenPlanProgress = harness.ViewModel.ActiveProgressText;
+            }
+        };
+
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+
+        Assert.Contains("另有 12 个候选单元（覆盖 99.5% 未知占用）", harness.ViewModel.AiProgressText);
+        Assert.Contains("3 个零散小项共 5 B", harness.ViewModel.AiProgressText);
+        Assert.Contains("99.5%", harness.ViewModel.AiButtonTooltip);
+
+        harness.ViewModel.StartAiAnalysisCommand.Execute(null);
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.Analyzer.Calls == 1);
+        Assert.Equal("正在规划全盘分块结构…", seenPlanProgress);
+    }
+
+    [Fact]
     public async Task FilteredItems_sort_descending_by_size_and_tri_state_select_all_toggles_cleanly()
     {
         var small = Harness.MakeCard("a-small", ExecutorAction.DirectDelete, bytes: 100);

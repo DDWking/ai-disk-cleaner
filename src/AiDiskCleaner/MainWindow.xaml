@@ -1676,13 +1676,36 @@
                 <DataGridTemplateColumn Width="38" CanUserSort="False" CanUserResize="False">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                      <Image Source="{Binding Icon}" Width="18" Height="18" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                      <Grid Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Border CornerRadius="4" Background="{DynamicResource HoverBg}"
+                                Visibility="{Binding Icon, Converter={StaticResource NullToVisible}}">
+                          <Path Data="{StaticResource IconAppsOutline}" Width="11" Height="11" Stretch="Uniform"
+                                Fill="{DynamicResource TextDim}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <Image Source="{Binding Icon}" Width="18" Height="18" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                      </Grid>
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="*" MinWidth="150" IsReadOnly="True"/>
+                <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="*" MinWidth="150" IsReadOnly="True">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                      <Setter Property="VerticalAlignment" Value="Center"/>
+                      <Setter Property="ToolTip" Value="{Binding Name}"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
                 <DataGridTextColumn Header="安装日期" Binding="{Binding InstallDateText}" Width="104" MinWidth="92" IsReadOnly="True"/>
-                <DataGridTextColumn Header="用途" Binding="{Binding PurposeText}" Width="2*" MinWidth="150" IsReadOnly="True" CanUserSort="False"/>
+                <DataGridTextColumn Header="用途" Binding="{Binding PurposeText}" Width="2*" MinWidth="150" IsReadOnly="True" CanUserSort="False">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                      <Setter Property="VerticalAlignment" Value="Center"/>
+                      <Setter Property="ToolTip" Value="{Binding PurposeText}"/>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
                 <DataGridTextColumn Header="占用" Binding="{Binding ActualSizeText}" SortMemberPath="EffectiveFootprintBytes" Width="92" MinWidth="80" IsReadOnly="True">
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">

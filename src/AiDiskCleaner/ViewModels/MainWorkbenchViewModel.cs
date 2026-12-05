@@ -437,7 +437,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ? "请先扫描磁盘，再启动 AI 深度分析"
         : _lastAggregation.AiUnits.Count == 0
             ? "当前磁盘没有额外的 AI 候选项目"
-            : $"使用 AI 模型深度分析 {_lastAggregation.AiUnits.Count} 个候选项目";
+            : _lastAggregation.Coverage is { } cov
+                ? FormattableString.Invariant($"使用 AI 模型深度分析 {cov.DirectUnitCount} 个重点候选单元（覆盖 {Math.Clamp(cov.DirectCoverageRatio * 100.0, 0.0, 100.0):F1}% 未知占用）")
+                : $"使用 AI 模型深度分析 {_lastAggregation.AiUnits.Count} 个候选项目";
 
     public ElevationMode CurrentElevationMode { get; }
     public bool IsElevated { get; }
@@ -631,11 +633,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             AutoSelectFirstIfNeeded();
 
             StatusHeadline = $"已扫描 {scan.Arena.NodeCount:N0} 个位置，发现 {AllCount} 项本地规则清理项。";
-            AiProgressText = !IsModelConfigured
-                ? "未配置模型，已显示本地规则结果；目录浏览仍可使用。"
-                : aggregation.AiUnits.Count == 0
-                    ? "本地规则已全面覆盖，当前没有额外 AI 候选项目。"
-                    : $"另有 {aggregation.AiUnits.Count} 个候选项目，可点击「AI 深度分析」进行复核。";
+            AiProgressText = FormatCandidateSummary(aggregation);
 
             SaveDriveSession(drive.RootPath);
         }
@@ -696,7 +694,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
         IsProgressIndeterminate = true;
         ProgressPercent = 0;
-        ActiveProgressText = $"AI 深度分析中 · 准备复核 {_lastAggregation.AiUnits.Count} 个候选项目…";
+        int directUnits = _lastAggregation.Coverage?.DirectUnitCount ?? _lastAggregation.AiUnits.Count;
+        ActiveProgressText = $"AI 深度分析中 · 准备规划 {directUnits} 个候选单元…";
 
         try
         {
@@ -740,7 +739,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     {
         IsAiAnalyzing = true;
         AiProgressText = "正在进行 AI 深度分析…";
-        ActiveProgressText = $"AI 深度分析中 · 共 {aggregation.AiUnits.Count} 个候选项目…";
+        ActiveProgressText = $"AI 深度分析中 · 共 {aggregation.Coverage?.DirectUnitCount ?? aggregation.AiUnits.Count} 个候选单元…";
         var channel = Channel.CreateUnbounded<AgentUiEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
         async Task<FastAiAnalysisResult> RunAsync()
@@ -819,18 +818,54 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                     OnCountsChanged();
                 }
                 break;
+            case AgentUiEventKind.SessionStarted or AgentUiEventKind.ModelThinking when !string.IsNullOrWhiteSpace(evt.Message):
+                IsProgressIndeterminate = true;
+                ProgressPercent = 0.0;
+                AiProgressText = evt.Message;
+                ActiveProgressText = evt.Message;
+                break;
             case AgentUiEventKind.PartitionProgress when evt.PartitionProgress is { } p:
-                IsProgressIndeterminate = p.TotalEntities <= 0;
-                ProgressPercent = p.TotalEntities > 0 ? Math.Clamp(p.CompletedEntities * 100.0 / p.TotalEntities, 0.0, 100.0) : 0.0;
+                if (p.TotalEntities <= 0)
+                {
+                    IsProgressIndeterminate = true;
+                    ProgressPercent = 0.0;
+                    if (!string.IsNullOrWhiteSpace(evt.Message))
+                    {
+                        AiProgressText = evt.Message;
+                        ActiveProgressText = evt.Message;
+                    }
+                    break;
+                }
+                IsProgressIndeterminate = false;
+                ProgressPercent = Math.Clamp(p.CompletedEntities * 100.0 / p.TotalEntities, 0.0, 100.0);
                 AiProgressText = $"已复核 {p.CompletedEntities}/{p.TotalEntities} 项。";
-                ActiveProgressText = p.TotalEntities > 0
-                    ? $"AI 深度分析中 · 已复核 {p.CompletedEntities}/{p.TotalEntities} 项 ({ProgressPercent:0}%)"
-                    : AiProgressText;
+                ActiveProgressText = $"AI 深度分析中 · 已复核 {p.CompletedEntities}/{p.TotalEntities} 项 ({ProgressPercent:0}%)";
                 break;
             case AgentUiEventKind.SessionWarning:
                 WarningBannerText = "部分候选项目未能完成 AI 复核，尚未确认的项目不会执行。";
                 break;
         }
+    }
+
+    private string FormatCandidateSummary(SemanticAggregationResult aggregation)
+    {
+        if (!IsModelConfigured) return "未配置模型，已显示本地规则结果；目录浏览仍可使用。";
+        if (aggregation.AiUnits.Count == 0) return "本地规则已全面覆盖，当前没有额外 AI 候选项目。";
+        if (aggregation.Coverage is { } cov)
+        {
+            string pct = Math.Clamp(cov.DirectCoverageRatio * 100.0, 0.0, 100.0)
+                .ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+            if (aggregation.OverflowMergedCount > 0 && cov.OverflowBytes > 0)
+            {
+                return $"另有 {cov.DirectUnitCount} 个候选单元（覆盖 {pct}% 未知占用），剩余 {aggregation.OverflowMergedCount:N0} 个零散小项共 {FormatSizeHelper.FormatBytes(cov.OverflowBytes)}，可点击「AI 深度分析」进行复核。";
+            }
+            if (aggregation.OverflowMergedCount > 0)
+            {
+                return $"另有 {cov.DirectUnitCount} 个候选单元（覆盖 {pct}% 未知占用），剩余 {aggregation.OverflowMergedCount:N0} 个零散小项，可点击「AI 深度分析」进行复核。";
+            }
+            return $"另有 {cov.DirectUnitCount} 个候选单元（已 {pct}% 覆盖未知占用），可点击「AI 深度分析」进行复核。";
+        }
+        return $"另有 {aggregation.AiUnits.Count} 个候选单元，可点击「AI 深度分析」进行复核。";
     }
 
     private bool AddCardCore(DecisionCardV2 card)
