@@ -166,7 +166,7 @@ public sealed record AdaptiveAggregationPolicy(
     double TargetUnknownCoverageRatio = 0.985,
     long MinFloorBytes = 5L * 1024 * 1024,
     long MaxFloorBytes = 50L * 1024 * 1024,
-    int SoftMaxUnits = 600,
+    int SoftMaxUnits = 120,
     int HardCeilingUnits = 1200,
     int MaxOverflowSamplePaths = 64);
 

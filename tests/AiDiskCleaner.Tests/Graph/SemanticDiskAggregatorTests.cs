@@ -260,7 +260,8 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
 
         AssertClosed(result, tree);
         Assert.Equal(602, result.RawZone2And3CountBeforeCap);
-        Assert.Equal(600, result.Coverage!.DirectUnitCount);
+        Assert.Equal(120, result.Coverage!.DirectUnitCount);
+        Assert.True(result.Coverage.DirectCoverageRatio >= 0.985);
         Assert.True(result.OverflowMergedCount > 0);
         Assert.Contains(result.AiUnits, u => u.PrimaryPath.EndsWith("repo-000", StringComparison.Ordinal) && !u.IsOverflowSummary);
         Assert.Contains(result.AiUnits, u => u.PrimaryPath.EndsWith("repo-001", StringComparison.Ordinal) && !u.IsOverflowSummary);
@@ -419,6 +420,22 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.Equal(11, result.Coverage!.DirectUnitCount);
         Assert.Equal(1, result.Coverage.OverflowUnitCount);
         Assert.True(Assert.Single(result.AiUnits, u => u.IsOverflowSummary).VolumeSerials.Count > 1);
+    }
+
+    [Fact]
+    public void SkewedDriveStopsSubFloorShardsAtLeanSoftBudgetOnceCoverageIsMet()
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 20; i++) tree.File($@"big-{i:D2}\payload.bin", 200 * MiB);
+        for (int i = 0; i < 200; i++) tree.File($@"top-{i:D3}\leaf\tiny.bin", 180 * 1024);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        Assert.Equal(220, result.Coverage!.RawCandidateCount);
+        Assert.Equal(120, result.Coverage.DirectUnitCount);
+        Assert.Equal(1, result.Coverage.OverflowUnitCount);
+        Assert.Equal(100, result.OverflowMergedCount);
+        Assert.True(result.Coverage.DirectCoverageRatio >= 0.985);
     }
 
     [Fact]

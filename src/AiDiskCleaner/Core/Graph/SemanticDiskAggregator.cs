@@ -106,7 +106,7 @@ public sealed class SemanticDiskAggregator
                 : Math.Clamp((long)(totalUnknownBytes * 0.0005), effectivePolicy.MinFloorBytes, effectivePolicy.MaxFloorBytes);
             var units = GroupUnits(parts.Where(p => p.Zone >= DiskZoneKind.Zone2SemanticAiCandidate && (p.HasOwnedEntries || p.Volume.HasAiAlias(p))));
             int rawCount = units.Count;
-            units = SelectUnits(units, effectivePolicy, totalUnknownBytes, explicitCeiling, out int overflowMerged);
+            units = SelectUnits(units, effectivePolicy, totalUnknownBytes, computedFloor, explicitCeiling, out int overflowMerged);
             foreach (var group in units)
                 foreach (var part in group.Parts) part.Group = group;
             foreach (var volume in volumes) volume.CollectOwnedMetadata(_hasVirtualDiskContext);
@@ -740,7 +740,7 @@ public sealed class SemanticDiskAggregator
     }
 
     private static List<Group> SelectUnits(List<Group> units, AdaptiveAggregationPolicy policy, long totalUnknownBytes,
-        bool explicitCeiling, out int merged)
+        long computedFloor, bool explicitCeiling, out int merged)
     {
         merged = 0;
         int limit = policy.HardCeilingUnits;
@@ -752,9 +752,11 @@ public sealed class SemanticDiskAggregator
         {
             desiredKeep = 0;
             long directBytes = 0;
-            // Preserve small drives and the soft budget before trimming a tail already covered by bytes.
-            while (desiredKeep < ranked.Length && (desiredKeep < policy.SoftMaxUnits || ranked[desiredKeep].Priority
-                || directBytes < totalUnknownBytes * policy.TargetUnknownCoverageRatio))
+            // Preserve small drives, priority items, above-floor units, and coverage target without bloating sub-floor shards.
+            while (desiredKeep < ranked.Length && (desiredKeep < policy.SoftMaxUnits
+                || ranked[desiredKeep].Priority
+                || directBytes < totalUnknownBytes * policy.TargetUnknownCoverageRatio
+                || (desiredKeep < 600 && ranked[desiredKeep].Bytes >= computedFloor)))
                 directBytes += ranked[desiredKeep++].Bytes;
         }
         var keys = new HashSet<(string Serial, SemanticUnitDomain Domain)>();
