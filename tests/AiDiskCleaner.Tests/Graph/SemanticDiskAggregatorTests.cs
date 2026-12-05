@@ -240,7 +240,7 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void GlobalCapKeepsPriorityAndEveryByteAcross301ProjectsAnd301MicroContainers()
+    public void AdaptiveBudgetKeepsPriorityAndEveryByteAcross301ProjectsAnd301MicroContainers()
     {
         var tree = new Tree();
         for (int i = 0; i < 301; i++)
@@ -254,11 +254,13 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         var aggregator = new SemanticDiskAggregator(Rules());
         var result = aggregator.Aggregate(ScanId, [tree.Arena], []);
         var oversizedLimit = aggregator.Aggregate(ScanId, [tree.Arena], [], maxAiUnits: 999);
-        Assert.Equal(result.AiUnits.Select(u => u.UnitId), oversizedLimit.AiUnits.Select(u => u.UnitId));
+        AssertClosed(oversizedLimit, tree);
+        Assert.Equal(602, oversizedLimit.AiUnits.Count);
+        Assert.All(oversizedLimit.AiUnits, u => Assert.False(u.IsOverflowSummary));
 
         AssertClosed(result, tree);
         Assert.Equal(602, result.RawZone2And3CountBeforeCap);
-        Assert.Equal(300, result.AiUnits.Count);
+        Assert.Equal(600, result.Coverage!.DirectUnitCount);
         Assert.True(result.OverflowMergedCount > 0);
         Assert.Contains(result.AiUnits, u => u.PrimaryPath.EndsWith("repo-000", StringComparison.Ordinal) && !u.IsOverflowSummary);
         Assert.Contains(result.AiUnits, u => u.PrimaryPath.EndsWith("repo-001", StringComparison.Ordinal) && !u.IsOverflowSummary);
@@ -268,6 +270,174 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
             Assert.Equal(SemanticUnitDomain.OverflowSummary, u.Domain);
             Assert.InRange(u.MemberPaths.Count, 1, 64);
         });
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(300, 10)]
+    [InlineData(321, 10)]
+    [InlineData(500, 100)]
+    [InlineData(600, 10)]
+    public void DefaultPolicyKeepsEveryUnitThroughSoftBudget(int count, int sizeMiB)
+    {
+        var tree = new Tree();
+        for (int i = 0; i < count; i++) tree.File($@"dir-{i:D4}\payload", sizeMiB * MiB);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        var coverage = Assert.IsType<AggregationCoverageMetrics>(result.Coverage);
+        Assert.Equal(count, coverage.RawCandidateCount);
+        Assert.Equal(count, coverage.DirectUnitCount);
+        Assert.Equal(0, coverage.OverflowUnitCount);
+        Assert.Equal(0, result.OverflowMergedCount);
+        Assert.Equal(count * sizeMiB * MiB, coverage.DirectlyReviewedBytes);
+        Assert.Equal(1.0, coverage.DirectCoverageRatio);
+        Assert.Equal(Math.Clamp((long)(count * sizeMiB * MiB * 0.0005), 5 * MiB, 50 * MiB), coverage.ComputedFloorBytes);
+    }
+
+    [Theory]
+    [InlineData(1, 10)]
+    [InlineData(10, 10)]
+    [InlineData(12, 12)]
+    [InlineData(999, 999)]
+    [InlineData(2000, 1200)]
+    public void ExplicitCeilingPacksExactlyToClampedBudget(int requested, int expected)
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 1300; i++) tree.File($@"dir-{i:D4}\payload", 10 * MiB);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], [], maxAiUnits: requested);
+
+        AssertClosed(result, tree);
+        Assert.Equal(expected, result.AiUnits.Count);
+        Assert.Equal(expected - 1, result.Coverage!.DirectUnitCount);
+        Assert.Equal(1, result.Coverage.OverflowUnitCount);
+        Assert.Equal(1300 - expected + 1, result.OverflowMergedCount);
+    }
+
+    [Theory]
+    [InlineData(false, 64)]
+    [InlineData(true, 7)]
+    public void OverflowSamplesLargestTargetsBeforeAlphabeticalTail(bool adaptive, int samplePaths)
+    {
+        var tree = new Tree('Z');
+        for (int i = 0; i < 12; i++) tree.File($@"large-{i:D2}\payload", 100 * MiB);
+        for (int i = 0; i < 81; i++) tree.File($@"A_{i:D2}\payload", MiB);
+        tree.File(@"zz_largest\payload", 4 * MiB);
+        var policy = adaptive ? new AdaptiveAggregationPolicy(SoftMaxUnits: 10, HardCeilingUnits: 12,
+            MaxOverflowSamplePaths: samplePaths) : null;
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], [], maxAiUnits: 10, policy: policy);
+
+        AssertClosed(result, tree);
+        var overflow = Assert.Single(result.AiUnits, u => u.IsOverflowSummary && u.Zone == DiskZoneKind.Zone3MicroOrphanCluster);
+        Assert.Equal(samplePaths, overflow.MemberPaths.Count);
+        Assert.Equal(@"Z:\zz_largest", overflow.MemberPaths[0]);
+        Assert.Equal(Enumerable.Range(0, samplePaths - 1).Select(i => $@"Z:\A_{i:D2}"), overflow.MemberPaths.Skip(1));
+        Assert.Equal(85 * MiB, overflow.AllocatedBytes);
+        Assert.Equal(82, overflow.Dossier.FileCount);
+    }
+
+    [Theory]
+    [InlineData(0.0, 10)]
+    [InlineData(0.5, 20)]
+    [InlineData(0.8, 32)]
+    [InlineData(1.0, 40)]
+    public void ExplicitPolicyStopsAtCoverageAfterSoftBudgetAndOverridesLegacyCeiling(double target, int directCount)
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 40; i++) tree.File($@"dir-{i:D2}\payload", 10 * MiB);
+        var policy = new AdaptiveAggregationPolicy(TargetUnknownCoverageRatio: target, MinFloorBytes: 20 * MiB,
+            SoftMaxUnits: 10, HardCeilingUnits: 60);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], [], maxAiUnits: 10, policy: policy);
+
+        AssertClosed(result, tree);
+        Assert.Equal(directCount, result.Coverage!.DirectUnitCount);
+        Assert.Equal(directCount == 40 ? 0 : 1, result.Coverage.OverflowUnitCount);
+        Assert.Equal(directCount * 10 * MiB, result.Coverage.DirectlyReviewedBytes);
+        Assert.Equal(20 * MiB, result.Coverage.ComputedFloorBytes);
+        Assert.True(result.Coverage.DirectCoverageRatio >= target);
+    }
+
+    [Fact]
+    public void PriorityUnitsRemainDirectAfterCoverageAndSoftBudgetAreSatisfied()
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 20; i++) tree.File($@"large-{i:D2}\payload", 100 * MiB);
+        for (int i = 0; i < 20; i++) tree.File($@"special-{i:D2}\model.gguf", 1);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], [],
+            policy: new AdaptiveAggregationPolicy(TargetUnknownCoverageRatio: 0.5, SoftMaxUnits: 10, HardCeilingUnits: 60));
+
+        AssertClosed(result, tree);
+        Assert.Equal(40, result.Coverage!.DirectUnitCount);
+        Assert.Equal(0, result.Coverage.OverflowUnitCount);
+    }
+
+    [Fact]
+    public void FragmentedDriveReachesCoverageBeyondSoftBudgetWithoutReviewingTinyTail()
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 700; i++) tree.File($@"large-{i:D4}\payload", 10 * MiB);
+        for (int i = 0; i < 1300; i++)
+        {
+            tree.Dir($@"tiny-{i:D4}\.git");
+            tree.File($@"tiny-{i:D4}\readme", 1024);
+        }
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        Assert.Equal(2000, result.Coverage!.RawCandidateCount);
+        Assert.Equal(690, result.Coverage.DirectUnitCount);
+        Assert.InRange(result.Coverage.DirectCoverageRatio, 0.985, 0.987);
+        Assert.Equal(1310, result.OverflowMergedCount);
+        Assert.InRange(result.AiUnits.Count, 600, 1200);
+    }
+
+    [Fact]
+    public void HardCeilingIncludesOverflowEvenWhenPriorityCoverageCannotFit()
+    {
+        var tree = new Tree();
+        for (int i = 0; i < 1300; i++) tree.File($@"large-{i:D4}\payload", 100 * MiB);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], []);
+
+        AssertClosed(result, tree);
+        Assert.Equal(1200, result.AiUnits.Count);
+        Assert.Equal(1199, result.Coverage!.DirectUnitCount);
+        Assert.Equal(1, result.Coverage.OverflowUnitCount);
+        Assert.Equal(50 * MiB, result.Coverage.ComputedFloorBytes);
+        Assert.True(result.Coverage.DirectCoverageRatio < 0.985);
+    }
+
+    [Fact]
+    public void TightAdaptiveBudgetMergesOverflowByZoneToPreserveDirectSlots()
+    {
+        var trees = new[] { new Tree('D'), new Tree('E'), new Tree('F') };
+        for (int v = 0; v < trees.Length; v++)
+            for (int i = 0; i < 10; i++) trees[v].File($@"dir-{v}-{i:D2}\payload", 10 * MiB);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, trees.Select(t => t.Arena).ToArray(), [],
+            policy: new AdaptiveAggregationPolicy(TargetUnknownCoverageRatio: 1.0, SoftMaxUnits: 10, HardCeilingUnits: 12));
+
+        AssertClosed(result, trees);
+        Assert.Equal(11, result.Coverage!.DirectUnitCount);
+        Assert.Equal(1, result.Coverage.OverflowUnitCount);
+        Assert.True(Assert.Single(result.AiUnits, u => u.IsOverflowSummary).VolumeSerials.Count > 1);
+    }
+
+    [Fact]
+    public void InvalidPolicyRejectsUnusableCoverageFloorsAndBudgets()
+    {
+        var policy = new AdaptiveAggregationPolicy();
+        AdaptiveAggregationPolicy[] invalid =
+        [
+            policy with { TargetUnknownCoverageRatio = double.NaN },
+            policy with { TargetUnknownCoverageRatio = 1.1 },
+            policy with { MinFloorBytes = -1 },
+            policy with { MaxFloorBytes = 4 * MiB },
+            policy with { SoftMaxUnits = 0 },
+            policy with { HardCeilingUnits = 1 },
+            policy with { MaxOverflowSamplePaths = 0 },
+        ];
+        var aggregator = new SemanticDiskAggregator(Rules());
+        foreach (var candidate in invalid)
+            Assert.Throws<ArgumentOutOfRangeException>(() => aggregator.Aggregate(ScanId, [], [], policy: candidate));
     }
 
     [Fact]
@@ -346,8 +516,10 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.Equal(@"D:\" + container, Assert.Single(result.AiUnits, u => u.Domain == SemanticUnitDomain.UserCustomAndLargeFiles).PrimaryPath);
     }
 
-    [Fact]
-    public void MoreVolumeDomainPairsThanSlotsRetainBothZonesAndEveryLargeFile()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MoreVolumeDomainPairsThanSlotsRetainBothZonesAndEveryLargeFile(bool adaptive)
     {
         var trees = Enumerable.Range(0, 12).Select(i => new Tree((char)('D' + i))).ToArray();
         foreach (var tree in trees)
@@ -356,7 +528,8 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
             for (int i = 0; i < 7; i++) tree.File($@"repo\large-{i}.bin", 50 * MiB);
             tree.File(@"little\a.txt", 10);
         }
-        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, trees.Select(t => t.Arena).ToArray(), [], maxAiUnits: 1);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, trees.Select(t => t.Arena).ToArray(), [], maxAiUnits: 1,
+            policy: adaptive ? new AdaptiveAggregationPolicy(SoftMaxUnits: 8, HardCeilingUnits: 10) : null);
         AssertClosed(result, trees);
         Assert.Equal(24, result.RawZone2And3CountBeforeCap);
         Assert.InRange(result.AiUnits.Count, 1, 10);
@@ -429,6 +602,7 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         long totalAllocated = GC.GetTotalAllocatedBytes() - initialAllocated;
         var z = result.Accounting;
         long totalUnknownBytes = z.Zone2AiCandidateBytes + z.Zone3MicroClusterBytes;
+        var coverage = Assert.IsType<AggregationCoverageMetrics>(result.Coverage);
         var directUnits = result.AiUnits.Where(u => !u.IsOverflowSummary && u.Domain != SemanticUnitDomain.OverflowSummary).ToArray();
         var overflowUnits = result.AiUnits.Where(u => u.IsOverflowSummary || u.Domain == SemanticUnitDomain.OverflowSummary).ToArray();
         long directBytes = directUnits.Sum(u => u.AllocatedBytes);
@@ -438,11 +612,11 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         output.WriteLine("节点 {0}，物理槽位 {1}，索引 {2}，系统保留 {3}，隔离区 {4}，未索引差额 {5}，硬链接去重 {6} 字节", scan.Arena.NodeCount, scan.Arena.FileSlotCount, v.DedupedMftAllocatedBytes, v.SystemReservedBytes, v.QuarantinePendingBytes, v.UnindexedGapBytes, v.HardlinkInflationSavedBytes);
         output.WriteLine("四区字节 {0} / {1} / {2} / {3}，合计 {4}，闭合 {5}", z.Zone0ProtectedBytes, z.Zone1KnownRuleAndActiveBytes, z.Zone2AiCandidateBytes, z.Zone3MicroClusterBytes, z.AccountedSumBytes, z.IsExactClosed);
         output.WriteLine("活动记录 {0}，失效记录 {1}，离线卡 {2}，保护项 {3}，单元 {4} → {5}，汇总输入 {6}", result.ActiveAnchors.Count, result.GhostRegistryItems.Count, result.OfflineT1Cards.Count, result.ProtectedItems.Count, result.RawZone2And3CountBeforeCap, result.AiUnits.Count, result.OverflowMergedCount);
-        output.WriteLine("BENCH_AGG_METRICS: Drive={0}; Tier={1}; Nodes={2}; ScanMs={3}; AggMs={4}; TotalMs={5}; AllocBytes={6}; OfflineT1={7}; RawUnits={8}; TotalUnits={9}; DirectUnits={10}; OverflowUnits={11}; OverflowMerged={12}; UnknownBytes={13}; DirectBytes={14}; OverflowBytes={15}; DirectCoverage={16:F6}",
+        output.WriteLine("BENCH_AGG_METRICS: Drive={0}; Tier={1}; Nodes={2}; ScanMs={3}; AggMs={4}; TotalMs={5}; AllocBytes={6}; OfflineT1={7}; RawUnits={8}; TotalUnits={9}; DirectUnits={10}; OverflowUnits={11}; OverflowMerged={12}; UnknownBytes={13}; DirectBytes={14}; OverflowBytes={15}; DirectCoverage={16:F6}; ComputedFloor={17}; Coverage={18:F6}",
             driveRoot, scan.Snapshot.TierMode, scan.Arena.NodeCount, scanMs, aggMs, timer.ElapsedMilliseconds, totalAllocated,
             result.OfflineT1Cards.Count, result.RawZone2And3CountBeforeCap, result.AiUnits.Count,
             directUnits.Length, overflowUnits.Length, result.OverflowMergedCount,
-            totalUnknownBytes, directBytes, overflowBytes, directCoverage);
+            totalUnknownBytes, directBytes, overflowBytes, directCoverage, coverage.ComputedFloorBytes, coverage.DirectCoverageRatio);
         foreach (var ov in overflowUnits.Take(2))
         {
             output.WriteLine("OVERFLOW_SAMPLE ({0}, {1} bytes): {2}", ov.Domain, ov.AllocatedBytes, string.Join(" | ", ov.MemberPaths.Take(5)));
@@ -479,6 +653,15 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.Equal(z.Zone3MicroClusterBytes, result.AiUnits.Where(u => u.Zone == DiskZoneKind.Zone3MicroOrphanCluster).Sum(u => u.AllocatedBytes));
         Assert.Equal(result.AiUnits.Count, result.AiUnits.Select(u => u.UnitId).Distinct().Count());
         Assert.All(result.AiUnits, u => Assert.Equal(u.AllocatedBytes, u.Dossier.AllocatedBytes));
+        var coverage = Assert.IsType<AggregationCoverageMetrics>(result.Coverage);
+        Assert.Equal(z.Zone2AiCandidateBytes + z.Zone3MicroClusterBytes, coverage.TotalUnknownBytes);
+        Assert.Equal(result.AiUnits.Where(u => !u.IsOverflowSummary).Sum(u => u.AllocatedBytes), coverage.DirectlyReviewedBytes);
+        Assert.Equal(result.AiUnits.Where(u => u.IsOverflowSummary).Sum(u => u.AllocatedBytes), coverage.OverflowBytes);
+        Assert.Equal(coverage.TotalUnknownBytes, coverage.DirectlyReviewedBytes + coverage.OverflowBytes);
+        Assert.Equal(coverage.TotalUnknownBytes <= 0 ? 1.0 : (double)coverage.DirectlyReviewedBytes / coverage.TotalUnknownBytes, coverage.DirectCoverageRatio);
+        Assert.Equal(result.RawZone2And3CountBeforeCap, coverage.RawCandidateCount);
+        Assert.Equal(result.AiUnits.Count(u => !u.IsOverflowSummary), coverage.DirectUnitCount);
+        Assert.Equal(result.AiUnits.Count(u => u.IsOverflowSummary), coverage.OverflowUnitCount);
     }
 
     private static RulePackEvaluator Rules(params RuleDefinition[] rules) => new([new RulePackDocument("test", "1", null, rules)]);

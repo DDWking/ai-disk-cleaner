@@ -46,13 +46,23 @@ public sealed class SemanticDiskAggregator
     /// <summary>Partitions the arenas using the optional canonical keep set returned by <see cref="PersistentKeepPolicy.ReadPaths"/>.</summary>
     public SemanticAggregationResult Aggregate(string scanId, IReadOnlyList<ScanArena> arenas,
         IReadOnlyList<LiveAnchorRecord> anchors, IReadOnlyList<VolumeReconciliation>? volumeSummaries = null,
-        IReadOnlySet<string>? persistentKeepPaths = null, int maxAiUnits = 300, CancellationToken ct = default)
+        IReadOnlySet<string>? persistentKeepPaths = null, int? maxAiUnits = null, CancellationToken ct = default,
+        AdaptiveAggregationPolicy? policy = null)
     {
         using var op = AppLog.Begin("Aggregate");
         try
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(scanId);
             ct.ThrowIfCancellationRequested();
+            bool explicitCeiling = policy is null && maxAiUnits.HasValue;
+            int capped = Math.Clamp(maxAiUnits ?? 300, 10, 1200);
+            var effectivePolicy = policy ?? (explicitCeiling
+                ? new AdaptiveAggregationPolicy(TargetUnknownCoverageRatio: 1.0, SoftMaxUnits: capped, HardCeilingUnits: capped)
+                : new AdaptiveAggregationPolicy());
+            if (!double.IsFinite(effectivePolicy.TargetUnknownCoverageRatio) || effectivePolicy.TargetUnknownCoverageRatio is < 0 or > 1
+                || effectivePolicy.MinFloorBytes < 0 || effectivePolicy.MaxFloorBytes < effectivePolicy.MinFloorBytes
+                || effectivePolicy.SoftMaxUnits < 1 || effectivePolicy.HardCeilingUnits < 2 || effectivePolicy.MaxOverflowSamplePaths < 1)
+                throw new ArgumentOutOfRangeException(nameof(policy));
             var keeps = new HashSet<string>((persistentKeepPaths ?? Enumerable.Empty<string>()).Select(ReviewSignatureCodec.NormalizeCanonicalPath), Paths);
             var keepAncestors = new HashSet<string>(Paths);
             foreach (string path in keeps)
@@ -91,9 +101,12 @@ public sealed class SemanticDiskAggregator
                 volumes.Sum(v => v.Arena.DedupedMftAllocatedBytes));
             if (!accounting.IsExactClosed) throw new InvalidDataException("分区总字节数与物理扫描结果不符。");
 
+            long totalUnknownBytes = zoneBytes[(int)DiskZoneKind.Zone2SemanticAiCandidate] + zoneBytes[(int)DiskZoneKind.Zone3MicroOrphanCluster];
+            long computedFloor = totalUnknownBytes <= 0 ? effectivePolicy.MinFloorBytes
+                : Math.Clamp((long)(totalUnknownBytes * 0.0005), effectivePolicy.MinFloorBytes, effectivePolicy.MaxFloorBytes);
             var units = GroupUnits(parts.Where(p => p.Zone >= DiskZoneKind.Zone2SemanticAiCandidate && (p.HasOwnedEntries || p.Volume.HasAiAlias(p))));
             int rawCount = units.Count;
-            units = Cap(units, Math.Clamp(maxAiUnits, 10, 300), out int overflowMerged);
+            units = SelectUnits(units, effectivePolicy, totalUnknownBytes, explicitCeiling, out int overflowMerged);
             foreach (var group in units)
                 foreach (var part in group.Parts) part.Group = group;
             foreach (var volume in volumes) volume.CollectOwnedMetadata(_hasVirtualDiskContext);
@@ -120,10 +133,19 @@ public sealed class SemanticDiskAggregator
                 }
             }
 
-            var output = FreezeUnits(units, active, ct);
+            var output = FreezeUnits(units, active, effectivePolicy.MaxOverflowSamplePaths, ct);
+            long directBytes = 0, overflowBytes = 0;
+            int directCount = 0, overflowCount = 0;
+            foreach (var unit in output)
+            {
+                if (unit.IsOverflowSummary) { overflowBytes += unit.AllocatedBytes; overflowCount++; }
+                else { directBytes += unit.AllocatedBytes; directCount++; }
+            }
+            var coverage = new AggregationCoverageMetrics(totalUnknownBytes, directBytes, overflowBytes,
+                totalUnknownBytes <= 0 ? 1.0 : (double)directBytes / totalUnknownBytes, computedFloor, rawCount, directCount, overflowCount);
             op.Done($"cards={cards.Count} aiUnits={output.Count}/{rawCount} overflow={overflowMerged} protected={protectedItems.Count}", cards.Count);
             return new SemanticAggregationResult(scanId, accounting, cards, protectedItems, output, active, ghosts,
-                MachineSummary(arenas, volumeSummaries ?? [], accounting, active), rawCount, overflowMerged);
+                MachineSummary(arenas, volumeSummaries ?? [], accounting, active), rawCount, overflowMerged, coverage);
         }
         catch (OperationCanceledException)
         {
@@ -147,7 +169,7 @@ public sealed class SemanticDiskAggregator
         public HashSet<Part>? SpecialAliasOwners;
         public string? Stem, AppContainer, ProjectMarker;
         public readonly List<int> Files = [];
-        public readonly List<string> Targets = [];
+        public readonly List<(string Path, long Bytes)> Targets = [];
         public int DirCount, FileCount;
         public long Bytes, Shared, Oldest, Newest;
         public bool UnknownExclusive, HasSpecial, HasEmptyDirectory;
@@ -536,7 +558,8 @@ public sealed class SemanticDiskAggregator
             {
                 if (UnsafeWhole[n] || Owner[n] is not { } part || (part.Group is null && (part.Kind != Kind.Cache || part.FileCount == 0))) continue;
                 int parent = Arena.GetParentNodeIdx(n);
-                if (parent < 0 || Owner[parent] != part || UnsafeWhole[parent]) part.Targets.Add(Arena.GetCanonicalPath(n));
+                if (parent < 0 || Owner[parent] != part || UnsafeWhole[parent])
+                    part.Targets.Add((Arena.GetCanonicalPath(n), Arena.GetRollupAllocatedBytes(n)));
             }
         }
     }
@@ -551,7 +574,7 @@ public sealed class SemanticDiskAggregator
     {
         var first = group[0];
         var rule = first.Match!.Rule;
-        string[] paths = ReviewSignatureCodec.NormalizeAndSortPaths(group.SelectMany(p => p.Targets)
+        string[] paths = ReviewSignatureCodec.NormalizeAndSortPaths(group.SelectMany(p => p.Targets.Select(t => t.Path))
             .Where(p => ExecutionPathFence.EvaluateStaticHardFence(p) is null)).ToArray();
         if (paths.Length == 0) return null;
 
@@ -716,25 +739,38 @@ public sealed class SemanticDiskAggregator
         return groups.Where(g => g.Parts.Any(p => p.HasOwnedEntries)).ToList();
     }
 
-    private static List<Group> Cap(List<Group> units, int limit, out int merged)
+    private static List<Group> SelectUnits(List<Group> units, AdaptiveAggregationPolicy policy, long totalUnknownBytes,
+        bool explicitCeiling, out int merged)
     {
         merged = 0;
-        if (units.Count <= limit) return units;
+        int limit = policy.HardCeilingUnits;
+        if (units.Count <= limit && (explicitCeiling || units.Count <= policy.SoftMaxUnits)) return units;
         var ranked = units.OrderByDescending(u => u.Priority).ThenByDescending(u => u.Bytes)
             .ThenBy(u => u.PrimaryPath, Paths).ThenBy(u => u.Id, StringComparer.Ordinal).ToArray();
+        int desiredKeep = ranked.Length;
+        if (!explicitCeiling)
+        {
+            desiredKeep = 0;
+            long directBytes = 0;
+            // Preserve small drives and the soft budget before trimming a tail already covered by bytes.
+            while (desiredKeep < ranked.Length && (desiredKeep < policy.SoftMaxUnits || ranked[desiredKeep].Priority
+                || directBytes < totalUnknownBytes * policy.TargetUnknownCoverageRatio))
+                directBytes += ranked[desiredKeep++].Bytes;
+        }
         var keys = new HashSet<(string Serial, SemanticUnitDomain Domain)>();
         int keep = ranked.Length;
-        while (keep > 0 && keep + keys.Count > limit)
+        while (keep > 0 && (keep > desiredKeep || keep + keys.Count > limit))
         {
             var unit = ranked[--keep];
             foreach (var p in unit.Parts) keys.Add((p.Volume.Arena.VolumeSerial, unit.Domain));
         }
-        var result = new List<Group>(limit);
-        if (keys.Count > limit)
+        var result = new List<Group>(Math.Min(ranked.Length, limit));
+        int zoneKeep = Math.Min(desiredKeep, limit - 1);
+        if (ranked.Skip(zoneKeep).Any(u => u.Zone != ranked[^1].Zone)) zoneKeep = Math.Min(desiredKeep, limit - 2);
+        if (keys.Count > limit || (!explicitCeiling && keep < zoneKeep))
         {
-            // There are more distinct (volume, domain) pairs than slots. Reserve one summary per physical zone.
-            keep = limit - 1;
-            if (ranked.Skip(keep).Any(u => u.Zone != ranked[^1].Zone)) keep--;
+            // When domain summaries crowd out direct review, reserve one slot per physical zone instead.
+            keep = zoneKeep;
             result.AddRange(ranked.Skip(keep).SelectMany(u => u.Parts).GroupBy(p => p.Zone).Select(g => new Group(g, overflow: true)));
         }
         else
@@ -747,7 +783,7 @@ public sealed class SemanticDiskAggregator
         return result;
     }
 
-    private IReadOnlyList<SemanticUnit> FreezeUnits(List<Group> groups, LiveAnchorRecord[] active, CancellationToken ct)
+    private IReadOnlyList<SemanticUnit> FreezeUnits(List<Group> groups, LiveAnchorRecord[] active, int maxOverflowSamplePaths, CancellationToken ct)
     {
         var ids = new Dictionary<string, string>(Paths);
         var seeds = new Dictionary<string, LogicalEntitySeed>(StringComparer.Ordinal);
@@ -756,9 +792,16 @@ public sealed class SemanticDiskAggregator
         {
             ct.ThrowIfCancellationRequested();
             var paths = new SortedSet<string>(Paths);
-            foreach (var part in group.Parts) paths.UnionWith(part.Targets);
+            var weights = group.Domain == SemanticUnitDomain.OverflowSummary ? new Dictionary<string, long>(Paths) : null;
+            foreach (var part in group.Parts)
+                foreach (var target in part.Targets)
+                {
+                    paths.Add(target.Path);
+                    if (weights is not null) weights[target.Path] = Math.Max(weights.GetValueOrDefault(target.Path), target.Bytes);
+                }
             foreach (string path in paths) ids[path] = group.Id;
-            members[group] = group.Domain == SemanticUnitDomain.OverflowSummary ? paths.Take(64).ToArray() : paths.ToArray();
+            members[group] = weights is null ? paths.ToArray() : weights.OrderByDescending(t => t.Value).ThenBy(t => t.Key, Paths)
+                .Take(maxOverflowSamplePaths).Select(t => t.Key).ToArray();
             if (group.Domain != SemanticUnitDomain.OverflowSummary && group.Parts.FirstOrDefault(p => p.Anchor is not null)?.Anchor is { } anchor)
                 seeds[group.Id] = new LogicalEntitySeed { EntityId = group.Id, Kind = "app", DisplayName = anchor.DisplayName, PrimaryAnchor = anchor };
         }

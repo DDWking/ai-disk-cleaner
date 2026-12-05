@@ -709,12 +709,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            if (IsCurrent(scanGen)) StatusHeadline = "已停止 AI 深度分析，已保留本地规则结果。";
+            if (IsCurrentAi(scanGen, aiGen)) StatusHeadline = "已停止 AI 深度分析，已保留本地规则结果。";
         }
         catch (Exception ex)
         {
             AppLog.Record("AiAnalyze", ex, "ai analyze");
-            if (IsCurrent(scanGen))
+            if (IsCurrentAi(scanGen, aiGen))
             {
                 WarningBannerText = "AI 深度分析未完成，本地规则结果仍可正常清理。";
                 StatusHeadline = "AI 深度分析失败。";
@@ -782,6 +782,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             }
 
             var keeps = await Task.Run(ReadPersistentKeepPaths, ct);
+            ct.ThrowIfCancellationRequested();
+            if (!IsCurrentAi(scanGeneration, aiGeneration)) return;
             MergeKeptItems(aggregation.ProtectedItems.Concat(result.KeptItems), keeps, resetScanDerived: true, notifyCounts: false);
             RecalculateStorageBar();
             OnCountsChanged();

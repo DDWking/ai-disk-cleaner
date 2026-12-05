@@ -99,6 +99,63 @@ public sealed class MainWorkbenchViewModelTests
         Assert.Contains(harness.ViewModel.FilteredKeptItems, static kept => string.Equals(kept.CanonicalPath, "X:\\Cache\\ai-round1.tmp", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancel_at_background_keep_read_preserves_keeps_and_progress_after_drive_switch(bool switchDrive)
+    {
+        var lateKeep = new KeptTrustItem(@"X:\LateAiKeep", "旧分析结果", 80, "保留", "AI 复核", DateTimeOffset.UtcNow);
+        var analyzer = new FakeAnalyzer((_, _, _, _, _) => Task.FromResult(
+            Harness.EmptyAnalysis("scan-1") with { KeptItems = [lateKeep] }));
+        using var harness = new Harness(configured: true, analyzer: analyzer);
+        harness.SeedKeep(@"X:\ExistingKeep", "已记住");
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+
+        using var connection = harness.Catalog.OpenConnection();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "UPDATE user_decisions SET note = note;";
+        command.ExecuteNonQuery();
+
+        // The synchronous analyzer leaves the blocked Keep read as the first asynchronous continuation.
+        var paused = new PausedSynchronizationContext();
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(paused);
+            harness.ViewModel.StartAiAnalysisCommand.Execute(null);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        transaction.Rollback();
+
+        string[] expectedKeeps;
+        string expectedProgress, expectedHeadline;
+        try
+        {
+            await paused.Continuation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(harness.ViewModel.IsAiAnalyzing);
+            harness.ViewModel.CancelAiAnalysisCommand.Execute(null);
+            if (switchDrive) harness.ViewModel.SelectDriveCommand.Execute(@"Y:\");
+            expectedKeeps = harness.ViewModel.FilteredKeptItems.Select(k => k.CanonicalPath).ToArray();
+            expectedProgress = harness.ViewModel.AiProgressText;
+            expectedHeadline = harness.ViewModel.StatusHeadline;
+        }
+        finally
+        {
+            await paused.ResumeAsync();
+            await paused.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.Equal(switchDrive ? @"Y:\" : @"X:\", harness.ViewModel.SelectedDrive?.RootPath);
+        Assert.Equal(expectedKeeps, harness.ViewModel.FilteredKeptItems.Select(k => k.CanonicalPath));
+        Assert.DoesNotContain(harness.ViewModel.FilteredKeptItems, k => k.CanonicalPath == lateKeep.CanonicalPath);
+        Assert.Equal(expectedProgress, harness.ViewModel.AiProgressText);
+        Assert.Equal(expectedHeadline, harness.ViewModel.StatusHeadline);
+        Assert.False(harness.ViewModel.IsBusy);
+    }
+
     [Fact]
     public async Task Remember_keep_sends_signed_keep_order_and_moves_target_to_kept_list()
     {
@@ -469,6 +526,25 @@ public sealed class MainWorkbenchViewModelTests
             => new("txn-test", orders.FirstOrDefault()?.ScanId ?? "scan-1", 0, 0, 0, 0,
                 orders.SelectMany(order => order.SelectedSubsetPaths.Select(path => new CleanupItemOutcome(path, order.Action,
                     disposition, order.EstimatedBytes, "", lockingProcesses))).ToArray(), DateTimeOffset.UtcNow);
+    }
+
+    private sealed class PausedSynchronizationContext : SynchronizationContext
+    {
+        private bool _resumed;
+        public TaskCompletionSource<(SendOrPostCallback Callback, object? State)> Continuation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Completed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            if (_resumed) callback(state);
+            else Continuation.SetResult((callback, state));
+        }
+        public override void OperationCompleted() => Completed.TrySetResult();
+        public async Task ResumeAsync()
+        {
+            var continuation = await Continuation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            _resumed = true;
+            continuation.Callback(continuation.State);
+        }
     }
 
     private sealed class FakeDispatcher : IUiDispatcher { public void Invoke(Action action) => action(); }

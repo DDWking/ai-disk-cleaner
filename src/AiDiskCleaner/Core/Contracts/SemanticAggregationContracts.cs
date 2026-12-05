@@ -124,7 +124,7 @@ public sealed record FolderDossier(
 }
 
 /// <summary>
-/// Atomic unit in Zone 2 or Zone 3 queued for fast batched AI adjudication (global cap <= 300).
+/// Atomic unit in Zone 2 or Zone 3 queued for fast batched AI adjudication under an adaptive budget.
 /// MemberPaths are cross-drive merged paths exclusively owned by this unit (never overlapping Zone 0/1).
 /// </summary>
 public sealed record SemanticUnit(
@@ -145,6 +145,24 @@ public sealed record SemanticUnit(
     FolderDossier Dossier,
     bool IsOverflowSummary = false);
 
+public sealed record AdaptiveAggregationPolicy(
+    double TargetUnknownCoverageRatio = 0.985,
+    long MinFloorBytes = 5L * 1024 * 1024,
+    long MaxFloorBytes = 50L * 1024 * 1024,
+    int SoftMaxUnits = 600,
+    int HardCeilingUnits = 1200,
+    int MaxOverflowSamplePaths = 64);
+
+public sealed record AggregationCoverageMetrics(
+    long TotalUnknownBytes,
+    long DirectlyReviewedBytes,
+    long OverflowBytes,
+    double DirectCoverageRatio,
+    long ComputedFloorBytes,
+    int RawCandidateCount,
+    int DirectUnitCount,
+    int OverflowUnitCount);
+
 /// <summary>
 /// Complete closed output of SemanticDiskAggregator ready for immediate offline UI display
 /// and fast high-concurrency AI adjudication.
@@ -159,7 +177,8 @@ public sealed record SemanticAggregationResult(
     IReadOnlyList<LiveAnchorRecord> GhostRegistryItems,
     string MachineSummaryBlock1a,
     int RawZone2And3CountBeforeCap,
-    int OverflowMergedCount);
+    int OverflowMergedCount,
+    AggregationCoverageMetrics? Coverage = null);
 
 /// <summary>
 /// Candidate verdict submitted by an AI exploration pack via commit_verdicts_batch.
