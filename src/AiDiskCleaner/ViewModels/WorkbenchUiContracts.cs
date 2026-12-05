@@ -30,6 +30,13 @@ public enum CleanSortMode
     TitleAsc = 1,
 }
 
+public enum KeptSubFilter
+{
+    All = 0,
+    UserManual = 1,
+    SystemProtected = 2,
+}
+
 public interface IUiDispatcher
 {
     void Invoke(Action action);
@@ -137,6 +144,13 @@ public sealed record StorageBarMetrics(
     string ProtectedLegendText,
     string FreeLegendText);
 
+public sealed record CleanupConfirmItem(
+    string Title,
+    string PrimaryPath,
+    string ActionBadgeText,
+    string SizeText,
+    bool IsSafeDirectDelete);
+
 public sealed record CleanupConfirmSummary(
     int TotalCount,
     int DirectDeleteCount,
@@ -145,7 +159,11 @@ public sealed record CleanupConfirmSummary(
     long QuarantineBytes,
     IReadOnlyList<string> PreviewTitles,
     string HeadlineText,
-    string DetailText);
+    string DetailText,
+    string TotalReclaimText = "",
+    string DirectBreakdownText = "",
+    string QuarantineBreakdownText = "",
+    IReadOnlyList<CleanupConfirmItem>? PreviewItems = null);
 
 public sealed record CleanupOutcomeBanner(
     int SucceededCount,

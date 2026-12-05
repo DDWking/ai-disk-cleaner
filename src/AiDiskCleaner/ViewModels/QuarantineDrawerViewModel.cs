@@ -14,7 +14,10 @@ public sealed record QuarantineEntryViewModel(
     string SizeText,
     string QuarantinedAtText,
     string ExpiryText,
-    bool IsExpired);
+    bool IsExpired)
+{
+    public override string ToString() => $"{DisplayName} {SizeText}";
+}
 
 public sealed class QuarantineDrawerViewModel : ObservableObject
 {

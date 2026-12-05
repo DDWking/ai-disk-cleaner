@@ -175,6 +175,56 @@ public sealed class MainWindowVisualSmokeTests
         });
     }
 
+    [Fact]
+    public void MainWindow_uninstall_select_all_syncs_and_ignores_protected_items()
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            using var harness = new VisualHarness(dispatcher);
+            MainWindow? window = null;
+            ThemeService.Apply(AppTheme.Light);
+
+            try
+            {
+                window = new MainWindow(harness.ViewModel)
+                {
+                    Width = 1240,
+                    Height = 740,
+                    Left = -10000,
+                    Top = -10000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                };
+                harness.BindWindow(window);
+                window.Show();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                var app1 = new Models.AppUninstallItem { Name = "App One", CanUninstall = true, ActualSizeBytes = 1024, HasMeasuredSize = true };
+                var app2 = new Models.AppUninstallItem { Name = "App Two", CanUninstall = true, ActualSizeBytes = 2048, HasMeasuredSize = true };
+                var sysApp = new Models.AppUninstallItem { Name = "System Core", CanUninstall = false, IsProtected = true, ActualSizeBytes = 4096, HasMeasuredSize = true };
+                window.SetSampleAppsForVisualTest([app1, app2, sysApp]);
+                harness.ViewModel.SwitchPrimaryTab(PrimaryViewTab.AppUninstall);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                window.UninstallSelectAllState = true;
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(app1.Selected);
+                Assert.True(app2.Selected);
+                Assert.False(sysApp.Selected);
+
+                app1.Selected = false;
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Null(window.UninstallSelectAllState);
+            }
+            finally
+            {
+                window?.Close();
+                ThemeService.Apply(AppTheme.Light);
+            }
+        });
+    }
+
     private static void AssertCleanChineseCopy(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return;

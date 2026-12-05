@@ -149,6 +149,11 @@ public sealed class AppUninstallItem : INotifyPropertyChanged
     /// 这类条目不属于用户安装的软件：界面如实标注它是系统自带，不给卸载建议。
     /// </summary>
     public bool InboxComponent { get; set; }
+    public bool IsProtectedDisplay => !CanUninstall;
+    public string ProtectedReasonBadge => InboxComponent ? "系统组件" : SystemComponent ? "系统保护" : IsProtected ? "受保护" : "锁定";
+    public string SelectionBlockReason => CanUninstall
+        ? "勾选此软件加入批量卸载"
+        : "系统组件或受保护项，为确保系统稳定已锁定卸载";
     public bool HasStartup { get; set; }
     public AppRunningState RunningState
     {
@@ -226,8 +231,10 @@ public sealed class AppUninstallItem : INotifyPropertyChanged
             return (mb >= 100 ? Math.Round(mb).ToString("0") : mb.ToString("0.0")) + " MB";
         }
         double g = bytes / (1024.0 * 1024 * 1024);
-        return (g >= 100 ? Math.Round(g).ToString("0") : g.ToString("0.0")) + " G";
+        return (g >= 100 ? Math.Round(g).ToString("0") : g.ToString("0.0")) + " GB";
     }
+
+    public override string ToString() => $"{Name} {ActualSizeText}";
 
     public string InstallDateText => InstallDate == DateTime.MinValue ? "—" : InstallDate.ToString("yyyy-MM-dd");
 

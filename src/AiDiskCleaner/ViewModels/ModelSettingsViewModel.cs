@@ -61,7 +61,18 @@ public sealed class ModelSettingsViewModel : ObservableObject
         }
     }
     public string? TestStatusText { get => _testStatusText; private set => SetProperty(ref _testStatusText, value); }
-    public bool? LastTestSucceeded { get => _lastTestSucceeded; private set => SetProperty(ref _lastTestSucceeded, value); }
+    public bool? LastTestSucceeded
+    {
+        get => _lastTestSucceeded;
+        private set
+        {
+            if (!SetProperty(ref _lastTestSucceeded, value)) return;
+            OnPropertyChanged(nameof(HasTestSuccess));
+            OnPropertyChanged(nameof(HasTestFailure));
+        }
+    }
+    public bool HasTestSuccess => LastTestSucceeded == true;
+    public bool HasTestFailure => LastTestSucceeded == false;
     public string? SaveErrorText { get => _saveErrorText; private set => SetProperty(ref _saveErrorText, value); }
     public bool IsConfigured => V4ModelConfigStore.IsConfiguredForAi(new SingleModelConfig(BaseUrl, ApiKey, ModelId, PreferredProtocol));
 
@@ -112,8 +123,11 @@ public sealed class ModelSettingsViewModel : ObservableObject
         {
             var result = await _llmClient.ProbeSingleModelAsync(BuildConfig(), cts.Token);
             LastTestSucceeded = result.Success;
+            string elapsed = result.LatencyMs < 1000
+                ? $"{result.LatencyMs} ms"
+                : FormattableString.Invariant($"{result.LatencyMs / 1000.0:0.0} s");
             TestStatusText = result.Success
-                ? $"连接成功，已识别为 {ProtocolLabel(result.ResolvedProtocol)}，耗时 {result.LatencyMs} 毫秒。"
+                ? $"连接成功 · 已识别 {ProtocolLabel(result.ResolvedProtocol)} · 耗时 {elapsed}"
                 : "连接失败，请检查服务地址、模型名称和密钥。";
         }
         catch (OperationCanceledException)

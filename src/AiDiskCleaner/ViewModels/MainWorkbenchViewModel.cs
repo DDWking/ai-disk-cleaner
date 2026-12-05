@@ -56,7 +56,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private DriveOptionItem? _selectedDrive;
     private WorkbenchItemViewModel? _selectedItem;
+    private KeptItemViewModel? _selectedKeptItem;
     private CleanFilterTab _activeFilter;
+    private KeptSubFilter _keptFilterMode;
     private CleanSortMode _sortMode = CleanSortMode.SizeDesc;
     private RightInspectorMode _rightMode;
     private PrimaryViewTab _activePrimaryTab;
@@ -81,6 +83,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private int _activeQuarantineCount;
     private bool _keptDirty = true;
     private string _lastKeptSearch = string.Empty;
+    private KeptSubFilter _lastKeptFilter = (KeptSubFilter)(-1);
+    private CleanSortMode _lastKeptSort = (CleanSortMode)(-1);
     private string? _keptTruncatedNotice;
     private IReadOnlyList<SignedCleanupOrder>? _pendingConfirmOrders;
     private IReadOnlyList<string>? _pendingConfirmCardIds;
@@ -164,7 +168,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         StartAiAnalysisCommand = new AsyncRelayCommand(StartAiAnalysisAsync, () => CanStartAiAnalysis);
         CancelAiAnalysisCommand = new RelayCommand(CancelAiAnalysis, () => IsAiAnalyzing);
         SetFilterCommand = new RelayCommand<object?>(SetFilter);
+        SetKeptSubFilterCommand = new RelayCommand<object?>(SetKeptSubFilter);
         ToggleSortModeCommand = new RelayCommand(ToggleSortMode);
+        ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
         SetPrimaryTabCommand = new RelayCommand<object?>(SetPrimaryTab);
         SelectDriveCommand = new RelayCommand<object?>(SelectDrive, _ => !IsBusy);
         SelectAllSafeCommand = new RelayCommand(SelectAllSafe, () => SafeCount > 0 && !IsScanning && !IsExecutingCleanup);
@@ -182,6 +188,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         SetDetailsModeCommand = new RelayCommand(() => RightMode = RightInspectorMode.Details);
         SetTreeModeCommand = new RelayCommand(() => RightMode = RightInspectorMode.DirectoryTree);
         ShowDirectoryTreeForSelectedCommand = new RelayCommand(ShowDirectoryTreeForSelected, () => SelectedItem is not null);
+        ShowDirectoryTreeForKeptCommand = new RelayCommand(ShowDirectoryTreeForKept, () => SelectedKeptItem is not null);
         OpenQuarantineDrawerCommand = new AsyncRelayCommand(OpenQuarantineDrawerAsync, () => !IsBusy);
         CloseQuarantineDrawerCommand = new RelayCommand(() => IsQuarantineDrawerOpen = false);
         OpenAiConfigCommand = new RelayCommand(OpenAiConfigDialog);
@@ -235,12 +242,33 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
     }
 
+    public KeptItemViewModel? SelectedKeptItem
+    {
+        get => _selectedKeptItem;
+        set
+        {
+            if (!SetProperty(ref _selectedKeptItem, value)) return;
+            ((RelayCommand)ShowDirectoryTreeForKeptCommand).RaiseCanExecuteChanged();
+        }
+    }
+
     public CleanFilterTab ActiveFilter
     {
         get => _activeFilter;
         private set
         {
             if (SetProperty(ref _activeFilter, value)) RefreshFilteredItems();
+        }
+    }
+
+    public KeptSubFilter KeptFilterMode
+    {
+        get => _keptFilterMode;
+        private set
+        {
+            if (!SetProperty(ref _keptFilterMode, value)) return;
+            _keptDirty = true;
+            RefreshFilteredItems();
         }
     }
 
@@ -267,11 +295,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             if (!SetProperty(ref _rightMode, value)) return;
             OnPropertyChanged(nameof(IsDetailsMode));
             OnPropertyChanged(nameof(IsTreeMode));
+            OnPropertyChanged(nameof(IsCleanDetailsVisible));
+            OnPropertyChanged(nameof(IsKeptDetailsVisible));
         }
     }
 
     public bool IsDetailsMode => RightMode == RightInspectorMode.Details;
     public bool IsTreeMode => RightMode == RightInspectorMode.DirectoryTree;
+    public bool IsCleanDetailsVisible => IsDetailsMode && !IsKeptTabActive;
+    public bool IsKeptDetailsVisible => IsDetailsMode && IsKeptTabActive;
 
     public PrimaryViewTab ActivePrimaryTab
     {
@@ -294,9 +326,14 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         get => _searchQuery;
         set
         {
-            if (SetProperty(ref _searchQuery, value ?? string.Empty)) RefreshFilteredItems();
+            if (!SetProperty(ref _searchQuery, value ?? string.Empty)) return;
+            OnPropertyChanged(nameof(HasSearchQuery));
+            ((RelayCommand)ClearSearchCommand).RaiseCanExecuteChanged();
+            RefreshFilteredItems();
         }
     }
+
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
 
     public StorageBarMetrics StorageBar
     {
@@ -351,10 +388,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public int SafeCount => _items.Count(static item => item.IsSafeDirectDelete);
     public int ReviewCount => _items.Count(static item => item.IsQuarantineReview);
     public int KeptCount => _keptItems.Count;
+    public int KeptManualCount => _keptItems.Count(static item => item.IsUserPersistedKeep);
+    public int KeptSystemCount => _keptItems.Count(static item => !item.IsUserPersistedKeep);
     public string AllTabLabel => $"全部 {AllCount}";
     public string SafeTabLabel => $"安全清理 {SafeCount}";
     public string ReviewTabLabel => $"待确认 {ReviewCount}";
     public string KeptTabLabel => $"已保留 {KeptCount}";
+    public string KeptAllSubLabel => $"全部 {KeptCount}";
+    public string KeptManualSubLabel => $"手动保留 {KeptManualCount}";
+    public string KeptSystemSubLabel => $"系统保护 {KeptSystemCount}";
 
     public string? KeptTruncatedNotice
     {
@@ -407,7 +449,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public string EmptyListMessage => IsScanning
         ? "正在扫描并构建磁盘目录索引…"
         : IsKeptTabActive
-            ? "暂无保留项目。"
+            ? (!string.IsNullOrWhiteSpace(SearchQuery) || KeptFilterMode != KeptSubFilter.All
+                ? "没有符合当前筛选条件的保留项目。"
+                : "暂无保留项目。")
             : _items.Count == 0
                 ? (IsAiAnalyzing ? "本地规则无直接匹配项，正在等待 AI 深度分析结果…" : "扫描后将在此显示可处理项目。")
                 : "没有符合当前筛选条件的项目。";
@@ -493,7 +537,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public ICommand StartAiAnalysisCommand { get; }
     public ICommand CancelAiAnalysisCommand { get; }
     public ICommand SetFilterCommand { get; }
+    public ICommand SetKeptSubFilterCommand { get; }
     public ICommand ToggleSortModeCommand { get; }
+    public ICommand ClearSearchCommand { get; }
     public ICommand SetPrimaryTabCommand { get; }
     public ICommand SelectDriveCommand { get; }
     public ICommand SelectAllSafeCommand { get; }
@@ -511,6 +557,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public ICommand SetDetailsModeCommand { get; }
     public ICommand SetTreeModeCommand { get; }
     public ICommand ShowDirectoryTreeForSelectedCommand { get; }
+    public ICommand ShowDirectoryTreeForKeptCommand { get; }
     public ICommand OpenQuarantineDrawerCommand { get; }
     public ICommand CloseQuarantineDrawerCommand { get; }
     public ICommand OpenAiConfigCommand { get; }
@@ -599,7 +646,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _lastArena = null;
         DirectoryBrowser.LoadArena(null);
         EvictSessionArenas();
-        _evictCachedArenas?.Invoke();
         RefreshFilteredItems();
 
         try
@@ -928,15 +974,25 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         {
             merged[item.CanonicalPath] = new KeptItemViewModel(item.CanonicalPath, item.DisplayName,
                 FormatSizeHelper.FormatBytes(item.AllocatedBytes), item.ReasonProtected, item.SourceJudge,
-                persistedPaths.Contains(NormalizePathSafe(item.CanonicalPath)));
+                persistedPaths.Contains(NormalizePathSafe(item.CanonicalPath)), item.AllocatedBytes);
         }
         foreach (var row in ReadPersistedKeeps())
-            merged[row.CanonicalPath] = row;
+        {
+            if (merged.TryGetValue(row.CanonicalPath, out var existing) && existing.ByteSize > 0)
+            {
+                merged[row.CanonicalPath] = row with { ByteSize = existing.ByteSize, SizeText = existing.SizeText };
+            }
+            else
+            {
+                merged[row.CanonicalPath] = row;
+            }
+        }
 
         _keptItems.Clear();
         _keptItems.AddRange(merged.Values
             .OrderByDescending(static item => item.IsUserPersistedKeep)
-            .ThenBy(static item => item.DisplayName, StringComparer.OrdinalIgnoreCase));
+            .ThenByDescending(static item => item.ByteSize)
+            .ThenBy(static item => item.DisplayName, StringComparer.Ordinal));
         _keptDirty = true;
         if (notifyCounts) OnCountsChanged();
     }
@@ -1079,6 +1135,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         else if (value is string text && Enum.TryParse(text, true, out CleanFilterTab parsed)) ActiveFilter = parsed;
     }
 
+    private void SetKeptSubFilter(object? value)
+    {
+        if (value is KeptSubFilter filter) KeptFilterMode = filter;
+        else if (value is string text && Enum.TryParse(text, true, out KeptSubFilter parsed)) KeptFilterMode = parsed;
+    }
+
     private void ToggleSortMode()
         => SortMode = SortMode == CleanSortMode.SizeDesc ? CleanSortMode.TitleAsc : CleanSortMode.SizeDesc;
 
@@ -1180,13 +1242,35 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _pendingConfirmScanId = _scanId;
 
         int direct = selected.Count(static item => item.Card.RecommendedAction == ExecutorAction.DirectDelete);
+        int quarantine = selected.Length - direct;
         long directBytes = selected.Where(static item => item.Card.RecommendedAction == ExecutorAction.DirectDelete)
             .Sum(static item => item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes);
         long quarantineBytes = selected.Where(static item => item.Card.RecommendedAction != ExecutorAction.DirectDelete)
             .Sum(static item => item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes);
-        PendingConfirmSummary = new CleanupConfirmSummary(selected.Length, direct, selected.Length - direct,
-            directBytes, quarantineBytes, selected.Take(5).Select(static item => item.Title).ToArray(),
-            $"即将处理 {selected.Length} 项内容。", "请核对目标路径和释放空间估算。");
+        long totalBytes = directBytes + quarantineBytes;
+        var previewItems = selected
+            .OrderByDescending(static item => item.IsSafeDirectDelete)
+            .ThenByDescending(static item => item.DisplayBytes)
+            .Select(static item => new CleanupConfirmItem(
+                item.Title,
+                item.PrimaryPath,
+                item.ActionBadgeText,
+                item.DisplaySizeText,
+                item.IsSafeDirectDelete))
+            .ToArray();
+        PendingConfirmSummary = new CleanupConfirmSummary(
+            selected.Length,
+            direct,
+            quarantine,
+            directBytes,
+            quarantineBytes,
+            previewItems.Select(static item => item.Title).ToArray(),
+            $"即将处理 {selected.Length} 项内容",
+            "直接安全清理将立即释放空间；同卷隔离项目将在隔离仓保留 7 天，随时可原位恢复。",
+            FormatSizeHelper.FormatBytes(totalBytes),
+            $"安全清理 {direct} 项 · {FormatSizeHelper.FormatBytes(directBytes)}",
+            $"同卷隔离 7 天 {quarantine} 项 · {FormatSizeHelper.FormatBytes(quarantineBytes)}",
+            previewItems);
         IsConfirmDialogOpen = true;
     }
 
@@ -1321,7 +1405,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 foreach (string path in item.Card.TargetPaths.Where(saved.Contains))
                 {
                     UpsertKeptItem(new KeptItemViewModel(path, item.Title, FormatSizeHelper.FormatBytes(item.Card.TotalAllocatedBytes),
-                        "你已将此位置设为保留。", "用户保留", true), notifyCounts: false);
+                        "你已将此位置设为保留。", "用户保留", true, item.Card.TotalAllocatedBytes), notifyCounts: false);
                 }
             }
 
@@ -1384,6 +1468,13 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         if (SelectedItem is null) return;
         RightMode = RightInspectorMode.DirectoryTree;
         DirectoryBrowser.NavigateToPath(SelectedItem.PrimaryPath);
+    }
+
+    private void ShowDirectoryTreeForKept()
+    {
+        if (SelectedKeptItem is null) return;
+        RightMode = RightInspectorMode.DirectoryTree;
+        DirectoryBrowser.NavigateToPath(SelectedKeptItem.CanonicalPath);
     }
 
     private async Task OpenQuarantineDrawerAsync()
@@ -1473,6 +1564,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _aiCts?.Dispose();
         _aiCts = null;
         ModelSettings.CancelPendingTest();
+        _evictCachedArenas?.Invoke();
     }
 
     private bool IsCurrent(long generation) => generation == Volatile.Read(ref _scanGeneration);
@@ -1530,10 +1622,30 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         bool Matches(string title, string path) => string.IsNullOrWhiteSpace(SearchQuery) ||
             title.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase) || path.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase);
 
-        if (_keptDirty || !string.Equals(_lastKeptSearch, SearchQuery, StringComparison.Ordinal))
+        if (_keptDirty
+            || !string.Equals(_lastKeptSearch, SearchQuery, StringComparison.Ordinal)
+            || _lastKeptFilter != KeptFilterMode
+            || _lastKeptSort != SortMode)
         {
+            var previousKept = SelectedKeptItem;
             FilteredKeptItems.Clear();
-            var matchedKept = _keptItems.Where(item => Matches(item.DisplayName, item.CanonicalPath)).ToArray();
+            var filteredKept = _keptItems
+                .Where(item => KeptFilterMode switch
+                {
+                    KeptSubFilter.UserManual => item.IsUserPersistedKeep,
+                    KeptSubFilter.SystemProtected => !item.IsUserPersistedKeep,
+                    _ => true,
+                })
+                .Where(item => Matches(item.DisplayName, item.CanonicalPath));
+            var orderedKept = SortMode == CleanSortMode.SizeDesc
+                ? filteredKept
+                    .OrderByDescending(static item => item.IsUserPersistedKeep)
+                    .ThenByDescending(static item => item.ByteSize)
+                    .ThenBy(static item => item.DisplayName, StringComparer.Ordinal)
+                : filteredKept
+                    .OrderBy(static item => item.DisplayName, StringComparer.Ordinal)
+                    .ThenByDescending(static item => item.ByteSize);
+            var matchedKept = orderedKept.ToArray();
             foreach (var item in matchedKept.Take(MaxDisplayedKeptItems))
             {
                 FilteredKeptItems.Add(item);
@@ -1541,8 +1653,18 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             KeptTruncatedNotice = matchedKept.Length > MaxDisplayedKeptItems
                 ? $"当前显示前 {MaxDisplayedKeptItems} 项，共 {matchedKept.Length:N0} 项保留记录；可使用上方搜索快速定位。"
                 : null;
+            if (previousKept is not null && FilteredKeptItems.Contains(previousKept))
+            {
+                SelectedKeptItem = previousKept;
+            }
+            else
+            {
+                SelectedKeptItem = FilteredKeptItems.FirstOrDefault();
+            }
             _keptDirty = false;
             _lastKeptSearch = SearchQuery;
+            _lastKeptFilter = KeptFilterMode;
+            _lastKeptSort = SortMode;
         }
 
         var previousSelected = SelectedItem;
@@ -1579,6 +1701,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(IsKeptTabActive));
         OnPropertyChanged(nameof(IsCleanListActive));
+        OnPropertyChanged(nameof(IsCleanDetailsVisible));
+        OnPropertyChanged(nameof(IsKeptDetailsVisible));
         OnPropertyChanged(nameof(ShowKeptTruncatedNotice));
         OnPropertyChanged(nameof(IsAllFilteredSelected));
         OnPropertyChanged(nameof(HasItems));
@@ -1592,10 +1716,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SafeCount));
         OnPropertyChanged(nameof(ReviewCount));
         OnPropertyChanged(nameof(KeptCount));
+        OnPropertyChanged(nameof(KeptManualCount));
+        OnPropertyChanged(nameof(KeptSystemCount));
         OnPropertyChanged(nameof(AllTabLabel));
         OnPropertyChanged(nameof(SafeTabLabel));
         OnPropertyChanged(nameof(ReviewTabLabel));
         OnPropertyChanged(nameof(KeptTabLabel));
+        OnPropertyChanged(nameof(KeptAllSubLabel));
+        OnPropertyChanged(nameof(KeptManualSubLabel));
+        OnPropertyChanged(nameof(KeptSystemSubLabel));
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(SelectedTotalBytes));
         OnPropertyChanged(nameof(SelectedSummaryText));

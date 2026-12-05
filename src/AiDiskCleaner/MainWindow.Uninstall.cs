@@ -25,12 +25,15 @@ public partial class MainWindow
     private bool _showingJunk;
     private string _uninstallResultNote = string.Empty;
     private string _uninstallSearchQuery = string.Empty;
+    private bool _syncingSelectAllState;
 
     public static readonly DependencyProperty UninstallSelectAllStateProperty = DependencyProperty.Register(
-        nameof(UninstallSelectAllState), typeof(bool?), typeof(MainWindow), new PropertyMetadata(false));
+        nameof(UninstallSelectAllState), typeof(bool?), typeof(MainWindow),
+        new PropertyMetadata(false, OnUninstallSelectAllStateChanged));
 
     public static readonly DependencyProperty JunkSelectAllStateProperty = DependencyProperty.Register(
-        nameof(JunkSelectAllState), typeof(bool?), typeof(MainWindow), new PropertyMetadata(false));
+        nameof(JunkSelectAllState), typeof(bool?), typeof(MainWindow),
+        new PropertyMetadata(false, OnJunkSelectAllStateChanged));
 
     public bool? UninstallSelectAllState
     {
@@ -64,7 +67,14 @@ public partial class MainWindow
     private void UninstallSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         _uninstallSearchQuery = (UninstallSearchBox.Text ?? string.Empty).Trim();
+        UninstallSearchClearBtn.Visibility = string.IsNullOrEmpty(UninstallSearchBox.Text) ? Visibility.Collapsed : Visibility.Visible;
         ApplyUninstallFilter();
+    }
+
+    private void ClearUninstallSearch_Click(object sender, RoutedEventArgs e)
+    {
+        UninstallSearchBox.Text = string.Empty;
+        UninstallSearchBox.Focus();
     }
 
     private void ApplyUninstallFilter()
@@ -115,26 +125,54 @@ public partial class MainWindow
         return false;
     }
 
-    private void UninstallSelectAllCheck_Click(object sender, RoutedEventArgs e)
+    private static void OnUninstallSelectAllStateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        var eligible = _apps.Where(a => a.CanUninstall && MatchesUninstallQuery(a.Name, a.PurposeText, a.InstallLocation)).ToList();
-        bool target = eligible.Count > 0 && !eligible.All(static a => a.Selected);
-        foreach (var app in eligible)
-        {
-            app.Selected = target;
-        }
-        UpdateUninstallSelHint();
+        if (d is not MainWindow window || window._syncingSelectAllState) return;
+        bool target = e.NewValue is true;
+        window.ApplySelectAllFilteredApps(target);
     }
 
-    private void JunkSelectAllCheck_Click(object sender, RoutedEventArgs e)
+    private static void OnJunkSelectAllStateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        var eligible = _junk.Where(j => MatchesUninstallQuery(j.AppName, j.Category, j.Path)).ToList();
-        bool target = eligible.Count > 0 && !eligible.All(static j => j.Selected);
-        foreach (var junk in eligible)
+        if (d is not MainWindow window || window._syncingSelectAllState) return;
+        bool target = e.NewValue is true;
+        window.ApplySelectAllFilteredJunk(target);
+    }
+
+    private void ApplySelectAllFilteredApps(bool target)
+    {
+        _syncingSelectAllState = true;
+        try
         {
-            junk.Selected = target;
+            var eligible = _apps.Where(a => a.CanUninstall && MatchesUninstallQuery(a.Name, a.PurposeText, a.InstallLocation)).ToList();
+            foreach (var app in eligible)
+            {
+                app.Selected = target;
+            }
+            UpdateUninstallSelHint();
         }
-        UpdateJunkSelHint();
+        finally
+        {
+            _syncingSelectAllState = false;
+        }
+    }
+
+    private void ApplySelectAllFilteredJunk(bool target)
+    {
+        _syncingSelectAllState = true;
+        try
+        {
+            var eligible = _junk.Where(j => MatchesUninstallQuery(j.AppName, j.Category, j.Path)).ToList();
+            foreach (var junk in eligible)
+            {
+                junk.Selected = target;
+            }
+            UpdateJunkSelHint();
+        }
+        finally
+        {
+            _syncingSelectAllState = false;
+        }
     }
 
     private void UninstallRefresh_Click(object sender, RoutedEventArgs e)
@@ -222,7 +260,9 @@ public partial class MainWindow
             {
                 if (e.PropertyName == nameof(AppUninstallItem.Selected))
                 {
-                    Dispatcher.BeginInvoke(UpdateUninstallSelHint);
+                    if (_syncingSelectAllState) return;
+                    if (Dispatcher.CheckAccess()) UpdateUninstallSelHint();
+                    else Dispatcher.BeginInvoke(UpdateUninstallSelHint);
                 }
             };
         }
@@ -236,7 +276,9 @@ public partial class MainWindow
             {
                 if (e.PropertyName == nameof(JunkItem.Selected))
                 {
-                    Dispatcher.BeginInvoke(UpdateJunkSelHint);
+                    if (_syncingSelectAllState) return;
+                    if (Dispatcher.CheckAccess()) UpdateJunkSelHint();
+                    else Dispatcher.BeginInvoke(UpdateJunkSelHint);
                 }
             };
         }
@@ -330,25 +372,31 @@ public partial class MainWindow
     private void SyncUninstallSelectAllState()
     {
         var eligible = _apps.Where(a => a.CanUninstall && MatchesUninstallQuery(a.Name, a.PurposeText, a.InstallLocation)).ToList();
-        UninstallSelectAllState = eligible.Count == 0
+        bool? next = eligible.Count == 0
             ? false
             : eligible.All(static a => a.Selected)
                 ? true
                 : eligible.Any(static a => a.Selected)
                     ? null
                     : false;
+        _syncingSelectAllState = true;
+        try { UninstallSelectAllState = next; }
+        finally { _syncingSelectAllState = false; }
     }
 
     private void SyncJunkSelectAllState()
     {
         var eligible = _junk.Where(j => MatchesUninstallQuery(j.AppName, j.Category, j.Path)).ToList();
-        JunkSelectAllState = eligible.Count == 0
+        bool? next = eligible.Count == 0
             ? false
             : eligible.All(static j => j.Selected)
                 ? true
                 : eligible.Any(static j => j.Selected)
                     ? null
                     : false;
+        _syncingSelectAllState = true;
+        try { JunkSelectAllState = next; }
+        finally { _syncingSelectAllState = false; }
     }
 
     private AppUninstallItem? SelectedApp() => UninstallGrid.SelectedItem as AppUninstallItem;

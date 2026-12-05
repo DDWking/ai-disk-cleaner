@@ -2,8 +2,10 @@ using System.IO;
 using System.Threading.Channels;
 using AiDiskCleaner.Core;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Llm;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Core.Storage;
+using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 using AiDiskCleaner.ViewModels;
 using Xunit;
@@ -698,5 +700,126 @@ public sealed class MainWorkbenchViewModelTests
             => Task.FromResult(new GatewayProbeResult(true, LlmWireProtocol.OpenAiCompletions, false, false, 1, ""));
         public Task<UnifiedLlmResponse> CompleteAsync(SingleModelConfig config, UnifiedLlmRequest request, CancellationToken ct)
             => throw new NotSupportedException();
+    }
+
+    private sealed class TimedProbeLlm(int latencyMs) : IUnifiedLlmClient
+    {
+        public string Name => "timed";
+        public string DisplayName => Name;
+        public Task<bool> ProbeConnectivityAsync(CancellationToken ct) => Task.FromResult(true);
+        public Task<GatewayProbeResult> ProbeSingleModelAsync(SingleModelConfig config, CancellationToken ct)
+            => Task.FromResult(new GatewayProbeResult(true, LlmWireProtocol.OpenAiCompletions, true, true, latencyMs, ""));
+        public Task<UnifiedLlmResponse> CompleteAsync(SingleModelConfig config, UnifiedLlmRequest request, CancellationToken ct)
+            => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task RequestCleanup_populates_full_preview_items_paths_and_breakdown()
+    {
+        var safeCard = Harness.MakeCard("safe-1", ExecutorAction.DirectDelete, RiskTier.T1SafeRegenerable, 1024);
+        var reviewCard = Harness.MakeCard("rev-1", ExecutorAction.QuarantineVault, RiskTier.T2ReviewConfirm, 2048);
+        using var harness = new Harness(configured: false, cards: [safeCard, reviewCard]);
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 2);
+
+        foreach (var item in harness.ViewModel.FilteredItems) item.IsSelected = true;
+        harness.ViewModel.RequestCleanupCommand.Execute(null);
+
+        Assert.True(harness.ViewModel.IsConfirmDialogOpen);
+        Assert.NotNull(harness.ViewModel.PendingConfirmSummary);
+        var summary = harness.ViewModel.PendingConfirmSummary!;
+        Assert.Equal(2, summary.TotalCount);
+        Assert.Equal(1, summary.DirectDeleteCount);
+        Assert.Equal(1, summary.QuarantineCount);
+        Assert.Equal(1024, summary.ReclaimNowBytes);
+        Assert.Equal(2048, summary.QuarantineBytes);
+        Assert.Contains("1", summary.DirectBreakdownText);
+        Assert.Contains("1", summary.QuarantineBreakdownText);
+        Assert.NotNull(summary.PreviewItems);
+        Assert.Equal(2, summary.PreviewItems!.Count);
+        Assert.Contains(summary.PreviewItems, i => i.Title == "safe-1" && i.IsSafeDirectDelete && i.PrimaryPath.Contains("safe-1.tmp"));
+        Assert.Contains(summary.PreviewItems, i => i.Title == "rev-1" && !i.IsSafeDirectDelete && i.PrimaryPath.Contains("rev-1.tmp"));
+    }
+
+    [Fact]
+    public async Task Kept_tab_supports_sub_filters_size_sort_and_inspector_selection()
+    {
+        var keptSmall = new KeptTrustItem(@"X:\Small\z.txt", "小文件", 512, "系统保留", "规则引擎", DateTimeOffset.UtcNow);
+        var keptLarge = new KeptTrustItem(@"X:\Large\a.dat", "大文件", 4096, "系统保留", "规则引擎", DateTimeOffset.UtcNow);
+        var agg = new SemanticAggregationResult(
+            "scan-1",
+            new ZoneAccountingSummary(0, 0, 0, 4608, 4608),
+            [],
+            [keptSmall, keptLarge],
+            [],
+            [],
+            [],
+            "",
+            0,
+            0);
+
+        using var harness = new Harness(configured: false, aggregation: agg);
+        harness.SeedKeep(@"X:\Manual\keep.txt", "手工保留");
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ViewModel.KeptCount == 3);
+
+        harness.ViewModel.SetFilterCommand.Execute("ProtectedKept");
+        Assert.True(harness.ViewModel.IsKeptTabActive);
+        Assert.True(harness.ViewModel.IsKeptDetailsVisible);
+        Assert.False(harness.ViewModel.IsCleanDetailsVisible);
+        Assert.Equal(1, harness.ViewModel.KeptManualCount);
+        Assert.Equal(2, harness.ViewModel.KeptSystemCount);
+        Assert.Equal(3, harness.ViewModel.FilteredKeptItems.Count);
+        Assert.Equal(@"X:\Manual\keep.txt", harness.ViewModel.FilteredKeptItems[0].CanonicalPath);
+        Assert.Equal(@"X:\Large\a.dat", harness.ViewModel.FilteredKeptItems[1].CanonicalPath);
+        Assert.Equal(@"X:\Small\z.txt", harness.ViewModel.FilteredKeptItems[2].CanonicalPath);
+        Assert.NotNull(harness.ViewModel.SelectedKeptItem);
+
+        harness.ViewModel.SetKeptSubFilterCommand.Execute("UserManual");
+        Assert.Single(harness.ViewModel.FilteredKeptItems);
+        harness.ViewModel.SetKeptSubFilterCommand.Execute("SystemProtected");
+        Assert.Equal(2, harness.ViewModel.FilteredKeptItems.Count);
+        harness.ViewModel.SetKeptSubFilterCommand.Execute("All");
+        Assert.Equal(3, harness.ViewModel.FilteredKeptItems.Count);
+    }
+
+    [Fact]
+    public async Task Ui_formatting_deduplication_and_a11y_summaries_match_contracts()
+    {
+        Assert.Equal("2.0 GB", AppUninstallItem.FormatFootprint(2L * 1024 * 1024 * 1024));
+
+        string tmpDir = Directory.CreateTempSubdirectory("AiDiskCleaner_ModelFmt_").FullName;
+        try
+        {
+            var store = new V4ModelConfigStore(tmpDir);
+            var vm = new ModelSettingsViewModel(store, new TimedProbeLlm(1540), new FakeDispatcher())
+            {
+                BaseUrl = "https://api.example.com/v1",
+                ModelId = "test-model",
+            };
+            vm.TestConnectionCommand.Execute(null);
+            for (int i = 0; i < 50 && vm.IsTesting; i++) await Task.Delay(10);
+            Assert.True(vm.HasTestSuccess);
+            Assert.False(vm.HasTestFailure);
+            Assert.Contains("1.5 s", vm.TestStatusText);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+
+        var raw = new DecisionCardV2(
+            "id-1", "scan-1", "id-1", "卡片标题", "副标题",
+            RiskTier.T2ReviewConfirm, [@"X:\Cache\a.bin"], 4096, 4096, 0, 4096, 0, 0,
+            EntityLifecycleStatus.OrphanLeftover,
+            ["删除后可重新生成", "来自缓存目录", "来自缓存目录"],
+            [], "删除后可重新生成。", "重新登录恢复。", null,
+            ExecutorAction.QuarantineVault,
+            [new DecisionCardActionOption(ExecutorAction.QuarantineVault, "隔离", true, 0, 4096, null, "")],
+            false, false, "ai", null, true, "符合复核标准。", "{}");
+        var item = new WorkbenchItemViewModel(raw);
+        Assert.False(item.HasDistinctReviewerNote);
+        Assert.Equal(["来自缓存目录"], item.DistinctEvidenceBullets);
+        Assert.Equal("卡片标题 同卷隔离 7 天 4 KB", item.ToString());
     }
 }

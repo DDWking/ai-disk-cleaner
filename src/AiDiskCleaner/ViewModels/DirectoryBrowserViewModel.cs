@@ -12,7 +12,10 @@ public sealed record DirectoryNodeViewModel(
     long AllocatedBytes,
     string SizeText,
     string MetaText,
-    double ShareRatio);
+    double ShareRatio)
+{
+    public override string ToString() => $"{Name} {SizeText}";
+}
 
 public sealed record DirectoryBreadcrumbItem(
     int NodeId,

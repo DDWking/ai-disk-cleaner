@@ -810,7 +810,7 @@
     <!-- Row 1: Main Body + All Modal/Drawer Overlays -->
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="108"/>
+        <ColumnDefinition Width="124"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
@@ -873,8 +873,20 @@
                        Margin="4,0,0,6"/>
           </StackPanel>
 
-          <!-- Vertical Drive Selector Cards -->
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <!-- Vertical Drive Selector Cards (dimmed gently during App Uninstall) -->
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                        ToolTipService.ShowOnDisabled="True">
+            <ScrollViewer.Style>
+              <Style TargetType="ScrollViewer">
+                <Setter Property="Opacity" Value="1.0"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsAppUninstallTabActive}" Value="True">
+                    <Setter Property="Opacity" Value="0.45"/>
+                    <Setter Property="ToolTip" Value="当前处于软件卸载页，点击任意磁盘可切回磁盘清理"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </ScrollViewer.Style>
             <ItemsControl ItemsSource="{Binding Drives}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
@@ -892,7 +904,7 @@
                                          Foreground="{DynamicResource Text}"/>
                               <TextBlock Text="{Binding VolumeLabel}" FontSize="9.5" Foreground="{DynamicResource TextMuted}"
                                          HorizontalAlignment="Right" VerticalAlignment="Center"
-                                         MaxWidth="36" TextTrimming="CharacterEllipsis"/>
+                                         MaxWidth="58" TextTrimming="CharacterEllipsis"/>
                             </Grid>
                             <TextBlock Text="{Binding FreeShortText}" FontSize="10" Foreground="{DynamicResource TextDim}"
                                        TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
@@ -1139,26 +1151,40 @@
           </StackPanel>
 
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-            <Grid Width="220" Margin="0,0,8,0">
-              <TextBox Style="{StaticResource MinimalTextBox}" Height="30" Padding="28,0,10,0"
-                       Tag="搜索名称或路径…" Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"/>
+            <Grid Width="228" Margin="0,0,8,0">
+              <TextBox Style="{StaticResource MinimalTextBox}" Height="30" Padding="28,0,26,0"
+                       Tag="搜索名称或路径…" Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                       AutomationProperties.Name="搜索清理项目"/>
               <Path Data="{StaticResource IconSearch}" Width="12" Height="12" Stretch="Uniform"
                     Fill="{DynamicResource TextMuted}" HorizontalAlignment="Left" Margin="10,0,0,0" IsHitTestVisible="False"/>
+              <Button Style="{StaticResource IconButton}" Width="20" Height="20" HorizontalAlignment="Right" Margin="0,0,5,0"
+                      Command="{Binding ClearSearchCommand}" ToolTip="清空搜索" AutomationProperties.Name="清空搜索"
+                      Visibility="{Binding HasSearchQuery, Converter={StaticResource BoolToVis}}">
+                <Path Data="{StaticResource IconClose}" Width="8" Height="8" Stretch="Uniform"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Button>
             </Grid>
 
             <!-- Segmented Inspector Switch -->
-            <Border Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+            <Border Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
                     CornerRadius="8" Padding="2" Height="30">
               <StackPanel Orientation="Horizontal">
-                <Button Content="项目详情" Command="{Binding SetDetailsModeCommand}" Height="24" Padding="10,0" FontSize="11.5" Cursor="Hand">
+                <Button Content="项目详情" Command="{Binding SetDetailsModeCommand}" Height="24" Padding="11,0" FontSize="11.5"
+                        Foreground="{DynamicResource TextDim}" Cursor="Hand" AutomationProperties.Name="项目详情视图">
                   <Button.Template>
                     <ControlTemplate TargetType="Button">
-                      <Border x:Name="seg" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent">
+                      <Border x:Name="seg" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent"
+                              BorderBrush="Transparent" BorderThickness="1">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                       </Border>
                       <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="seg" Property="Background" Value="{DynamicResource HoverBg}"/>
+                          <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+                        </Trigger>
                         <DataTrigger Binding="{Binding IsDetailsMode}" Value="True">
-                          <Setter TargetName="seg" Property="Background" Value="{DynamicResource CardSurface}"/>
+                          <Setter TargetName="seg" Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                          <Setter TargetName="seg" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
                           <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
                           <Setter Property="FontWeight" Value="SemiBold"/>
                         </DataTrigger>
@@ -1166,15 +1192,22 @@
                     </ControlTemplate>
                   </Button.Template>
                 </Button>
-                <Button Content="目录树" Command="{Binding SetTreeModeCommand}" Height="24" Padding="10,0" FontSize="11.5" Cursor="Hand">
+                <Button Content="目录树" Command="{Binding SetTreeModeCommand}" Height="24" Padding="11,0" FontSize="11.5"
+                        Foreground="{DynamicResource TextDim}" Cursor="Hand" AutomationProperties.Name="目录树视图">
                   <Button.Template>
                     <ControlTemplate TargetType="Button">
-                      <Border x:Name="seg" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent">
+                      <Border x:Name="seg" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent"
+                              BorderBrush="Transparent" BorderThickness="1">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                       </Border>
                       <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="seg" Property="Background" Value="{DynamicResource HoverBg}"/>
+                          <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+                        </Trigger>
                         <DataTrigger Binding="{Binding IsTreeMode}" Value="True">
-                          <Setter TargetName="seg" Property="Background" Value="{DynamicResource CardSurface}"/>
+                          <Setter TargetName="seg" Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                          <Setter TargetName="seg" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
                           <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
                           <Setter Property="FontWeight" Value="SemiBold"/>
                         </DataTrigger>
@@ -1194,13 +1227,13 @@
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock Text="{Binding SelectedSummaryText}" FontSize="12.5" FontWeight="Medium"
                          Foreground="{DynamicResource Text}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-              <Button Content="勾选全部安全项" Style="{StaticResource GhostButton}" Command="{Binding SelectAllSafeCommand}"
-                      Margin="0,0,6,0" Padding="10,4"/>
-              <Button Content="清空勾选" Style="{StaticResource GhostButton}" Command="{Binding ClearSelectionCommand}"
-                      Padding="10,4"/>
+              <Button Content="勾选全部安全项" Style="{StaticResource GhostButton}" Height="32" Command="{Binding SelectAllSafeCommand}"
+                      Margin="0,0,6,0" Padding="12,0"/>
+              <Button Content="清空勾选" Style="{StaticResource GhostButton}" Height="32" Command="{Binding ClearSelectionCommand}"
+                      Padding="12,0"/>
             </StackPanel>
-            <Button Content="{Binding PrimaryCleanupButtonText}" Style="{StaticResource OrangePillButton}" HorizontalAlignment="Right"
-                    Command="{Binding RequestCleanupCommand}" Padding="20,7" FontSize="12.5"/>
+            <Button Content="{Binding PrimaryCleanupButtonText}" Style="{StaticResource OrangePillButton}" Height="34" HorizontalAlignment="Right"
+                    Command="{Binding RequestCleanupCommand}" Padding="20,0" FontSize="12.5"/>
           </Grid>
         </Border>
 
@@ -1235,6 +1268,62 @@
                             Command="{Binding ToggleSortModeCommand}" Content="{Binding SortModeLabel}"
                             ToolTip="切换排序方式（按体积 / 按名称）"/>
                   </StackPanel>
+                </Grid>
+              </Border>
+
+              <!-- Kept Sub-Filter + Sort Header -->
+              <Border DockPanel.Dock="Top" Height="34" Background="{DynamicResource PanelLeft}"
+                      BorderBrush="{DynamicResource GridLine}" BorderThickness="0,0,0,1" Padding="12,0,14,0"
+                      Visibility="{Binding IsKeptTabActive, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="{Binding KeptAllSubLabel}" Command="{Binding SetKeptSubFilterCommand}" CommandParameter="All" Height="24" FontSize="11" Padding="9,0" Margin="0,0,5,0">
+                      <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource ChipButton}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding KeptFilterMode, Converter={StaticResource FilterTabEquals}, ConverterParameter=All}" Value="True">
+                              <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                              <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                              <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                              <Setter Property="FontWeight" Value="SemiBold"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Button.Style>
+                    </Button>
+                    <Button Content="{Binding KeptManualSubLabel}" Command="{Binding SetKeptSubFilterCommand}" CommandParameter="UserManual" Height="24" FontSize="11" Padding="9,0" Margin="0,0,5,0">
+                      <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource ChipButton}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding KeptFilterMode, Converter={StaticResource FilterTabEquals}, ConverterParameter=UserManual}" Value="True">
+                              <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                              <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                              <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                              <Setter Property="FontWeight" Value="SemiBold"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Button.Style>
+                    </Button>
+                    <Button Content="{Binding KeptSystemSubLabel}" Command="{Binding SetKeptSubFilterCommand}" CommandParameter="SystemProtected" Height="24" FontSize="11" Padding="9,0">
+                      <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource ChipButton}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding KeptFilterMode, Converter={StaticResource FilterTabEquals}, ConverterParameter=SystemProtected}" Value="True">
+                              <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                              <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                              <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                              <Setter Property="FontWeight" Value="SemiBold"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Button.Style>
+                    </Button>
+                  </StackPanel>
+                  <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                          BorderThickness="0" Padding="6,2" FontSize="11.5"
+                          Command="{Binding ToggleSortModeCommand}" Content="{Binding SortModeLabel}"
+                          ToolTip="切换保留列表排序（按体积 / 按名称）"/>
                 </Grid>
               </Border>
 
@@ -1274,7 +1363,7 @@
                           <Border CornerRadius="4" Padding="6,1.5" Margin="0,0,5,0">
                             <Border.Style>
                               <Style TargetType="Border">
-                                <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
+                                <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
                                 <Style.Triggers>
                                   <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
                                     <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
@@ -1285,7 +1374,8 @@
                             <TextBlock Text="{Binding ActionBadgeText}" FontSize="10.5">
                               <TextBlock.Style>
                                 <Style TargetType="TextBlock">
-                                  <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+                                  <Setter Property="Foreground" Value="{DynamicResource ToneYellowAccent}"/>
+                                  <Setter Property="FontWeight" Value="Medium"/>
                                   <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
                                       <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
@@ -1309,6 +1399,7 @@
 
                 <!-- Kept Items List -->
                 <ListBox ItemsSource="{Binding FilteredKeptItems}"
+                         SelectedItem="{Binding SelectedKeptItem, Mode=TwoWay}"
                          Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource CleanListBoxItem}"
                          Visibility="{Binding IsKeptTabActive, Converter={StaticResource BoolToVis}}"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -1358,8 +1449,8 @@
           <Border Grid.Column="2" CornerRadius="10" Background="{DynamicResource CardSurface}"
                   BorderBrush="{DynamicResource Border}" BorderThickness="1" ClipToBounds="True">
             <Grid>
-              <!-- Mode A: Selected Card Details (Pinned Top Header + Scrollable Body + Pinned Footer) -->
-              <Grid Visibility="{Binding IsDetailsMode, Converter={StaticResource BoolToVis}}">
+              <!-- Mode A1: Selected Clean Card Details -->
+              <Grid Visibility="{Binding IsCleanDetailsVisible, Converter={StaticResource BoolToVis}}">
                 <TextBlock Text="点击左侧任意项目查看依据与路径详情" FontSize="12.5" Foreground="{DynamicResource TextMuted}"
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="{Binding SelectedItem, Converter={StaticResource NullToVisible}}"/>
@@ -1368,12 +1459,12 @@
                   <!-- Pinned Footer -->
                   <Border DockPanel.Dock="Bottom" Padding="14,10" BorderBrush="{DynamicResource GridLine}" BorderThickness="0,1,0,0">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                      <Button Style="{StaticResource GhostButton}" Command="{Binding ShowDirectoryTreeForSelectedCommand}"
-                              Content="目录树定位" Margin="0,0,6,0" Padding="10,5"/>
-                      <Button Style="{StaticResource GhostButton}" Command="{Binding RememberKeepSelectedCommand}"
-                              Content="记住并保留" Margin="0,0,6,0" Padding="10,5"/>
-                      <Button Style="{StaticResource OrangePillButton}" Command="{Binding ToggleSelectedItemCheckCommand}"
-                              CommandParameter="{Binding SelectedItem}" Padding="14,5">
+                      <Button Style="{StaticResource GhostButton}" Height="30" Command="{Binding ShowDirectoryTreeForSelectedCommand}"
+                              Content="目录树定位" Margin="0,0,6,0" Padding="10,0"/>
+                      <Button Style="{StaticResource GhostButton}" Height="30" Command="{Binding RememberKeepSelectedCommand}"
+                              Content="记住并保留" Margin="0,0,6,0" Padding="10,0"/>
+                      <Button Style="{StaticResource OrangePillButton}" Height="30" Command="{Binding ToggleSelectedItemCheckCommand}"
+                              CommandParameter="{Binding SelectedItem}" Padding="14,0">
                         <Button.Content>
                           <TextBlock>
                             <TextBlock.Style>
@@ -1399,8 +1490,29 @@
                       <TextBlock Text="{Binding Title}" FontSize="15.5" FontWeight="SemiBold"
                                  Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,7"/>
                       <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <Border CornerRadius="4" Background="{DynamicResource BrandAccentSoft}" Padding="7,2" Margin="0,0,6,0">
-                          <TextBlock Text="{Binding ActionBadgeText}" FontSize="11" Foreground="{DynamicResource BrandAccent}"/>
+                        <Border CornerRadius="4" Padding="7,2" Margin="0,0,6,0">
+                          <Border.Style>
+                            <Style TargetType="Border">
+                              <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                  <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </Border.Style>
+                          <TextBlock Text="{Binding ActionBadgeText}" FontSize="11" FontWeight="Medium">
+                            <TextBlock.Style>
+                              <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{DynamicResource ToneYellowAccent}"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </TextBlock.Style>
+                          </TextBlock>
                         </Border>
                         <Border CornerRadius="4" Background="{DynamicResource HoverBg}" Padding="7,2">
                           <TextBlock Text="{Binding SourceBadgeText}" FontSize="11" Foreground="{DynamicResource TextDim}"/>
@@ -1427,43 +1539,11 @@
                     </StackPanel>
                   </Border>
 
-                  <!-- Scrollable Detail Evidence & Paths -->
+                  <!-- Scrollable Detail Evidence & Paths (Path-First for fast verification) -->
                   <ScrollViewer VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Padding="16,12,16,14">
                     <StackPanel DataContext="{Binding SelectedItem}">
-                      <TextBlock Text="删除后果" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
-                      <TextBlock Text="{Binding Summary}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-
-                      <TextBlock Text="重建成本" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
-                      <TextBlock Text="{Binding RecreationCost}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-
-                      <StackPanel Visibility="{Binding HasDistinctUncertaintyNote, Converter={StaticResource BoolToVis}}" Margin="0,0,0,10">
-                        <TextBlock Text="注意事项" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
-                        <TextBlock Text="{Binding UncertaintyNote}" FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
-                      </StackPanel>
-
-                      <StackPanel Visibility="{Binding HasDistinctReviewerNote, Converter={StaticResource BoolToVis}}" Margin="0,0,0,10">
-                        <TextBlock Text="复核结论" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
-                        <TextBlock Text="{Binding ReviewerNote}" FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
-                      </StackPanel>
-
-                      <TextBlock Text="判断依据" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
-                      <ItemsControl ItemsSource="{Binding EvidenceBullets}" Margin="0,0,0,10">
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate>
-                            <Grid Margin="0,0,0,4">
-                              <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="12"/>
-                                <ColumnDefinition Width="*"/>
-                              </Grid.ColumnDefinitions>
-                              <TextBlock Grid.Column="0" Text="•" FontSize="12" Foreground="{DynamicResource BrandAccent}"/>
-                              <TextBlock Grid.Column="1" Text="{Binding}" FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
-                            </Grid>
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-
                       <TextBlock Text="涉及路径" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
-                      <ItemsControl ItemsSource="{Binding TargetPaths}">
+                      <ItemsControl ItemsSource="{Binding TargetPaths}" Margin="0,0,0,12">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
                             <Border Background="{DynamicResource PanelLeft}" CornerRadius="6" Padding="8,5" Margin="0,0,0,5">
@@ -1473,7 +1553,7 @@
                                   <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="{Binding}" FontFamily="{DynamicResource MonoFont}" FontSize="11"
-                                           Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                           Foreground="{DynamicResource Text}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
                                   <Button Style="{StaticResource IconButton}" Width="24" Height="24"
                                           Command="{Binding DataContext.RevealPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -1493,8 +1573,106 @@
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
+
+                      <TextBlock Text="删除后果" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
+                      <TextBlock Text="{Binding Summary}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                      <TextBlock Text="重建成本" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
+                      <TextBlock Text="{Binding RecreationCost}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                      <StackPanel Visibility="{Binding DistinctEvidenceBullets.Count, Converter={StaticResource ZeroToCollapsed}}" Margin="0,0,0,10">
+                        <TextBlock Text="判断依据" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
+                        <ItemsControl ItemsSource="{Binding DistinctEvidenceBullets}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                  <ColumnDefinition Width="12"/>
+                                  <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="•" FontSize="12" Foreground="{DynamicResource BrandAccent}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding}" FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+
+                      <StackPanel Visibility="{Binding HasDistinctUncertaintyNote, Converter={StaticResource BoolToVis}}" Margin="0,0,0,10">
+                        <TextBlock Text="注意事项" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
+                        <TextBlock Text="{Binding UncertaintyNote}" FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
+                      </StackPanel>
+
+                      <StackPanel Visibility="{Binding HasDistinctReviewerNote, Converter={StaticResource BoolToVis}}" Margin="0,0,0,4">
+                        <TextBlock Text="复核结论" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
+                        <TextBlock Text="{Binding ReviewerNote}" FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
+                      </StackPanel>
                     </StackPanel>
                   </ScrollViewer>
+                </DockPanel>
+              </Grid>
+
+              <!-- Mode A2: Selected Kept Item Details -->
+              <Grid Visibility="{Binding IsKeptDetailsVisible, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="点击左侧任意保留项查看保护原因与路径" FontSize="12.5" Foreground="{DynamicResource TextMuted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Visibility="{Binding SelectedKeptItem, Converter={StaticResource NullToVisible}}"/>
+
+                <DockPanel Visibility="{Binding SelectedKeptItem, Converter={StaticResource NullToCollapsed}}">
+                  <Border DockPanel.Dock="Bottom" Padding="14,10" BorderBrush="{DynamicResource GridLine}" BorderThickness="0,1,0,0">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                      <Button Style="{StaticResource GhostButton}" Height="30" Command="{Binding ShowDirectoryTreeForKeptCommand}"
+                              Content="目录树定位" Margin="0,0,6,0" Padding="10,0"/>
+                      <Button Style="{StaticResource OrangePillButton}" Height="30"
+                              Command="{Binding UndoKeepCommand}" CommandParameter="{Binding SelectedKeptItem}"
+                              Visibility="{Binding SelectedKeptItem.IsUserPersistedKeep, Converter={StaticResource BoolToVis}}"
+                              Content="取消保留" Padding="14,0"/>
+                    </StackPanel>
+                  </Border>
+
+                  <StackPanel DataContext="{Binding SelectedKeptItem}" Margin="16,14,16,14">
+                    <TextBlock Text="{Binding DisplayName}" FontSize="15.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                      <Border CornerRadius="4" Background="{DynamicResource HoverBg}" Padding="7,2" Margin="0,0,6,0">
+                        <TextBlock Text="{Binding ActionHintText}" FontSize="11" Foreground="{DynamicResource Text}"/>
+                      </Border>
+                      <Border CornerRadius="4" Background="{DynamicResource PanelLeft}" Padding="7,2" Margin="0,0,6,0">
+                        <TextBlock Text="{Binding SourceText}" FontSize="11" Foreground="{DynamicResource TextDim}"/>
+                      </Border>
+                      <TextBlock Text="{Binding SizeText}" FontSize="12" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource BrandAccent}" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <TextBlock Text="完整路径" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
+                    <Border Background="{DynamicResource PanelLeft}" CornerRadius="6" Padding="8,6" Margin="0,0,0,12">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{Binding CanonicalPath}" FontFamily="{DynamicResource MonoFont}" FontSize="11"
+                                   Foreground="{DynamicResource Text}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                          <Button Style="{StaticResource IconButton}" Width="24" Height="24"
+                                  Command="{Binding DataContext.RevealPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  CommandParameter="{Binding CanonicalPath}" ToolTip="在资源管理器打开" AutomationProperties.Name="在资源管理器打开">
+                            <Path Data="{StaticResource IconFolderOpen}" Width="12" Height="12" Stretch="Uniform"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                          </Button>
+                          <Button Style="{StaticResource IconButton}" Width="24" Height="24"
+                                  Command="{Binding DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  CommandParameter="{Binding CanonicalPath}" ToolTip="复制路径" AutomationProperties.Name="复制路径">
+                            <Path Data="{StaticResource IconCopy}" Width="12" Height="12" Stretch="Uniform"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                          </Button>
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+
+                    <TextBlock Text="保留说明" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
+                    <TextBlock Text="{Binding ReasonText}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap"/>
+                  </StackPanel>
                 </DockPanel>
               </Grid>
 
@@ -1617,22 +1795,29 @@
                 Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1">
           <Grid>
             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="UninstallSummary" Foreground="{DynamicResource TextDim}" FontSize="12"
-                       TextWrapping="Wrap" Text="已安装软件按占用从大到小排列。" VerticalAlignment="Center" Margin="0,0,12,0"/>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-              <Grid Width="220" Margin="0,0,8,0">
-                <TextBox x:Name="UninstallSearchBox" Style="{StaticResource MinimalTextBox}" Height="30" Padding="28,0,10,0"
-                         Tag="搜索软件名称或路径…" TextChanged="UninstallSearchBox_TextChanged"
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+              <Grid Width="248" Margin="0,0,8,0">
+                <TextBox x:Name="UninstallSearchBox" Style="{StaticResource MinimalTextBox}" Height="30" Padding="28,0,26,0"
+                         Tag="搜索软件名称、用途或路径…" TextChanged="UninstallSearchBox_TextChanged"
                          AutomationProperties.Name="搜索软件"/>
                 <Path Data="{StaticResource IconSearch}" Width="12" Height="12" Stretch="Uniform"
                       Fill="{DynamicResource TextMuted}" HorizontalAlignment="Left" Margin="10,0,0,0" IsHitTestVisible="False"/>
+                <Button x:Name="UninstallSearchClearBtn" Style="{StaticResource IconButton}" Width="20" Height="20"
+                        HorizontalAlignment="Right" Margin="0,0,5,0" Visibility="Collapsed"
+                        Click="ClearUninstallSearch_Click" ToolTip="清空搜索" AutomationProperties.Name="清空搜索">
+                  <Path Data="{StaticResource IconClose}" Width="8" Height="8" Stretch="Uniform"
+                        Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                </Button>
               </Grid>
               <Button Content="刷新清单" Style="{StaticResource GhostButton}" Height="30"
-                      Click="UninstallRefresh_Click" Padding="12,0"/>
+                      Click="UninstallRefresh_Click" Padding="12,0" AutomationProperties.Name="刷新清单"/>
             </StackPanel>
+            <TextBlock Grid.Column="1" x:Name="UninstallSummary" Foreground="{DynamicResource TextDim}" FontSize="12"
+                       TextTrimming="CharacterEllipsis" Text="已安装软件按占用从大到小排列。" VerticalAlignment="Center"
+                       HorizontalAlignment="Right" Margin="16,0,0,0"/>
           </Grid>
         </Border>
 
@@ -1640,11 +1825,11 @@
                 Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1">
           <StackPanel Orientation="Horizontal">
             <Button x:Name="UninstallRunBtn" Content="卸载勾选项" Style="{StaticResource OrangePillButton}"
-                    Padding="20,7" Click="UninstallRun_Click" IsEnabled="False"/>
+                    Height="34" Padding="20,0" Click="UninstallRun_Click" IsEnabled="False"/>
             <Button x:Name="JunkSafeBtn" Content="勾选安全残留" Style="{StaticResource GhostButton}"
-                    Margin="8,0,0,0" Click="JunkSafe_Click" Visibility="Collapsed"/>
+                    Height="32" Padding="12,0" Margin="8,0,0,0" Click="JunkSafe_Click" Visibility="Collapsed"/>
             <Button x:Name="JunkDeleteBtn" Content="删除残留" Style="{StaticResource DangerButton}"
-                    Margin="8,0,0,0" Click="JunkDelete_Click" Visibility="Collapsed" IsEnabled="False"/>
+                    Height="34" Padding="18,0" Margin="8,0,0,0" Click="JunkDelete_Click" Visibility="Collapsed" IsEnabled="False"/>
             <TextBlock x:Name="UninstallSelHint" Margin="12,0,0,0" VerticalAlignment="Center"
                        Foreground="{DynamicResource TextDim}" FontSize="12"/>
           </StackPanel>
@@ -1660,7 +1845,7 @@
                       RowBackground="{DynamicResource PanelRight}" Background="{DynamicResource PanelRight}"
                       HorizontalGridLinesBrush="{DynamicResource GridLine}" EnableRowVirtualization="True"
                       SelectionMode="Single" SelectionUnit="FullRow" HorizontalScrollBarVisibility="Disabled"
-                      MouseLeftButtonUp="UninstallGrid_Click" MouseDoubleClick="UninstallGrid_DoubleClick"
+                      MouseDoubleClick="UninstallGrid_DoubleClick"
                       VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                       ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel">
               <DataGrid.ContextMenu>
@@ -1672,22 +1857,26 @@
                 </ContextMenu>
               </DataGrid.ContextMenu>
               <DataGrid.Columns>
-                <DataGridCheckBoxColumn Binding="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" Width="40" CanUserSort="False" CanUserResize="False">
-                  <DataGridCheckBoxColumn.HeaderTemplate>
+                <DataGridTemplateColumn Width="42" CanUserSort="False" CanUserResize="False">
+                  <DataGridTemplateColumn.HeaderTemplate>
                     <DataTemplate>
-                      <CheckBox x:Name="UninstallSelectAllCheck" Click="UninstallSelectAllCheck_Click"
+                      <CheckBox x:Name="UninstallSelectAllCheck"
                                 IsChecked="{Binding UninstallSelectAllState, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                 IsThreeState="False"
                                 HorizontalAlignment="Center" ToolTip="全选当前可卸载软件" AutomationProperties.Name="全选可卸载软件"/>
                     </DataTemplate>
-                  </DataGridCheckBoxColumn.HeaderTemplate>
-                  <DataGridCheckBoxColumn.ElementStyle>
-                    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
-                      <Setter Property="HorizontalAlignment" Value="Center"/>
-                      <Setter Property="IsEnabled" Value="{Binding CanUninstall}"/>
-                    </Style>
-                  </DataGridCheckBoxColumn.ElementStyle>
-                </DataGridCheckBoxColumn>
+                  </DataGridTemplateColumn.HeaderTemplate>
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding CanUninstall}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding SelectionBlockReason}"
+                                AutomationProperties.Name="{Binding Name}"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTemplateColumn Width="38" CanUserSort="False" CanUserResize="False">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
@@ -1702,15 +1891,27 @@
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="*" MinWidth="150" IsReadOnly="True">
-                  <DataGridTextColumn.ElementStyle>
-                    <Style TargetType="TextBlock">
-                      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                      <Setter Property="VerticalAlignment" Value="Center"/>
-                      <Setter Property="ToolTip" Value="{Binding Name}"/>
-                    </Style>
-                  </DataGridTextColumn.ElementStyle>
-                </DataGridTextColumn>
+                <DataGridTemplateColumn Header="名称" SortMemberPath="Name" Width="*" MinWidth="170" IsReadOnly="True">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" ToolTip="{Binding Name}"/>
+                        <Border Grid.Column="1" CornerRadius="4" Background="{DynamicResource HoverBg}"
+                                BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                                Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                Visibility="{Binding IsProtectedDisplay, Converter={StaticResource BoolToVis}}"
+                                ToolTip="{Binding SelectionBlockReason}">
+                          <TextBlock Text="{Binding ProtectedReasonBadge}" FontSize="10" Foreground="{DynamicResource TextDim}"/>
+                        </Border>
+                      </Grid>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn Header="安装日期" Binding="{Binding InstallDateText}" Width="104" MinWidth="92" IsReadOnly="True"/>
                 <DataGridTextColumn Header="用途" Binding="{Binding PurposeText}" Width="2*" MinWidth="150" IsReadOnly="True" CanUserSort="False">
                   <DataGridTextColumn.ElementStyle>
@@ -1721,7 +1922,7 @@
                     </Style>
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="占用" Binding="{Binding ActualSizeText}" SortMemberPath="EffectiveFootprintBytes" Width="92" MinWidth="80" IsReadOnly="True">
+                <DataGridTextColumn Header="占用" Binding="{Binding ActualSizeText}" SortMemberPath="EffectiveFootprintBytes" Width="96" MinWidth="84" IsReadOnly="True">
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">
                       <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -1734,7 +1935,9 @@
                     <DataTemplate>
                       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Style="{StaticResource IconButton}" Width="26" Height="26" Margin="0,0,2,0"
-                                Click="UninstallOpenOfficial_Click" IsEnabled="{Binding CanUninstall}" ToolTip="打开官方卸载程序" AutomationProperties.Name="打开官方卸载程序">
+                                Click="UninstallOpenOfficial_Click" IsEnabled="{Binding CanUninstall}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="打开官方卸载程序" AutomationProperties.Name="打开官方卸载程序">
                           <Path Data="{StaticResource IconLink}" Width="13" Height="13" Stretch="Uniform"
                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                         </Button>
@@ -1756,23 +1959,25 @@
                       RowBackground="{DynamicResource PanelRight}" Background="{DynamicResource PanelRight}"
                       HorizontalGridLinesBrush="{DynamicResource GridLine}" EnableRowVirtualization="True"
                       SelectionMode="Single" SelectionUnit="FullRow"
-                      MouseLeftButtonUp="JunkGrid_Click" MouseDoubleClick="JunkGrid_DoubleClick">
+                      MouseDoubleClick="JunkGrid_DoubleClick">
               <DataGrid.Columns>
-                <DataGridCheckBoxColumn Binding="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" Width="40" CanUserSort="False" CanUserResize="False">
-                  <DataGridCheckBoxColumn.HeaderTemplate>
+                <DataGridTemplateColumn Width="42" CanUserSort="False" CanUserResize="False">
+                  <DataGridTemplateColumn.HeaderTemplate>
                     <DataTemplate>
-                      <CheckBox x:Name="JunkSelectAllCheck" Click="JunkSelectAllCheck_Click"
+                      <CheckBox x:Name="JunkSelectAllCheck"
                                 IsChecked="{Binding JunkSelectAllState, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                 IsThreeState="False"
                                 HorizontalAlignment="Center" ToolTip="全选当前残留项" AutomationProperties.Name="全选残留项"/>
                     </DataTemplate>
-                  </DataGridCheckBoxColumn.HeaderTemplate>
-                  <DataGridCheckBoxColumn.ElementStyle>
-                    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
-                      <Setter Property="HorizontalAlignment" Value="Center"/>
-                    </Style>
-                  </DataGridCheckBoxColumn.ElementStyle>
-                </DataGridCheckBoxColumn>
+                  </DataGridTemplateColumn.HeaderTemplate>
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding AppName}"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn Header="名称" Binding="{Binding AppName}" Width="140" IsReadOnly="True"/>
                 <DataGridTextColumn Header="类型" Binding="{Binding Category}" Width="80" IsReadOnly="True"/>
                 <DataGridTextColumn Header="把握" Binding="{Binding ConfidenceText}" SortMemberPath="ConfidenceScore" Width="76" IsReadOnly="True"/>
@@ -1792,29 +1997,102 @@
       <!-- Overlay 1: Cleanup Confirm Modal -->
       <Grid Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsConfirmDialogOpen, Converter={StaticResource BoolToVis}}">
         <Border Background="{DynamicResource Overlay}"/>
-        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                CornerRadius="12" Width="460" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
+        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
+                CornerRadius="12" Width="560" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
                 KeyboardNavigation.TabNavigation="Cycle">
           <StackPanel>
-            <TextBlock Text="确认清理操作" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="0,0,0,8"/>
-            <TextBlock Text="{Binding PendingConfirmSummary.HeadlineText}" FontSize="13.5" FontWeight="Medium"
-                       Foreground="{DynamicResource BrandAccent}" Margin="0,0,0,4"/>
-            <TextBlock Text="{Binding PendingConfirmSummary.DetailText}" FontSize="12.5"
-                       Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-            <Border Background="{DynamicResource PanelLeft}" CornerRadius="8" Padding="10,8" Margin="0,0,0,14" MaxHeight="180">
+            <Grid Margin="0,0,0,10">
+              <TextBlock Text="确认清理操作" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+              <Button Style="{StaticResource IconButton}" Width="28" Height="28" HorizontalAlignment="Right"
+                      Command="{Binding CancelConfirmCommand}" ToolTip="关闭确认弹窗" AutomationProperties.Name="关闭确认弹窗">
+                <Path Data="{StaticResource IconClose}" Width="11" Height="11" Stretch="Uniform"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Button>
+            </Grid>
+
+            <Border Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                    CornerRadius="8" Padding="14,10" Margin="0,0,0,12">
+              <StackPanel>
+                <Grid Margin="0,0,0,6">
+                  <TextBlock Text="{Binding PendingConfirmSummary.HeadlineText}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+                  <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="15" FontWeight="Bold"
+                             Foreground="{DynamicResource BrandAccent}" Text="{Binding PendingConfirmSummary.TotalReclaimText}"/>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                  <Border CornerRadius="4" Background="{DynamicResource BrandAccentSoft}" Padding="8,2.5" Margin="0,0,6,0"
+                          Visibility="{Binding PendingConfirmSummary.DirectDeleteCount, Converter={StaticResource ZeroToCollapsed}}">
+                    <TextBlock Text="{Binding PendingConfirmSummary.DirectBreakdownText}" FontSize="11.5" FontWeight="Medium"
+                               Foreground="{DynamicResource BrandAccent}"/>
+                  </Border>
+                  <Border CornerRadius="4" Background="{DynamicResource ToneYellowBg}" Padding="8,2.5"
+                          Visibility="{Binding PendingConfirmSummary.QuarantineCount, Converter={StaticResource ZeroToCollapsed}}">
+                    <TextBlock Text="{Binding PendingConfirmSummary.QuarantineBreakdownText}" FontSize="11.5" FontWeight="Medium"
+                               Foreground="{DynamicResource ToneYellowAccent}"/>
+                  </Border>
+                </StackPanel>
+                <TextBlock Text="{Binding PendingConfirmSummary.DetailText}" FontSize="11.5"
+                           Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+
+            <Border Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                    CornerRadius="8" Padding="10,8" Margin="0,0,0,14" MaxHeight="260">
               <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <ItemsControl ItemsSource="{Binding PendingConfirmSummary.PreviewTitles}">
+                <ItemsControl ItemsSource="{Binding PendingConfirmSummary.PreviewItems}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding}" FontSize="12" Foreground="{DynamicResource Text}" Margin="0,0,0,3"/>
+                      <Border Padding="4,6" BorderBrush="{DynamicResource GridLine}" BorderThickness="0,0,0,1">
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="78"/>
+                          </Grid.ColumnDefinitions>
+                          <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                            <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding PrimaryPath}" FontSize="10.5" FontFamily="{DynamicResource MonoFont}"
+                                       Foreground="{DynamicResource TextDim}" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding PrimaryPath}" Margin="0,2,0,0"/>
+                          </StackPanel>
+                          <Border Grid.Column="1" CornerRadius="4" Padding="6,1.5" VerticalAlignment="Center" Margin="0,0,8,0">
+                            <Border.Style>
+                              <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding ActionBadgeText}" FontSize="10.5" FontWeight="Medium">
+                              <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                  <Setter Property="Foreground" Value="{DynamicResource ToneYellowAccent}"/>
+                                  <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                      <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                                    </DataTrigger>
+                                  </Style.Triggers>
+                                </Style>
+                              </TextBlock.Style>
+                            </TextBlock>
+                          </Border>
+                          <TextBlock Grid.Column="2" Text="{Binding SizeText}" FontSize="12.5" FontWeight="SemiBold"
+                                     Foreground="{DynamicResource Text}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                      </Border>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </ScrollViewer>
             </Border>
+
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-              <Button Content="取消" Style="{StaticResource GhostButton}" Command="{Binding CancelConfirmCommand}" Margin="0,0,8,0"/>
-              <Button Content="确认执行" Style="{StaticResource OrangePillButton}" Command="{Binding ConfirmCleanupCommand}"/>
+              <Button Content="取消" Style="{StaticResource GhostButton}" Height="32" Padding="16,0" Command="{Binding CancelConfirmCommand}" Margin="0,0,8,0"/>
+              <Button Content="确认执行" Style="{StaticResource OrangePillButton}" Height="32" Padding="18,0" Command="{Binding ConfirmCleanupCommand}"/>
             </StackPanel>
           </StackPanel>
         </Border>
@@ -1914,13 +2192,13 @@
       <!-- Overlay 3: Dedicated AI Model Configuration Modal (No Theme Setting Mixed In) -->
       <Grid Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsAiConfigDialogOpen, Converter={StaticResource BoolToVis}}">
         <Border Background="{DynamicResource Overlay}"/>
-        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                CornerRadius="12" Width="480" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
+        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
+                CornerRadius="12" Width="540" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
                 KeyboardNavigation.TabNavigation="Cycle">
           <StackPanel DataContext="{Binding ModelSettings}">
             <Grid Margin="0,0,0,14">
-              <TextBlock Text="AI 模型配置" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}"/>
-              <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right"
+              <TextBlock Text="AI 模型配置" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+              <Button Style="{StaticResource IconButton}" Width="28" Height="28" HorizontalAlignment="Right"
                       Command="{Binding DataContext.CloseAiConfigCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                       AutomationProperties.Name="关闭 AI 配置">
                 <Path Data="{StaticResource IconClose}" Width="11" Height="11" Stretch="Uniform"
@@ -1930,13 +2208,15 @@
 
             <TextBlock Text="接口地址" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
             <TextBox Style="{StaticResource MinimalTextBox}" Tag="https://api.example.com/v1"
-                     Text="{Binding BaseUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10"/>
+                     Text="{Binding BaseUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10"
+                     AutomationProperties.Name="接口地址"/>
 
             <TextBlock Text="接口密钥" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
             <Grid Margin="0,0,0,10">
-              <PasswordBox x:Name="ApiKeyPasswordBox" Padding="10,0,34,0" PasswordChanged="ApiKeyPasswordBox_PasswordChanged"/>
+              <PasswordBox x:Name="ApiKeyPasswordBox" Padding="10,0,34,0" PasswordChanged="ApiKeyPasswordBox_PasswordChanged"
+                           AutomationProperties.Name="接口密钥"/>
               <TextBox x:Name="ApiKeyPlainBox" Style="{StaticResource MinimalTextBox}" Padding="10,0,34,0" Visibility="Collapsed"
-                       TextChanged="ApiKeyPlainBox_TextChanged"/>
+                       TextChanged="ApiKeyPlainBox_TextChanged" AutomationProperties.Name="接口密钥明文"/>
               <Button Style="{StaticResource IconButton}" Width="28" Height="28" HorizontalAlignment="Right" Margin="0,0,3,0"
                       Click="ToggleApiKeyReveal_Click" ToolTip="显示或隐藏密钥" AutomationProperties.Name="显示或隐藏密钥">
                 <Path x:Name="ApiKeyEyeIcon" Data="{StaticResource IconEye}" Width="13" Height="13" Stretch="Uniform"
@@ -1944,38 +2224,74 @@
               </Button>
             </Grid>
 
-            <Grid Margin="0,0,0,14">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="12"/>
-                <ColumnDefinition Width="170"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0">
-                <TextBlock Text="模型名称" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
-                <TextBox Style="{StaticResource MinimalTextBox}" Tag="例如 deepseek-chat"
-                         Text="{Binding ModelId, UpdateSourceTrigger=PropertyChanged}"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2">
-                <TextBlock Text="协议格式" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
-                <ComboBox ItemsSource="{Binding ProtocolOptions}" DisplayMemberPath="LabelZh"
-                          SelectedValuePath="Value" SelectedValue="{Binding PreferredProtocol, Mode=TwoWay}"/>
-              </StackPanel>
-            </Grid>
+            <TextBlock Text="模型名称" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
+            <TextBox Style="{StaticResource MinimalTextBox}" Tag="例如 gpt-4o / deepseek-chat / claude-sonnet-4"
+                     Text="{Binding ModelId, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10"
+                     AutomationProperties.Name="模型名称"/>
 
-            <TextBlock Text="{Binding TestStatusText}" FontSize="11.5" Foreground="{DynamicResource TextDim}"
-                       TextWrapping="Wrap" Margin="0,0,0,6"
-                       Visibility="{Binding TestStatusText, Converter={StaticResource NullToCollapsed}}"/>
+            <TextBlock Text="协议格式" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
+            <ComboBox ItemsSource="{Binding ProtocolOptions}" DisplayMemberPath="LabelZh"
+                      SelectedValuePath="Value" SelectedValue="{Binding PreferredProtocol, Mode=TwoWay}"
+                      Margin="0,0,0,14" AutomationProperties.Name="协议格式"/>
+
+            <Border CornerRadius="6" Padding="10,7" Margin="0,0,0,8"
+                    Visibility="{Binding TestStatusText, Converter={StaticResource NullToCollapsed}}">
+              <Border.Style>
+                <Style TargetType="Border">
+                  <Setter Property="Background" Value="{DynamicResource PanelLeft}"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasTestFailure}" Value="True">
+                      <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Border.Style>
+              <StackPanel Orientation="Horizontal">
+                <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
+                  <Ellipse.Style>
+                    <Style TargetType="Ellipse">
+                      <Setter Property="Fill" Value="{DynamicResource TextMuted}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasTestSuccess}" Value="True">
+                          <Setter Property="Fill" Value="#22A06B"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding HasTestFailure}" Value="True">
+                          <Setter Property="Fill" Value="{DynamicResource DangerBg}"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Ellipse.Style>
+                </Ellipse>
+                <TextBlock Text="{Binding TestStatusText}" FontSize="11.5" TextWrapping="Wrap">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasTestSuccess}" Value="True">
+                          <Setter Property="Foreground" Value="#22A06B"/>
+                          <Setter Property="FontWeight" Value="Medium"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding HasTestFailure}" Value="True">
+                          <Setter Property="Foreground" Value="{DynamicResource DangerBg}"/>
+                          <Setter Property="FontWeight" Value="Medium"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+              </StackPanel>
+            </Border>
             <TextBlock Text="{Binding SaveErrorText}" FontSize="11.5" Foreground="{DynamicResource DangerBg}"
                        TextWrapping="Wrap" Margin="0,0,0,6"
                        Visibility="{Binding SaveErrorText, Converter={StaticResource NullToCollapsed}}"/>
 
             <Grid Margin="0,6,0,0">
-              <Button Content="测试连接" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
+              <Button Content="测试连接" Style="{StaticResource GhostButton}" Height="32" Padding="14,0" HorizontalAlignment="Left"
                       Command="{Binding TestConnectionCommand}"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="取消" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                <Button Content="取消" Style="{StaticResource GhostButton}" Height="32" Padding="14,0" Margin="0,0,8,0"
                         Command="{Binding DataContext.CloseAiConfigCommand, RelativeSource={RelativeSource AncestorType=Window}}"/>
-                <Button Content="保存" Style="{StaticResource OrangePillButton}" Command="{Binding SaveCommand}"/>
+                <Button Content="保存" Style="{StaticResource OrangePillButton}" Height="32" Padding="18,0" Command="{Binding SaveCommand}"/>
               </StackPanel>
             </Grid>
           </StackPanel>
@@ -2105,7 +2421,7 @@
 
             <Grid>
               <TextBlock Text="{Binding AppVersionText}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-              <Button Content="关闭" Style="{StaticResource OrangePillButton}" HorizontalAlignment="Right"
+              <Button Content="关闭" Style="{StaticResource OrangePillButton}" Height="32" Padding="18,0" HorizontalAlignment="Right"
                       Command="{Binding CloseAppSettingsCommand}"/>
             </Grid>
           </StackPanel>
@@ -2115,26 +2431,33 @@
       <!-- Overlay 5: Non-Admin Elevation Prompt Modal -->
       <Grid Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsElevationPromptOpen, Converter={StaticResource BoolToVis}}">
         <Border Background="{DynamicResource Overlay}"/>
-        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
                 CornerRadius="12" Width="460" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
                 KeyboardNavigation.TabNavigation="Cycle">
           <StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-              <Path Data="{StaticResource IconShieldOutline}" Width="20" Height="20" Stretch="Uniform"
-                    Fill="{DynamicResource BrandAccent}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-              <TextBlock Text="建议以管理员身份运行" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
-            </StackPanel>
+            <Grid Margin="0,0,0,10">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path Data="{StaticResource IconShieldOutline}" Width="20" Height="20" Stretch="Uniform"
+                      Fill="{DynamicResource BrandAccent}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                <TextBlock Text="建议以管理员身份运行" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+              </StackPanel>
+              <Button Style="{StaticResource IconButton}" Width="28" Height="28" HorizontalAlignment="Right"
+                      Command="{Binding DismissElevationPromptCommand}" ToolTip="关闭" AutomationProperties.Name="关闭提权提示">
+                <Path Data="{StaticResource IconClose}" Width="11" Height="11" Stretch="Uniform"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Button>
+            </Grid>
             <TextBlock Text="大扫货需要管理员权限才能直接读取 NTFS $MFT 主文件表，从而在数秒内完成整盘极速扫描与精确空间统计。"
                        FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,8"/>
             <TextBlock Text="{Binding ElevationPromptDetailText}"
                        FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" Margin="0,0,0,16"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-              <Button Content="以受限模式继续" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+              <Button Content="以受限模式继续" Style="{StaticResource GhostButton}" Height="32" Padding="14,0" Margin="0,0,8,0"
                       Command="{Binding DismissElevationPromptCommand}" AutomationProperties.Name="以受限模式继续"/>
-              <Button Content="定位程序位置" Style="{StaticResource OrangePillButton}"
+              <Button Content="定位程序位置" Style="{StaticResource OrangePillButton}" Height="32" Padding="16,0"
                       Command="{Binding RevealExecutableCommand}" AutomationProperties.Name="定位程序位置"
                       Visibility="{Binding NeedManualRunAsHint, Converter={StaticResource BoolToVis}}"/>
-              <Button Content="以管理员身份重新启动" Style="{StaticResource OrangePillButton}"
+              <Button Content="以管理员身份重新启动" Style="{StaticResource OrangePillButton}" Height="32" Padding="16,0"
                       Command="{Binding RestartAsAdminCommand}" AutomationProperties.Name="以管理员身份重新启动"
                       Visibility="{Binding CanRequestInAppElevation, Converter={StaticResource BoolToVis}}"/>
             </StackPanel>
@@ -2145,17 +2468,24 @@
       <!-- Overlay 6: Alert & Uninstall Confirm Modal -->
       <Grid Grid.Column="0" Grid.ColumnSpan="2" x:Name="ModalAlertOverlay" Visibility="Collapsed">
         <Border Background="{DynamicResource Overlay}"/>
-        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
                 CornerRadius="12" Width="440" Padding="22,18" HorizontalAlignment="Center" VerticalAlignment="Center"
                 KeyboardNavigation.TabNavigation="Cycle">
           <StackPanel>
-            <TextBlock x:Name="ModalAlertTitle" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="0,0,0,8"/>
+            <Grid Margin="0,0,0,8">
+              <TextBlock x:Name="ModalAlertTitle" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+              <Button Style="{StaticResource IconButton}" Width="28" Height="28" HorizontalAlignment="Right"
+                      Click="ModalAlertCancel_Click" ToolTip="关闭" AutomationProperties.Name="关闭弹窗">
+                <Path Data="{StaticResource IconClose}" Width="11" Height="11" Stretch="Uniform"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Button>
+            </Grid>
             <TextBlock x:Name="ModalAlertBody" FontSize="12.5" Foreground="{DynamicResource TextDim}"
                        TextWrapping="Wrap" MaxHeight="260" Margin="0,0,0,16"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-              <Button x:Name="ModalAlertCancelBtn" Content="取消" Style="{StaticResource GhostButton}"
+              <Button x:Name="ModalAlertCancelBtn" Content="取消" Style="{StaticResource GhostButton}" Height="32" Padding="16,0"
                       Click="ModalAlertCancel_Click" Margin="0,0,8,0" Visibility="Collapsed"/>
-              <Button x:Name="ModalAlertOkBtn" Content="确定" Style="{StaticResource OrangePillButton}"
+              <Button x:Name="ModalAlertOkBtn" Content="确定" Style="{StaticResource OrangePillButton}" Height="32" Padding="18,0"
                       Click="ModalAlertOk_Click"/>
             </StackPanel>
           </StackPanel>
