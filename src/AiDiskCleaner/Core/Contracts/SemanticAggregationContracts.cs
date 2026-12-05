@@ -143,7 +143,24 @@ public sealed record SemanticUnit(
     LiveAnchorRecord? MatchedAnchor,
     IReadOnlyList<DependencyEdgeRecord> RelatedEdges,
     FolderDossier Dossier,
-    bool IsOverflowSummary = false);
+    bool IsOverflowSummary = false,
+    string? PlannerBatchTag = null);
+
+public enum PartitionDirectiveKind { SkipKeep = 0, InspectUnit = 1, ExpandSubtree = 2, GroupBatch = 3 }
+
+public sealed record DiskOutlineNode(
+    string NodeId, string Path, string DisplayName, long AllocatedBytes, double UnknownByteShare,
+    int FileCount, int ChildDirCount, string TopExtSummary, string AnchorTag, bool CanExpand);
+
+public sealed record PartitionDirective(string NodeId, PartitionDirectiveKind Kind, string? BatchTag, string? ReasonZh);
+
+public sealed record DiskPartitionPlan(
+    IReadOnlyList<PartitionDirective> Directives, UnifiedTokenUsage Usage,
+    bool FellBackToDeterministic, string? FallbackReason = null);
+
+public sealed record AppliedPartitionPlanResult(
+    IReadOnlyList<SemanticUnit> Units, IReadOnlyList<KeptTrustItem> PlannerKeptItems,
+    IReadOnlyList<string> PlannerKeepOverlapPaths, int SkippedUnitCount, int ExpandedDirectoryCount);
 
 public sealed record AdaptiveAggregationPolicy(
     double TargetUnknownCoverageRatio = 0.985,
