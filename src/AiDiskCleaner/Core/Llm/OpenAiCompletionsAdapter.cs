@@ -378,6 +378,13 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
         if (choices.GetArrayLength() > 0)
         {
             var first = choices[0];
+            if (first.ValueKind != JsonValueKind.Object)
+            {
+                throw new LlmTransportException(
+                    "Invalid OpenAI Chat Completions JSON response: 'choices[0]' must be an object.",
+                    LlmErrorKind.Protocol,
+                    rawResponseBody: body, apiKey: apiKey);
+            }
             rawFinish = ProtocolAdapterSupport.GetStringOrNull(first, "finish_reason");
 
             if (first.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
@@ -399,6 +406,10 @@ public sealed class OpenAiCompletionsAdapter : IUnifiedProtocolAdapter
                 {
                     foreach (var tc in toolCalls.EnumerateArray())
                     {
+                        if (tc.ValueKind != JsonValueKind.Object)
+                        {
+                            continue;
+                        }
                         string? id = ProtocolAdapterSupport.GetStringOrNull(tc, "id");
                         string name = string.Empty;
                         string args = "{}";

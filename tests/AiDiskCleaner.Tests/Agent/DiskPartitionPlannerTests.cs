@@ -287,4 +287,17 @@ public sealed class DiskPartitionPlannerTests
         Assert.Equal(0, result.PlannerSkippedUnits);
         Assert.Equal(0, result.PlannerExpandedDirs);
     }
+
+    [Fact]
+    public async Task InvalidOperationExceptionFromWireShapeFallsBackGracefully()
+    {
+        var planner = new DiskPartitionPlanner(new Client((_, _, _) =>
+            Task.FromException<UnifiedLlmResponse>(new InvalidOperationException("Unexpected JsonElement ValueKind"))));
+        var plan = await Plan(planner, Snapshot(1));
+
+        Assert.True(plan.FellBackToDeterministic);
+        Assert.Equal("Protocol/invalid_response", plan.FallbackReason);
+        Assert.Empty(plan.Directives);
+        Assert.Equal(UnifiedTokenUsage.Zero, plan.Usage);
+    }
 }

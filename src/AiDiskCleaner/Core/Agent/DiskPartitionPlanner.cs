@@ -105,7 +105,7 @@ public sealed class DiskPartitionPlanner(IUnifiedLlmClient client, TimeSpan? tim
             ct.ThrowIfCancellationRequested();
             return Fallback("Network", "stream_error");
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             ct.ThrowIfCancellationRequested();
             return Fallback("Protocol", "invalid_response");

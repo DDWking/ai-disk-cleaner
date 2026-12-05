@@ -1198,6 +1198,146 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task PersistentKeepUnitsAbovePlannerThresholdCostNoPlannerCallsOrTokens()
+    {
+        static void InsertKeep(SqliteCatalogStore store, string path)
+        {
+            using var db = store.OpenConnection();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "INSERT INTO user_decisions(path_hash,canonical_path,decision,updated_at_utc) VALUES($path,$path,'Keep','now')";
+            cmd.Parameters.AddWithValue("$path", path);
+            cmd.ExecuteNonQuery();
+        }
+
+        string tempAll = Directory.CreateTempSubdirectory("AiDiskPlannerKeepAll_").FullName;
+        string tempPartial = Directory.CreateTempSubdirectory("AiDiskPlannerKeepPartial_").FullName;
+        try
+        {
+            var allStore = new SqliteCatalogStore(Path.Combine(tempAll, "catalog.db"));
+            allStore.InitializeSchema();
+            var units = Enumerable.Range(0, 45).Select(n => Unit(n)).ToArray();
+            foreach (var unit in units) InsertKeep(allStore, unit.PrimaryPath);
+            var recordingModel = Script(_ => throw new InvalidOperationException("No LLM requests expected when all units are kept."));
+
+            var allKept = await new FastDiskAiAnalyzer(recordingModel, catalogStore: allStore).AnalyzeAsync(
+                Config, Snapshot(units), NoArenas, null, default);
+
+            Assert.Empty(recordingModel.Requests);
+            Assert.False(allKept.PlannerTriggered);
+            Assert.Equal(UnifiedTokenUsage.Zero, allKept.TotalUsage);
+            Assert.Equal(0, allKept.TotalPacks);
+            Assert.Equal(45, allKept.KeptItems.Count);
+
+            var partialStore = new SqliteCatalogStore(Path.Combine(tempPartial, "catalog.db"));
+            partialStore.InitializeSchema();
+            foreach (var unit in units.Take(10)) InsertKeep(partialStore, unit.PrimaryPath);
+            var partialModel = Script(KeepPack);
+
+            var partial = await new FastDiskAiAnalyzer(partialModel, catalogStore: partialStore).AnalyzeAsync(
+                Config, Snapshot(units), NoArenas, null, default);
+
+            Assert.False(partial.PlannerTriggered);
+            var sentIds = partialModel.Requests.SelectMany(Ids).ToHashSet(StringComparer.Ordinal);
+            foreach (var keptUnit in units.Take(10)) Assert.DoesNotContain(keptUnit.UnitId, sentIds);
+            Assert.Equal(35, sentIds.Count);
+            Assert.Equal(45, partial.KeptItems.Count);
+        }
+        finally
+        {
+            SqliteCatalogStore.ClearConnectionPools();
+            if (Directory.Exists(tempAll)) Directory.Delete(tempAll, true);
+            if (Directory.Exists(tempPartial)) Directory.Delete(tempPartial, true);
+        }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, string, CancellationToken, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return respond(request, body, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task MalformedHttp200PlannerProtocolResponseFallsBackToCompleteDuplicateFreePacks()
+    {
+        var units = Enumerable.Range(0, 45).Select(n => Unit(n)).ToArray();
+        var lookup = units.ToDictionary(u => u.UnitId, StringComparer.Ordinal);
+        using var handler = new StubHttpHandler((_, body, _) =>
+        {
+            if (body.Contains("\"submit_partition_plan\"", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"choices\":[null]}", Encoding.UTF8, "application/json"),
+                };
+            }
+            if (body.Contains("\"commit_verdicts_batch\"", StringComparison.Ordinal))
+            {
+                var ids = Regex.Matches(body, @"unitId: ([^\r\n\\""]+)").Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToArray();
+                string payload = JsonSerializer.Serialize(new
+                {
+                    choices = new[]
+                    {
+                        new
+                        {
+                            finish_reason = "tool_calls",
+                            message = new
+                            {
+                                tool_calls = new[]
+                                {
+                                    new
+                                    {
+                                        id = Guid.NewGuid().ToString("N"),
+                                        type = "function",
+                                        function = new
+                                        {
+                                            name = "commit_verdicts_batch",
+                                            arguments = JsonSerializer.Serialize(new { verdicts = ids.Select(id => Proposal(lookup[id])).ToArray() }, Wire),
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
+            }
+            using var reqDoc = JsonDocument.Parse(body);
+            string reviewBody = reqDoc.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
+            using var reviewDoc = JsonDocument.Parse(reviewBody);
+            var verdicts = reviewDoc.RootElement.GetProperty("proposals").EnumerateArray()
+                .Select(p => Approve(Proposal(lookup[p.GetProperty("unitId").GetString()!]))).ToArray();
+            string reviewPayload = JsonSerializer.Serialize(new
+            {
+                choices = new[]
+                {
+                    new
+                    {
+                        finish_reason = "stop",
+                        message = new
+                        {
+                            content = JsonSerializer.Serialize(new { verdicts }, Wire),
+                        },
+                    },
+                },
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reviewPayload, Encoding.UTF8, "application/json") };
+        });
+
+        var client = new UnifiedLlmClient(handler, useStreaming: false);
+        var modelConfig = Config with { PreferredProtocol = LlmWireProtocol.OpenAiCompletions };
+        var result = await new FastDiskAiAnalyzer(client).AnalyzeAsync(modelConfig, Snapshot(units), NoArenas, null, default);
+
+        Assert.True(result.PlannerTriggered);
+        Assert.True(result.PlannerFellBack);
+        Assert.Equal(45, result.ApprovedCards.Count);
+        Assert.Equal(45, result.ApprovedCards.Select(c => c.EntityId).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(result.TotalPacks, result.CompletedPacks);
+    }
+
+    [Fact]
     public async Task RealCDriveLiveMagpieAiBenchmark()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("DASHAOHUO_RUN_REAL_AI_BENCH"), "1", StringComparison.Ordinal))

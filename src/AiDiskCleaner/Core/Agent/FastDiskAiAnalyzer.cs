@@ -100,8 +100,13 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         keptOverlapPaths.UnionWith(persisted);
         keptOverlapPaths.UnionWith(keptItems.Values.Where(k => k.Scope == KeepPathScope.Subtree).Select(k => k.CanonicalPath));
         var totalUsage = UnifiedTokenUsage.Zero;
-        IReadOnlyList<SemanticUnit> plannedUnits = aggregation.AiUnits;
-        bool plannerTriggered = _planner is not null && aggregation.AiUnits.Count > 40 && !string.IsNullOrWhiteSpace(modelConfig.ModelId);
+        var arenas = liveArenas.Values.OrderByDescending(a => a.RootCanonicalPath.Length).ToArray();
+        PathGuardVerdict Evaluate(string path) => EvaluatePath(path, arenas);
+        var preEligible = FilterEligible(aggregation.AiUnits);
+        int preFilteredCount = aggregation.AiUnits.Count - preEligible.Count;
+        IReadOnlyList<SemanticUnit> plannedUnits = preEligible;
+        List<SemanticUnit> eligible = preEligible;
+        bool plannerTriggered = _planner is not null && preEligible.Count > 40 && !string.IsNullOrWhiteSpace(modelConfig.ModelId);
         bool plannerFellBack = false;
         long plannerElapsedMs = 0;
         int plannerSkipped = 0, plannerExpanded = 0;
@@ -110,75 +115,84 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
             if (uiEvents is not null) await uiEvents.WriteAsync(new AgentUiEvent(AgentUiEventKind.SessionStarted,
                 "disk-planner", "正在规划全盘分块结构…"), ct).ConfigureAwait(false);
             var plannerClock = Stopwatch.StartNew();
-            var outline = DiskOutlineBuilder.BuildCompressedOutline(aggregation, maxNodes: 60);
-            var plan = await _planner!.PlanAsync(modelConfig, aggregation, outline,
-                DiskOutlineBuilder.FormatCompactOutline(outline, aggregation), ct).ConfigureAwait(false);
+            var plannerAggregation = aggregation with { AiUnits = preEligible };
+            var outline = DiskOutlineBuilder.BuildCompressedOutline(plannerAggregation, maxNodes: 60);
+            var plan = await _planner!.PlanAsync(modelConfig, plannerAggregation, outline,
+                DiskOutlineBuilder.FormatCompactOutline(outline, plannerAggregation), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             totalUsage = totalUsage.Add(plan.Usage);
             plannerFellBack = plan.FellBackToDeterministic;
             if (!plannerFellBack)
             {
-                var applied = DiskOutlineBuilder.ApplyPartitionPlan(aggregation, liveArenas, plan, keptOverlapPaths);
+                var applied = DiskOutlineBuilder.ApplyPartitionPlan(plannerAggregation, liveArenas, plan, keptOverlapPaths);
                 plannedUnits = applied.Units;
                 foreach (var item in applied.PlannerKeptItems) Remember(item);
                 keptOverlapPaths.UnionWith(applied.PlannerKeepOverlapPaths);
                 plannerSkipped = applied.SkippedUnitCount;
                 plannerExpanded = applied.ExpandedDirectoryCount;
+                eligible = plannerSkipped > 0 || plannerExpanded > 0
+                    ? FilterEligible(plannedUnits)
+                    : plannedUnits as List<SemanticUnit> ?? plannedUnits.ToList();
             }
             plannerElapsedMs = plannerClock.ElapsedMilliseconds;
         }
         var protectedTrees = new WindowsPathOverlapIndex(keptOverlapPaths);
         var protectedEntities = new WindowsPathOverlapIndex(keptItems.Values.Where(k => k.Scope == KeepPathScope.EntityOnly).Select(k => k.CanonicalPath));
-        var eligible = new List<SemanticUnit>();
-        var arenas = liveArenas.Values.OrderByDescending(a => a.RootCanonicalPath.Length).ToArray();
-        PathGuardVerdict Evaluate(string path) => EvaluatePath(path, arenas);
-        foreach (var unit in plannedUnits)
-        {
-            ct.ThrowIfCancellationRequested();
-            var members = new List<string>();
-            var blocked = new List<(string Path, KeepPathScope Scope)>();
-            foreach (string path in unit.MemberPaths)
-            {
-                var guard = Evaluate(path);
-                bool actionable = guard.Policy != PathGuardPolicy.BlockSubtree && guard.MinimumRiskTier < RiskTier.T3ProtectedAsset &&
-                    (guard.CanQuarantine || guard.CanDirectDelete && guard.MinimumRiskTier == RiskTier.T1SafeRegenerable);
-                bool retainedEntity = protectedEntities.ContainsOrHasDescendant(path);
-                if (actionable && !protectedTrees.Overlaps(path) && !retainedEntity)
-                {
-                    members.Add(path);
-                    continue;
-                }
-                // A protected descendant prevents removal of its parent, while its siblings remain independent.
-                bool entityOnly = guard.Policy == PathGuardPolicy.BlockDeleteOnly || actionable && !persisted.Contains(path) &&
-                    (retainedEntity || protectedTrees.ContainsOrHasDescendant(path));
-                blocked.Add((path, entityOnly ? KeepPathScope.EntityOnly : KeepPathScope.Subtree));
-                // Entity-only containers must not turn into recursive keeps when their display rows are summarized.
-                if (entityOnly) keptEntityPaths.Add(path);
-                else keptOverlapPaths.Add(path);
-            }
-            if (unit.MemberPaths.Count > 16 && members.Count == 0)
-                Remember(new KeptTrustItem(unit.PrimaryPath, unit.DisplayName, unit.AllocatedBytes,
-                    $"该路径受保护，已保留。（共 {unit.MemberPaths.Count:N0} 处）", "本机保护", DateTimeOffset.UtcNow, KeepPathScope.EntityOnly));
-            else
-                foreach (var item in blocked) Remember(Keep(unit, item.Path, "该路径受保护，已保留。", item.Scope));
-            if (members.Count == 0)
-            {
-                if (unit.MemberPaths.Count == 0) Remember(Keep(unit, unit.PrimaryPath, "没有可处理的路径，已保留。"));
-                continue;
-            }
-            if (members.Count == unit.MemberPaths.Count) eligible.Add(unit);
-            else eligible.Add(RestrictMembers(unit, members, arenas));
-        }
 
         var packs = MakePacks(eligible);
         op.Stage("start", $"eligible={eligible.Count} packs={packs.Count}", packs.Count);
         var approved = new Dictionary<string, DecisionCardV2>(StringComparer.Ordinal);
         var revoked = new List<string>();
         var offlineTargets = new WindowsPathOverlapIndex(aggregation.OfflineT1Cards.SelectMany(c => c.TargetPaths));
-        int totalUnits = plannedUnits.Count + plannerSkipped;
+        int totalUnits = preFilteredCount + plannedUnits.Count + plannerSkipped;
         int completedUnits = totalUnits - eligible.Count, completedPacks = 0, active = 0, peak = 0;
         long? firstCardMs = null;
         using var _commitBarrierLock = new SemaphoreSlim(1, 1);
+
+        List<SemanticUnit> FilterEligible(IReadOnlyList<SemanticUnit> source)
+        {
+            var trees = new WindowsPathOverlapIndex(keptOverlapPaths);
+            var entities = new WindowsPathOverlapIndex(keptItems.Values.Where(k => k.Scope == KeepPathScope.EntityOnly).Select(k => k.CanonicalPath));
+            var filtered = new List<SemanticUnit>();
+            foreach (var unit in source)
+            {
+                ct.ThrowIfCancellationRequested();
+                var members = new List<string>();
+                var blocked = new List<(string Path, KeepPathScope Scope)>();
+                foreach (string path in unit.MemberPaths)
+                {
+                    var guard = Evaluate(path);
+                    bool actionable = guard.Policy != PathGuardPolicy.BlockSubtree && guard.MinimumRiskTier < RiskTier.T3ProtectedAsset &&
+                        (guard.CanQuarantine || guard.CanDirectDelete && guard.MinimumRiskTier == RiskTier.T1SafeRegenerable);
+                    bool retainedEntity = entities.ContainsOrHasDescendant(path);
+                    if (actionable && !trees.Overlaps(path) && !retainedEntity)
+                    {
+                        members.Add(path);
+                        continue;
+                    }
+                    // A protected descendant prevents removal of its parent, while its siblings remain independent.
+                    bool entityOnly = guard.Policy == PathGuardPolicy.BlockDeleteOnly || actionable && !persisted.Contains(path) &&
+                        (retainedEntity || trees.ContainsOrHasDescendant(path));
+                    blocked.Add((path, entityOnly ? KeepPathScope.EntityOnly : KeepPathScope.Subtree));
+                    // Entity-only containers must not turn into recursive keeps when their display rows are summarized.
+                    if (entityOnly) keptEntityPaths.Add(path);
+                    else keptOverlapPaths.Add(path);
+                }
+                if (unit.MemberPaths.Count > 16 && members.Count == 0)
+                    Remember(new KeptTrustItem(unit.PrimaryPath, unit.DisplayName, unit.AllocatedBytes,
+                        $"该路径受保护，已保留。（共 {unit.MemberPaths.Count:N0} 处）", "本机保护", DateTimeOffset.UtcNow, KeepPathScope.EntityOnly));
+                else
+                    foreach (var item in blocked) Remember(Keep(unit, item.Path, "该路径受保护，已保留。", item.Scope));
+                if (members.Count == 0)
+                {
+                    if (unit.MemberPaths.Count == 0) Remember(Keep(unit, unit.PrimaryPath, "没有可处理的路径，已保留。"));
+                    continue;
+                }
+                if (members.Count == unit.MemberPaths.Count) filtered.Add(unit);
+                else filtered.Add(RestrictMembers(unit, members, arenas));
+            }
+            return filtered;
+        }
         if (packs.Count > 0)
         {
             _rateGate.ConfigureWarmupAimd(1, 1);
