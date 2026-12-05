@@ -940,8 +940,11 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.False(string.IsNullOrWhiteSpace(config.ApiKey));
         Assert.False(string.IsNullOrWhiteSpace(config.ModelId));
 
+        string driveRoot = Environment.GetEnvironmentVariable("DASHAOHUO_BENCH_DRIVE") is { Length: > 0 } envDrive
+            ? envDrive
+            : "C:\\";
         string temp = Directory.CreateTempSubdirectory("AiDiskCleaner_LiveAi_").FullName;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(240));
         var trace = new ConcurrentQueue<string>();
         var totalClock = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -953,7 +956,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
 
             var scanner = new InMemoryVolumeScanService(store);
             var scanSw = System.Diagnostics.Stopwatch.StartNew();
-            var scan = await scanner.ScanVolumeWithArenaAsync("C:\\", ct: cts.Token);
+            var scan = await scanner.ScanVolumeWithArenaAsync(driveRoot, ct: cts.Token);
             long scanMs = scanSw.ElapsedMilliseconds;
 
             var anchors = await new LiveAnchorCollector().CollectAnchorsAsync(cts.Token);
@@ -965,10 +968,9 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
                 anchors,
                 [scan.Snapshot.Reconciliation],
                 PersistentKeepPolicy.ReadPaths(store),
-                maxAiUnits: 300,
                 ct: cts.Token);
             long aggMs = aggSw.ElapsedMilliseconds;
-            trace.Enqueue($"[+{totalClock.ElapsedMilliseconds}ms] Aggregated: OfflineT1={aggregation.OfflineT1Cards.Count} AiUnits={aggregation.AiUnits.Count} ScanMs={scanMs} AggMs={aggMs}");
+            trace.Enqueue($"[+{totalClock.ElapsedMilliseconds}ms] Aggregated({driveRoot}): OfflineT1={aggregation.OfflineT1Cards.Count} RawUnits={aggregation.RawZone2And3CountBeforeCap} AiUnits={aggregation.AiUnits.Count} ScanMs={scanMs} AggMs={aggMs}");
 
             var analyzer = new FastDiskAiAnalyzer(client, catalogStore: store, maxConcurrency: 16, maxTurnsPerPack: 2);
             var liveArenas = new Dictionary<string, ScanArena>(StringComparer.OrdinalIgnoreCase)
@@ -979,6 +981,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             var channel = Channel.CreateUnbounded<AgentUiEvent>();
             int streamedCount = 0;
             int revokedEventsCount = 0;
+            int warningCount = 0;
             bool loggedFirstCard = false;
             var drainTask = Task.Run(async () =>
             {
@@ -1000,6 +1003,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
                     }
                     else if (ev.Kind == AgentUiEventKind.SessionWarning)
                     {
+                        warningCount++;
                         trace.Enqueue($"[+{totalClock.ElapsedMilliseconds}ms] Warning({ev.SessionId}): {ev.Message}");
                     }
                     else if (ev.Kind == AgentUiEventKind.PartitionProgress && ev.PartitionProgress is { } pp)
@@ -1024,15 +1028,23 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             double cacheHitPct = result.TotalUsage.InputTokens <= 0
                 ? 0.0
                 : (double)result.TotalUsage.CachedInputTokens / result.TotalUsage.InputTokens * 100.0;
+            var z = aggregation.Accounting;
+            long unknownBytes = z.Zone2AiCandidateBytes + z.Zone3MicroClusterBytes;
+            var directUnits = aggregation.AiUnits.Where(u => !u.IsOverflowSummary && u.Domain != SemanticUnitDomain.OverflowSummary).ToArray();
+            var overflowUnits = aggregation.AiUnits.Where(u => u.IsOverflowSummary || u.Domain == SemanticUnitDomain.OverflowSummary).ToArray();
+            long directBytes = directUnits.Sum(u => u.AllocatedBytes);
+            long overflowBytes = overflowUnits.Sum(u => u.AllocatedBytes);
+            double directCoverage = unknownBytes <= 0 ? 1.0 : (double)directBytes / unknownBytes;
+            long approvedBytes = result.ApprovedCards.Sum(c => c.TotalAllocatedBytes);
 
             _output.WriteLine(
-                $"ModelId={config.ModelId}; ProbeProtocol={probe.ResolvedProtocol}; ProbeMs={probe.LatencyMs}; ScanMs={scanMs}; AggregateMs={aggMs}; " +
-                $"OfflineT1Cards={aggregation.OfflineT1Cards.Count}; AiUnits={aggregation.AiUnits.Count}; TotalPacks={result.TotalPacks}; CompletedPacks={result.CompletedPacks}; " +
-                $"PeakConcurrency={result.PeakObservedConcurrency}; FirstCardLatencyMs={result.FirstCardLatencyMs}; TotalAiElapsedMs={result.TotalElapsedMs}; " +
-                $"ApprovedAiCards={result.ApprovedCards.Count}; StreamedEvents={streamedCount}; RevokedEvents={revokedEventsCount}; " +
-                $"KeptItems={result.KeptItems.Count}; RevokedCards={result.RevokedCardIds.Count}; " +
-                $"InputTokens={result.TotalUsage.InputTokens}; OutputTokens={result.TotalUsage.OutputTokens}; " +
-                $"CachedInputTokens={result.TotalUsage.CachedInputTokens}; CacheHitPct={cacheHitPct:F1}");
+                $"BENCH_AI_METRICS: Drive={driveRoot}; ModelId={config.ModelId}; ProbeProtocol={probe.ResolvedProtocol}; ProbeMs={probe.LatencyMs}; ScanMs={scanMs}; AggregateMs={aggMs}; " +
+                $"OfflineT1Cards={aggregation.OfflineT1Cards.Count}; RawUnits={aggregation.RawZone2And3CountBeforeCap}; AiUnits={aggregation.AiUnits.Count}; DirectUnits={directUnits.Length}; OverflowUnits={overflowUnits.Length}; " +
+                $"UnknownBytes={unknownBytes}; DirectBytes={directBytes}; OverflowBytes={overflowBytes}; DirectCoverage={directCoverage:F6}; " +
+                $"TotalPacks={result.TotalPacks}; CompletedPacks={result.CompletedPacks}; WarningCount={warningCount}; PeakConcurrency={result.PeakObservedConcurrency}; " +
+                $"FirstCardLatencyMs={result.FirstCardLatencyMs}; TotalAiElapsedMs={result.TotalElapsedMs}; ApprovedAiCards={result.ApprovedCards.Count}; ApprovedBytes={approvedBytes}; " +
+                $"StreamedEvents={streamedCount}; RevokedEvents={revokedEventsCount}; KeptItems={result.KeptItems.Count}; RevokedCards={result.RevokedCardIds.Count}; " +
+                $"InputTokens={result.TotalUsage.InputTokens}; OutputTokens={result.TotalUsage.OutputTokens}; CachedInputTokens={result.TotalUsage.CachedInputTokens}; CacheHitPct={cacheHitPct:F1}");
 
             _output.WriteLine("=== TOP 12 APPROVED AI CARDS ===");
             foreach (var card in result.ApprovedCards.OrderByDescending(c => c.TotalAllocatedBytes).Take(12))

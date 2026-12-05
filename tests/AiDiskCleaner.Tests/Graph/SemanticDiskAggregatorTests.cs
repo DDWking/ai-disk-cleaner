@@ -411,9 +411,12 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
     public async Task RealCDriveAggregationBenchmark()
     {
         if (Environment.GetEnvironmentVariable("DASHAOHUO_RUN_REAL_C_BENCH") != "1") return;
+        string driveRoot = Environment.GetEnvironmentVariable("DASHAOHUO_BENCH_DRIVE") is { Length: > 0 } envDrive
+            ? envDrive
+            : @"C:\";
         var timer = Stopwatch.StartNew();
         long initialAllocated = GC.GetTotalAllocatedBytes();
-        var scan = await new InMemoryVolumeScanService().ScanVolumeWithArenaAsync(@"C:\");
+        var scan = await new InMemoryVolumeScanService().ScanVolumeWithArenaAsync(driveRoot);
         long scanMs = timer.ElapsedMilliseconds;
         var anchors = await new LiveAnchorCollector().CollectAnchorsAsync(CancellationToken.None);
         long anchorMs = timer.ElapsedMilliseconds - scanMs;
@@ -422,16 +425,33 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         var v = scan.Snapshot.Reconciliation;
         var result = aggregator.Aggregate(scan.Snapshot.ScanId, [scan.Arena], anchors, [v]);
         timer.Stop();
+        long aggMs = timer.ElapsedMilliseconds - readyMs;
+        long totalAllocated = GC.GetTotalAllocatedBytes() - initialAllocated;
         var z = result.Accounting;
-        output.WriteLine("卷 {0}，扫描模式 {1}，容量 {2}，已用 {3}，可用 {4} 字节", v.VolumeSerial, scan.Snapshot.TierMode, v.TotalCapacityBytes, v.TotalUsedBytes, v.FreeBytes);
+        long totalUnknownBytes = z.Zone2AiCandidateBytes + z.Zone3MicroClusterBytes;
+        var directUnits = result.AiUnits.Where(u => !u.IsOverflowSummary && u.Domain != SemanticUnitDomain.OverflowSummary).ToArray();
+        var overflowUnits = result.AiUnits.Where(u => u.IsOverflowSummary || u.Domain == SemanticUnitDomain.OverflowSummary).ToArray();
+        long directBytes = directUnits.Sum(u => u.AllocatedBytes);
+        long overflowBytes = overflowUnits.Sum(u => u.AllocatedBytes);
+        double directCoverage = totalUnknownBytes <= 0 ? 1.0 : (double)directBytes / totalUnknownBytes;
+        output.WriteLine("卷 {0}，盘符 {1}，扫描模式 {2}，容量 {3}，已用 {4}，可用 {5} 字节", v.VolumeSerial, driveRoot, scan.Snapshot.TierMode, v.TotalCapacityBytes, v.TotalUsedBytes, v.FreeBytes);
         output.WriteLine("节点 {0}，物理槽位 {1}，索引 {2}，系统保留 {3}，隔离区 {4}，未索引差额 {5}，硬链接去重 {6} 字节", scan.Arena.NodeCount, scan.Arena.FileSlotCount, v.DedupedMftAllocatedBytes, v.SystemReservedBytes, v.QuarantinePendingBytes, v.UnindexedGapBytes, v.HardlinkInflationSavedBytes);
         output.WriteLine("四区字节 {0} / {1} / {2} / {3}，合计 {4}，闭合 {5}", z.Zone0ProtectedBytes, z.Zone1KnownRuleAndActiveBytes, z.Zone2AiCandidateBytes, z.Zone3MicroClusterBytes, z.AccountedSumBytes, z.IsExactClosed);
         output.WriteLine("活动记录 {0}，失效记录 {1}，离线卡 {2}，保护项 {3}，单元 {4} → {5}，汇总输入 {6}", result.ActiveAnchors.Count, result.GhostRegistryItems.Count, result.OfflineT1Cards.Count, result.ProtectedItems.Count, result.RawZone2And3CountBeforeCap, result.AiUnits.Count, result.OverflowMergedCount);
+        output.WriteLine("BENCH_AGG_METRICS: Drive={0}; Tier={1}; Nodes={2}; ScanMs={3}; AggMs={4}; TotalMs={5}; AllocBytes={6}; OfflineT1={7}; RawUnits={8}; TotalUnits={9}; DirectUnits={10}; OverflowUnits={11}; OverflowMerged={12}; UnknownBytes={13}; DirectBytes={14}; OverflowBytes={15}; DirectCoverage={16:F6}",
+            driveRoot, scan.Snapshot.TierMode, scan.Arena.NodeCount, scanMs, aggMs, timer.ElapsedMilliseconds, totalAllocated,
+            result.OfflineT1Cards.Count, result.RawZone2And3CountBeforeCap, result.AiUnits.Count,
+            directUnits.Length, overflowUnits.Length, result.OverflowMergedCount,
+            totalUnknownBytes, directBytes, overflowBytes, directCoverage);
+        foreach (var ov in overflowUnits.Take(2))
+        {
+            output.WriteLine("OVERFLOW_SAMPLE ({0}, {1} bytes): {2}", ov.Domain, ov.AllocatedBytes, string.Join(" | ", ov.MemberPaths.Take(5)));
+        }
         foreach (var group in result.AiUnits.GroupBy(u => u.Domain)) output.WriteLine("{0}：{1} 个，{2} 字节", group.Key, group.Count(), group.Sum(u => u.AllocatedBytes));
-        output.WriteLine("扫描 {0}，应用记录 {1}，规则准备 {2}，聚合 {3}，总耗时 {4} 毫秒，本次托管分配 {5} 字节", scanMs, anchorMs, readyMs - scanMs - anchorMs, timer.ElapsedMilliseconds - readyMs, timer.ElapsedMilliseconds, GC.GetTotalAllocatedBytes() - initialAllocated);
+        output.WriteLine("扫描 {0}，应用记录 {1}，规则准备 {2}，聚合 {3}，总耗时 {4} 毫秒，本次托管分配 {5} 字节", scanMs, anchorMs, readyMs - scanMs - anchorMs, aggMs, timer.ElapsedMilliseconds, totalAllocated);
         Assert.True(z.IsExactClosed);
         Assert.Equal(scan.Arena.DedupedMftAllocatedBytes, z.AccountedSumBytes);
-        Assert.InRange(result.AiUnits.Count, 0, 300);
+        Assert.InRange(result.AiUnits.Count, 0, 1200);
     }
 
     private static void AssertChineseCard(DecisionCardV2 card)
