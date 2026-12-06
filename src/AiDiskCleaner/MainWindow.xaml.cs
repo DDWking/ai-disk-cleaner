@@ -91,6 +91,7 @@ public partial class MainWindow : Window
     private readonly MainWorkbenchViewModel _vm;
     private readonly bool _showStartupElevationPrompt;
     private Action? _modalConfirmAction;
+    private HwndSource? _hwndSource;
     private bool _syncingApiKey;
     private bool _apiKeyRevealed;
 
@@ -124,7 +125,8 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+            _hwndSource = HwndSource.FromHwnd(hwnd);
+            _hwndSource?.AddHook(WndProc);
         };
         StateChanged += (_, _) =>
         {
@@ -133,6 +135,8 @@ public partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            _hwndSource?.RemoveHook(WndProc);
+            _hwndSource = null;
             _uninstallCts?.Cancel();
             _uninstallCts?.Dispose();
             if (_uninstallTask is { Finished: false } task)
@@ -340,17 +344,40 @@ public partial class MainWindow : Window
     private const int WmGetMinMaxInfo = 0x0024;
     private const uint MonitorDefaultToNearest = 0x00000002;
 
-    private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {
+            var mmi = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+            double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+            if (MinWidth > 0 && !double.IsInfinity(MinWidth) && !double.IsNaN(MinWidth))
+            {
+                mmi.ptMinTrackSize.X = Math.Max(mmi.ptMinTrackSize.X, (int)Math.Ceiling(MinWidth * scaleX));
+            }
+            if (MinHeight > 0 && !double.IsInfinity(MinHeight) && !double.IsNaN(MinHeight))
+            {
+                mmi.ptMinTrackSize.Y = Math.Max(mmi.ptMinTrackSize.Y, (int)Math.Ceiling(MinHeight * scaleY));
+            }
+            if (MaxWidth > 0 && !double.IsInfinity(MaxWidth) && !double.IsNaN(MaxWidth))
+            {
+                int maxW = (int)Math.Ceiling(MaxWidth * scaleX);
+                mmi.ptMaxTrackSize.X = mmi.ptMaxTrackSize.X > 0 ? Math.Min(mmi.ptMaxTrackSize.X, maxW) : maxW;
+            }
+            if (MaxHeight > 0 && !double.IsInfinity(MaxHeight) && !double.IsNaN(MaxHeight))
+            {
+                int maxH = (int)Math.Ceiling(MaxHeight * scaleY);
+                mmi.ptMaxTrackSize.Y = mmi.ptMaxTrackSize.Y > 0 ? Math.Min(mmi.ptMaxTrackSize.Y, maxH) : maxH;
+            }
+
             IntPtr monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
             if (monitor != IntPtr.Zero)
             {
                 var info = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
                 if (GetMonitorInfo(monitor, ref info))
                 {
-                    var mmi = Marshal.PtrToStructure<MinMaxInfo>(lParam);
                     mmi.ptMaxPosition.X = info.rcWork.Left - info.rcMonitor.Left;
                     mmi.ptMaxPosition.Y = info.rcWork.Top - info.rcMonitor.Top;
                     mmi.ptMaxSize.X = info.rcWork.Right - info.rcWork.Left;

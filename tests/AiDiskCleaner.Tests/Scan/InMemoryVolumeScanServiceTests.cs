@@ -149,6 +149,18 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
     }
 
     [Fact]
+    public void BuildArenaFromParsedMft_throws_OperationCanceledException_when_token_canceled()
+    {
+        var records = new ParsedMftRecord?[64];
+        records[5] = new ParsedMftRecord { RecordNumber = 5, SequenceNumber = 1, IsDirectory = true };
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => InMemoryVolumeScanService.BuildArenaFromParsedMft(
+            records, records.Length, "T-CANCEL", "Z:", @"Z:\", cts.Token));
+    }
+
+    [Fact]
     public async Task RealCDriveMftBenchmark()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("DASHAOHUO_RUN_REAL_C_BENCH"), "1", StringComparison.Ordinal)) return;

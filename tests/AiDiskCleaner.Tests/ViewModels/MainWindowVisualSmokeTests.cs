@@ -1,6 +1,11 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -205,17 +210,77 @@ public sealed class MainWindowVisualSmokeTests
                 var sysApp = new Models.AppUninstallItem { Name = "System Core", CanUninstall = false, IsProtected = true, ActualSizeBytes = 4096, HasMeasuredSize = true };
                 window.SetSampleAppsForVisualTest([app1, app2, sysApp]);
                 harness.ViewModel.SwitchPrimaryTab(PrimaryViewTab.AppUninstall);
+                window.UpdateLayout();
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
 
-                window.UninstallSelectAllState = true;
+                var uninstallCheck = FindDescendant<CheckBox>(window, "UninstallSelectAllCheck");
+                Assert.NotNull(uninstallCheck);
+                var uninstallToggle = Assert.IsAssignableFrom<IToggleProvider>(
+                    UIElementAutomationPeer.CreatePeerForElement(uninstallCheck!).GetPattern(PatternInterface.Toggle));
+
+                // 1) False -> True via real ToggleButton interaction selects eligible only
+                uninstallToggle.Toggle();
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
                 Assert.True(app1.Selected);
                 Assert.True(app2.Selected);
                 Assert.False(sysApp.Selected);
+                Assert.True(uninstallCheck!.IsChecked);
 
+                // 2) Unchecking one eligible row turns header indeterminate (null)
                 app1.Selected = false;
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
                 Assert.Null(window.UninstallSelectAllState);
+                Assert.Null(uninstallCheck.IsChecked);
+
+                // 3) Clicking indeterminate header (WPF toggles null -> false) MUST select all eligible rows instead of clearing partial selection
+                uninstallToggle.Toggle();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(app1.Selected);
+                Assert.True(app2.Selected);
+                Assert.False(sysApp.Selected);
+                Assert.True(window.UninstallSelectAllState);
+                Assert.True(uninstallCheck.IsChecked);
+
+                // 4) Clicking checked header deselects all eligible rows
+                uninstallToggle.Toggle();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.False(app1.Selected);
+                Assert.False(app2.Selected);
+                Assert.False(sysApp.Selected);
+                Assert.False(uninstallCheck.IsChecked);
+
+                // 5) Same state transitions hold on JunkGrid SelectAll checkbox
+                var junk1 = new Models.JunkItem { AppName = "Residual A", Category = "注册表", Path = @"C:\Temp\a", Safe = true };
+                var junk2 = new Models.JunkItem { AppName = "Residual B", Category = "目录", Path = @"C:\Temp\b", Safe = true };
+                window.SetSampleJunkForVisualTest([junk1, junk2]);
+                window.UpdateLayout();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                var junkCheck = FindDescendant<CheckBox>(window, "JunkSelectAllCheck");
+                Assert.NotNull(junkCheck);
+                var junkToggle = Assert.IsAssignableFrom<IToggleProvider>(
+                    UIElementAutomationPeer.CreatePeerForElement(junkCheck!).GetPattern(PatternInterface.Toggle));
+
+                junkToggle.Toggle();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(junk1.Selected && junk2.Selected);
+                Assert.True(junkCheck!.IsChecked);
+
+                junk1.Selected = false;
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Null(window.JunkSelectAllState);
+                Assert.Null(junkCheck.IsChecked);
+
+                junkToggle.Toggle();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(junk1.Selected && junk2.Selected);
+                Assert.True(window.JunkSelectAllState);
+                Assert.True(junkCheck.IsChecked);
+
+                junkToggle.Toggle();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.False(junk1.Selected || junk2.Selected);
+                Assert.False(junkCheck.IsChecked);
             }
             finally
             {
@@ -223,6 +288,128 @@ public sealed class MainWindowVisualSmokeTests
                 ThemeService.Apply(AppTheme.Light);
             }
         });
+    }
+
+    [Fact]
+    public void MainWindow_wm_getminmaxinfo_enforces_min_track_size_and_work_area_max_bounds()
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            using var harness = new VisualHarness(dispatcher);
+            MainWindow? window = null;
+            ThemeService.Apply(AppTheme.Light);
+
+            try
+            {
+                window = new MainWindow(harness.ViewModel)
+                {
+                    Width = 1240,
+                    Height = 740,
+                    Left = -10000,
+                    Top = -10000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                };
+                harness.BindWindow(window);
+                window.Show();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+
+                IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                Assert.NotEqual(IntPtr.Zero, hwnd);
+                var dpi = VisualTreeHelper.GetDpi(window);
+
+                int size = Marshal.SizeOf<TestMinMaxInfo>();
+                IntPtr ptr = Marshal.AllocHGlobal(size);
+                try
+                {
+                    var probe = new TestMinMaxInfo
+                    {
+                        ptMinTrackSize = new TestPoint { X = 112, Y = 27 },
+                    };
+                    Marshal.StructureToPtr(probe, ptr, false);
+                    SendMessage(hwnd, 0x0024, IntPtr.Zero, ptr);
+                    var resolved = Marshal.PtrToStructure<TestMinMaxInfo>(ptr);
+
+                    int expectedMinW = (int)Math.Ceiling(window.MinWidth * dpi.DpiScaleX);
+                    int expectedMinH = (int)Math.Ceiling(window.MinHeight * dpi.DpiScaleY);
+                    Assert.True(resolved.ptMinTrackSize.X >= expectedMinW,
+                        $"Expected ptMinTrackSize.X >= {expectedMinW}, got {resolved.ptMinTrackSize.X}");
+                    Assert.True(resolved.ptMinTrackSize.Y >= expectedMinH,
+                        $"Expected ptMinTrackSize.Y >= {expectedMinH}, got {resolved.ptMinTrackSize.Y}");
+
+                    IntPtr monitor = MonitorFromWindow(hwnd, 2);
+                    Assert.NotEqual(IntPtr.Zero, monitor);
+                    var info = new TestMonitorInfo { cbSize = Marshal.SizeOf<TestMonitorInfo>() };
+                    Assert.True(GetMonitorInfo(monitor, ref info));
+                    Assert.Equal(info.rcWork.Right - info.rcWork.Left, resolved.ptMaxSize.X);
+                    Assert.Equal(info.rcWork.Bottom - info.rcWork.Top, resolved.ptMaxSize.Y);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+            finally
+            {
+                window?.Close();
+                ThemeService.Apply(AppTheme.Light);
+            }
+        });
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root, string? name = null) where T : FrameworkElement
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed && (name is null || string.Equals(typed.Name, name, StringComparison.Ordinal)))
+            {
+                return typed;
+            }
+            var found = FindDescendant<T>(child, name);
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref TestMonitorInfo lpmi);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TestPoint { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TestMinMaxInfo
+    {
+        public TestPoint ptReserved;
+        public TestPoint ptMaxSize;
+        public TestPoint ptMaxPosition;
+        public TestPoint ptMinTrackSize;
+        public TestPoint ptMaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TestRect { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct TestMonitorInfo
+    {
+        public int cbSize;
+        public TestRect rcMonitor;
+        public TestRect rcWork;
+        public int dwFlags;
     }
 
     private static void AssertCleanChineseCopy(string? text)

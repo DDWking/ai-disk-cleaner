@@ -72,6 +72,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                         System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
                     GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                 }
+                ct.ThrowIfCancellationRequested();
 
                 if (fullDrive && isNtfs)
                 {
@@ -478,10 +479,18 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
             throw new IOException($"Incomplete $MFT read: read {totalBytesRead:N0} of {mftLength:N0} expected bytes.");
 
         int totalRecords = (int)Math.Min((ulong)records.Length, recordNumber);
-        foreach (var ext in extensions)
+        for (int extIdx = 0; extIdx < extensions.Count; extIdx++)
+        {
+            if ((extIdx & 0xFFF) == 0) ct.ThrowIfCancellationRequested();
+            var ext = extensions[extIdx];
             if (ext.BaseRecordNumber < (ulong)totalRecords && records[(int)ext.BaseRecordNumber] is { } baseRecord)
                 baseRecord.MergeExtension(ext);
-        for (int i = 0; i < totalRecords; i++) records[i]?.FinalizeMetrics();
+        }
+        for (int i = 0; i < totalRecords; i++)
+        {
+            if ((i & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
+            records[i]?.FinalizeMetrics();
+        }
         return BuildArenaFromParsedMft(records, totalRecords, serial, drive, root, ct);
     }
 
@@ -497,6 +506,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         var childDirectories = new Dictionary<ulong, List<(ulong Record, string Name)>>();
         for (int i = 0; i < totalRecords; i++)
         {
+            if ((i & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
             var record = records[i];
             if (record is null) continue;
             foreach (var link in record.NameLinks)
@@ -557,6 +567,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         childDirectories.Clear();
         directoryNodes.Clear();
         Array.Clear(records, 0, totalRecords);
+        ct.ThrowIfCancellationRequested();
         arena.ComputeRollups();
         return arena;
     }

@@ -47,6 +47,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _aiCts;
+    private readonly SemaphoreSlim _scanExecutionGate = new(1, 1);
     private long _scanGeneration;
     private long _aiGeneration;
     private string _scanId = string.Empty;
@@ -163,9 +164,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             RaiseCommands();
         };
 
-        StartScanCommand = new AsyncRelayCommand(StartScanAsync, () => SelectedDrive is not null && !IsBusy);
+        StartScanCommand = new AsyncRelayCommand(StartScanAsync, () => SelectedDrive is not null && !IsBusy, allowConcurrentExecution: true);
         CancelScanCommand = new RelayCommand(CancelScan, () => IsScanning || IsAiAnalyzing);
-        StartAiAnalysisCommand = new AsyncRelayCommand(StartAiAnalysisAsync, () => CanStartAiAnalysis);
+        StartAiAnalysisCommand = new AsyncRelayCommand(StartAiAnalysisAsync, () => CanStartAiAnalysis, allowConcurrentExecution: true);
         CancelAiAnalysisCommand = new RelayCommand(CancelAiAnalysis, () => IsAiAnalyzing);
         SetFilterCommand = new RelayCommand<object?>(SetFilter);
         SetKeptSubFilterCommand = new RelayCommand<object?>(SetKeptSubFilter);
@@ -648,8 +649,19 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         EvictSessionArenas();
         RefreshFilteredItems();
 
+        bool gateAcquired = false;
         try
         {
+            gateAcquired = _scanExecutionGate.Wait(0);
+            if (!gateAcquired)
+            {
+                ActiveProgressText = "正在等待上一次扫描释放索引…";
+                await _scanExecutionGate.WaitAsync(cts.Token);
+                gateAcquired = true;
+                if (!IsCurrent(generation)) return;
+                ActiveProgressText = "正在校验磁盘并读取索引…";
+            }
+
             var progress = new ThrottledUiProgress(120, message => _dispatcher.Invoke(() =>
             {
                 if (generation == Volatile.Read(ref _scanGeneration))
@@ -708,6 +720,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            if (gateAcquired) _scanExecutionGate.Release();
             if (IsCurrent(generation))
             {
                 IsScanning = false;

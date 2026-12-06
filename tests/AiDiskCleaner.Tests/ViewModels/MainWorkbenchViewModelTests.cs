@@ -227,12 +227,116 @@ public sealed class MainWorkbenchViewModelTests
         harness.ExecuteScan();
         await harness.ScanStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
         harness.ViewModel.CancelScanCommand.Execute(null);
+        Assert.False(harness.ViewModel.IsScanning);
+        Assert.True(harness.ViewModel.StartScanCommand.CanExecute(null));
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy);
 
         Assert.Equal(0, harness.AnchorCalls);
         Assert.Contains("取消", harness.ViewModel.StatusHeadline);
         Assert.DoesNotContain("正在取消", harness.ViewModel.StatusHeadline);
         Assert.Empty(harness.ViewModel.FilteredItems);
+    }
+
+    [Fact]
+    public async Task Cancel_scan_then_immediate_rescan_serializes_underlying_scan_and_succeeds()
+    {
+        int seq = 0;
+        int active = 0;
+        int maxConcurrent = 0;
+        var scan1Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseScan1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scan2Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var harness = new Harness(configured: false, scanOverride: async (_, _, ct) =>
+        {
+            int current = Interlocked.Increment(ref active);
+            int seenMax;
+            do
+            {
+                seenMax = Volatile.Read(ref maxConcurrent);
+            } while (current > seenMax && Interlocked.CompareExchange(ref maxConcurrent, current, seenMax) != seenMax);
+
+            try
+            {
+                int call = Interlocked.Increment(ref seq);
+                if (call == 1)
+                {
+                    scan1Started.TrySetResult();
+                    await releaseScan1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                scan2Started.TrySetResult();
+                ct.ThrowIfCancellationRequested();
+                return Harness.MakeScan();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        });
+
+        harness.ExecuteScan();
+        await scan1Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        harness.ViewModel.CancelScanCommand.Execute(null);
+        Assert.False(harness.ViewModel.IsScanning);
+        Assert.True(harness.ViewModel.StartScanCommand.CanExecute(null));
+        Assert.Equal("扫描已取消。", harness.ViewModel.StatusHeadline);
+
+        // Immediately restart scan while the canceled scan is still unwinding on disk/arena cleanup.
+        harness.ExecuteScan();
+        Assert.True(harness.ViewModel.IsScanning);
+        Assert.False(scan2Started.Task.IsCompleted);
+
+        releaseScan1.TrySetResult();
+        await scan2Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 1);
+
+        Assert.Equal(2, Volatile.Read(ref seq));
+        Assert.Equal(1, Volatile.Read(ref maxConcurrent));
+        Assert.Single(harness.ViewModel.FilteredItems);
+    }
+
+    [Fact]
+    public async Task Cancel_ai_analysis_immediately_reenables_start_ai_command()
+    {
+        var paused = new PausedSynchronizationContext();
+        var releaseAnalyzer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var harness = new Harness(configured: true,
+            cards: [Harness.MakeCard("safe", ExecutorAction.DirectDelete)],
+            analyzer: new FakeAnalyzer(async (_, _, _, _, _) =>
+            {
+                await releaseAnalyzer.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                return Harness.EmptyAnalysis("scan-1");
+            }));
+
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 1);
+
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(paused);
+            harness.ViewModel.StartAiAnalysisCommand.Execute(null);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+
+        try
+        {
+            Assert.True(harness.ViewModel.IsAiAnalyzing);
+            harness.ViewModel.CancelAiAnalysisCommand.Execute(null);
+            await paused.Continuation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(harness.ViewModel.IsAiAnalyzing);
+            Assert.True(harness.ViewModel.StartAiAnalysisCommand.CanExecute(null));
+        }
+        finally
+        {
+            releaseAnalyzer.TrySetResult();
+            await paused.ResumeAsync();
+            await paused.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.True(harness.ViewModel.StartAiAnalysisCommand.CanExecute(null));
     }
 
     [Fact]
@@ -507,7 +611,8 @@ public sealed class MainWorkbenchViewModelTests
 
         public Harness(bool configured, IReadOnlyList<DecisionCardV2>? cards = null, FakeAnalyzer? analyzer = null,
             SemanticAggregationResult? aggregation = null, bool blockScan = false, bool isElevated = true,
-            Func<(bool Ok, string? Error)>? restartAsAdmin = null, ElevationMode? elevationMode = null)
+            Func<(bool Ok, string? Error)>? restartAsAdmin = null, ElevationMode? elevationMode = null,
+            Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>>? scanOverride = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -519,7 +624,7 @@ public sealed class MainWorkbenchViewModelTests
             _aggregation = aggregation ?? MakeAggregation(cards ?? [MakeCard("safe", ExecutorAction.DirectDelete)]);
             _scanResult = MakeScan();
             _blockScan = blockScan;
-            _scan = ScanAsync;
+            _scan = scanOverride ?? ScanAsync;
             ViewModel = new MainWorkbenchViewModel(_scan, CollectAnchorsAsync,
                 (scanId, _, _, _, _, _) => Task.FromResult(_aggregation with { ScanId = scanId }),
                 Analyzer, Executor, Vault, Catalog, modelStore, new FakeLlm(), new FakeDispatcher(),
@@ -603,7 +708,7 @@ public sealed class MainWorkbenchViewModelTests
                 "已核对。", options);
         }
 
-        private static InMemoryVolumeScanResult MakeScan()
+        public static InMemoryVolumeScanResult MakeScan()
         {
             var arena = new ScanArena("VOL-X", "X:", "X:\\");
             int root = arena.AddRootNode();

@@ -167,7 +167,7 @@
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Opacity" Value="0.45"/>
+                <Setter Property="Opacity" Value="0.58"/>
                 <Setter Property="Cursor" Value="Arrow"/>
               </Trigger>
             </ControlTemplate.Triggers>
@@ -902,7 +902,7 @@
                             <Grid Margin="0,0,0,2">
                               <TextBlock Text="{Binding ShortLetter}" FontSize="12.5" FontWeight="SemiBold"
                                          Foreground="{DynamicResource Text}"/>
-                              <TextBlock Text="{Binding VolumeLabel}" FontSize="9.5" Foreground="{DynamicResource TextMuted}"
+                              <TextBlock Text="{Binding VolumeLabel}" FontSize="10" Foreground="{DynamicResource TextDim}"
                                          HorizontalAlignment="Right" VerticalAlignment="Center"
                                          MaxWidth="58" TextTrimming="CharacterEllipsis"/>
                             </Grid>
@@ -961,16 +961,16 @@
               </StackPanel>
 
               <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button Content="开始扫描" Style="{StaticResource OrangePillButton}" Height="30" Padding="15,0" FontSize="12"
+                <Button Content="开始扫描" Style="{StaticResource OrangePillButton}" Height="32" Padding="15,0" FontSize="12"
                         Command="{Binding StartScanCommand}"
                         Visibility="{Binding IsScanning, Converter={StaticResource InvertBoolToVis}}"
                         AutomationProperties.Name="开始扫描"/>
-                <Button Content="停止扫描" Style="{StaticResource GhostButton}" Height="30" Padding="13,0" FontSize="12"
+                <Button Content="停止扫描" Style="{StaticResource GhostButton}" Height="32" Padding="13,0" FontSize="12"
                         Command="{Binding CancelScanCommand}"
                         Visibility="{Binding IsScanning, Converter={StaticResource BoolToVis}}"
                         AutomationProperties.Name="停止扫描"/>
 
-                <Button Style="{StaticResource AccentOutlineButton}" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
+                <Button Style="{StaticResource AccentOutlineButton}" Height="32" Padding="12,0" FontSize="12" Margin="8,0,0,0"
                         Command="{Binding StartAiAnalysisCommand}" ToolTip="{Binding AiButtonTooltip}"
                         Visibility="{Binding IsAiAnalyzing, Converter={StaticResource InvertBoolToVis}}"
                         AutomationProperties.Name="AI 深度分析">
@@ -980,7 +980,7 @@
                     <TextBlock Text="AI 深度分析" VerticalAlignment="Center"/>
                   </StackPanel>
                 </Button>
-                <Button Content="停止 AI 分析" Style="{StaticResource GhostButton}" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
+                <Button Content="停止 AI 分析" Style="{StaticResource GhostButton}" Height="32" Padding="12,0" FontSize="12" Margin="8,0,0,0"
                         Command="{Binding CancelAiAnalysisCommand}"
                         Visibility="{Binding IsAiAnalyzing, Converter={StaticResource BoolToVis}}"
                         AutomationProperties.Name="停止 AI 分析"/>

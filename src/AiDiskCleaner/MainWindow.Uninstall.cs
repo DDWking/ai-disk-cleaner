@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Threading;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 using AiDiskCleaner.ViewModels;
@@ -62,6 +63,15 @@ public partial class MainWindow
         _apps.AddRange(apps);
         _junk.Clear();
         ShowAppList();
+    }
+
+    internal void SetSampleJunkForVisualTest(IReadOnlyList<JunkItem> junk)
+    {
+        _uninstallVisited = true;
+        AttachJunkSelectionHooks(junk);
+        _junk.Clear();
+        _junk.AddRange(junk);
+        ShowJunkList();
     }
 
     private void UninstallSearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -128,6 +138,11 @@ public partial class MainWindow
     private static void OnUninstallSelectAllStateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not MainWindow window || window._syncingSelectAllState) return;
+        if (e.OldValue is null && e.NewValue is false)
+        {
+            window.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () => window.ApplySelectAllFilteredApps(true));
+            return;
+        }
         bool target = e.NewValue is true;
         window.ApplySelectAllFilteredApps(target);
     }
@@ -135,6 +150,11 @@ public partial class MainWindow
     private static void OnJunkSelectAllStateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not MainWindow window || window._syncingSelectAllState) return;
+        if (e.OldValue is null && e.NewValue is false)
+        {
+            window.Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () => window.ApplySelectAllFilteredJunk(true));
+            return;
+        }
         bool target = e.NewValue is true;
         window.ApplySelectAllFilteredJunk(target);
     }
@@ -142,9 +162,11 @@ public partial class MainWindow
     private void ApplySelectAllFilteredApps(bool target)
     {
         _syncingSelectAllState = true;
+        int eligibleCount = 0;
         try
         {
             var eligible = _apps.Where(a => a.CanUninstall && MatchesUninstallQuery(a.Name, a.PurposeText, a.InstallLocation)).ToList();
+            eligibleCount = eligible.Count;
             foreach (var app in eligible)
             {
                 app.Selected = target;
@@ -155,14 +177,20 @@ public partial class MainWindow
         {
             _syncingSelectAllState = false;
         }
+        if (target && eligibleCount == 0)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.DataBind, SyncUninstallSelectAllState);
+        }
     }
 
     private void ApplySelectAllFilteredJunk(bool target)
     {
         _syncingSelectAllState = true;
+        int eligibleCount = 0;
         try
         {
             var eligible = _junk.Where(j => MatchesUninstallQuery(j.AppName, j.Category, j.Path)).ToList();
+            eligibleCount = eligible.Count;
             foreach (var junk in eligible)
             {
                 junk.Selected = target;
@@ -172,6 +200,10 @@ public partial class MainWindow
         finally
         {
             _syncingSelectAllState = false;
+        }
+        if (target && eligibleCount == 0)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.DataBind, SyncJunkSelectAllState);
         }
     }
 
