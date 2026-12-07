@@ -1854,6 +1854,11 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
 
         string tasksRoot = Path.Combine(winDir, "System32", "Tasks");
+        CollectScheduledTaskXmlsCore(results, ct, strict, tasksRoot);
+    }
+
+    internal static void CollectScheduledTaskXmlsCore(List<LiveAnchorRecord> results, CancellationToken ct, bool strict, string tasksRoot)
+    {
         if (!DirectoryExistsForCollection(tasksRoot, strict))
         {
             return;
@@ -1913,10 +1918,10 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
                 }
             }
-            catch (Exception ex) when (!strict ||
-                (ex is UnauthorizedAccessException && !string.Equals(currentDir, tasksRoot, StringComparison.OrdinalIgnoreCase)))
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) when (!strict)
             {
-                // Skip ACL-restricted task folders when non-elevated.
+                // Best-effort collection may skip inaccessible task folders.
             }
         }
     }

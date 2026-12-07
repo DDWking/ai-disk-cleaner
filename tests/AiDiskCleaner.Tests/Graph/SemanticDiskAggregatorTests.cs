@@ -483,6 +483,19 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.Equal(3, app.Dossier.FileCount);
     }
 
+    [Theory]
+    [InlineData("unit_13800138000", "unit_<REDACTED_PHONE>")]
+    [InlineData("13800138000 bytes", "<REDACTED_PHONE> bytes")]
+    public void MachineSummaryScrubsActiveNamesBeforeStructuredFormatting(string name, string expected)
+    {
+        var tree = new Tree();
+        tree.File(@"Backups\archive", MiB);
+        var anchor = new LiveAnchorRecord("fixture", AnchorKind.Win32RegistryUninstall, name, null, null, null, null);
+        var result = new SemanticDiskAggregator(Rules()).Aggregate(ScanId, [tree.Arena], [anchor]);
+        Assert.Contains(expected, result.MachineSummaryBlock1a);
+        Assert.DoesNotContain("13800138000", result.MachineSummaryBlock1a);
+    }
+
     [Fact]
     public void SameAnchorUnitesDifferentAppNamesAndLeavesOtherDirectoriesSeparate()
     {

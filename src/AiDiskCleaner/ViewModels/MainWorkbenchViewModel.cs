@@ -1291,8 +1291,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         CancelDirectoryProtectionCheck();
         var node = DirectoryBrowser.SelectedNode;
         _directoryNodeBlockReason = !HasAuthoritativeDirectoryScan ? "当前扫描未完成，请完成扫描后再清理。"
-            : GetDirectoryNodeBlockReason(node, _lastArena!, _lastAggregation!, _keptItems.ToArray(),
-                _aiProtectedSubtreePaths, _aiProtectedEntityPaths, checkTree: false);
+            : node is null ? "请先选择文件或目录。" : null;
         if (_directoryNodeBlockReason is not null)
         {
             _selectionCheckTask = null;
@@ -1306,7 +1305,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         string expectedScanId = _scanId;
         var arena = _lastArena!;
         var aggregation = _lastAggregation!;
-        string canonical = node!.CanonicalPath;
+        var keptItems = _keptItems.ToArray();
+        var protectedSubtrees = _aiProtectedSubtreePaths.ToArray();
+        var protectedEntities = _aiProtectedEntityPaths.ToArray();
         _directoryNodeBlockReason = "正在核对目录保护状态…";
         NotifyDirectoryProtection();
         _selectionCheckTask = CheckAsync();
@@ -1316,9 +1317,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             string? reason;
             try
             {
-                bool blocked = await Task.Run(() => SemanticDiskAggregator.HasIndependentTreeProtection(
-                    arena, canonical, aggregation.ActiveAnchors, aggregation.EffectiveRules, token), token).ConfigureAwait(false);
-                reason = blocked ? "该路径或其子项受安全规则或在用应用保护，已阻止清理。" : null;
+                reason = await Task.Run(() => GetDirectoryNodeBlockReason(node, arena, aggregation, keptItems,
+                    protectedSubtrees, protectedEntities, checkTree: true, ct: token), token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
@@ -1353,6 +1353,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         if (node is null) return "请先选择文件或目录。";
         try
         {
+            ct.ThrowIfCancellationRequested();
             var protectedPaths = aggregation.ProtectedItems
                 .Where(static item => item.SourceJudge != "用户保留记录")
                 .Select(static item => (item.CanonicalPath, item.Scope))
@@ -1367,12 +1368,16 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             var guard = UnifiedPathGuard.Default.Evaluate(node.CanonicalPath);
             if (guard.Policy == PathGuardPolicy.BlockSubtree || !guard.CanRecycle || guard.MinimumRiskTier >= RiskTier.T3ProtectedAsset)
                 return "此位置受系统保护，不能移入回收站。";
+            ct.ThrowIfCancellationRequested();
             var fence = _pathFence.Evaluate(node.CanonicalPath, ExecutorAction.RecycleBin);
             if (!fence.IsAllowed) return "路径保护已阻止此操作。";
+            ct.ThrowIfCancellationRequested();
             if (!Directory.Exists(fence.CanonicalPath) && !File.Exists(fence.CanonicalPath))
                 return "此位置已不存在或无法访问，请重新扫描。";
+            ct.ThrowIfCancellationRequested();
             if (PersistentKeepPolicy.FindOverlap(ReadPersistentKeepPaths(), fence.CanonicalPath) is not null)
                 return "此位置或其子项已被手动保留，请先取消保留。";
+            ct.ThrowIfCancellationRequested();
             if (checkTree && SemanticDiskAggregator.HasIndependentTreeProtection(arena, node.CanonicalPath, aggregation.ActiveAnchors,
                 aggregation.EffectiveRules, ct))
                 return "该路径或其子项受安全规则或在用应用保护，已阻止清理。";

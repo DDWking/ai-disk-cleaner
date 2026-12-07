@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Execution;
+using AiDiskCleaner.Core.Firewall;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Core.Storage;
 using AiDiskCleaner.Services;
@@ -942,7 +943,7 @@ public sealed class SemanticDiskAggregator
             lines.Add(v is null ? $"{arena.DriveLetter} 容量、已用和可用空间未知" : FormattableString.Invariant($"{arena.DriveLetter} | 容量: {v.TotalCapacityBytes}，已用: {v.TotalUsedBytes}，可用: {v.FreeBytes}"));
         }
         lines.Add(FormattableString.Invariant($"0 区 | 系统保护: {z.Zone0ProtectedBytes}，1 区 | 规则与活动应用: {z.Zone1KnownRuleAndActiveBytes}，2 区 | 待分析目录: {z.Zone2AiCandidateBytes}，3 区 | 零散文件: {z.Zone3MicroClusterBytes}"));
-        var apps = active.Select(a => a.DisplayName).OrderBy(s => s, StringComparer.Ordinal).Distinct(Paths).ToArray();
+        var apps = active.Select(a => OutboundSanitizer.SanitizeUntrustedSegment(a.DisplayName)).OrderBy(s => s, StringComparer.Ordinal).Distinct(Paths).ToArray();
         lines.Add(apps.Length == 0 ? "未发现活动应用" : "活动应用（" + apps.Length.ToString(CultureInfo.InvariantCulture) + " 个） " + string.Join("、", apps));
         return string.Join('\n', lines);
     }

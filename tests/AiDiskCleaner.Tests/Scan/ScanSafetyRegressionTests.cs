@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Native;
@@ -75,7 +77,7 @@ public sealed class ScanSafetyRegressionTests
     [InlineData("child-acl")]
     [InlineData("cancel")]
     [InlineData("stop")]
-    public void StrictDirectoryWalkPinsAncestorsSkipsOnlyChildAclAndAlwaysReleasesHandles(string scenario)
+    public void StrictDirectoryWalkPinsAncestorsFailsClosedAndAlwaysReleasesHandles(string scenario)
     {
         string root = Directory.CreateTempSubdirectory("dsh-walk-").FullName;
         string moved = root + "-moved";
@@ -98,7 +100,7 @@ public sealed class ScanSafetyRegressionTests
                 return scenario != "stop";
             });
             if (scenario.EndsWith("-io", StringComparison.Ordinal)) Assert.Throws<IOException>(Walk);
-            else if (scenario == "root-acl") Assert.Throws<UnauthorizedAccessException>(Walk);
+            else if (scenario.EndsWith("-acl", StringComparison.Ordinal)) Assert.Throws<UnauthorizedAccessException>(Walk);
             else if (scenario == "cancel") Assert.Throws<OperationCanceledException>(Walk);
             else
             {
@@ -107,7 +109,7 @@ public sealed class ScanSafetyRegressionTests
                 else
                 {
                     Assert.Contains(sibling, visited);
-                    Assert.Equal(scenario == "child-acl" ? 3 : 4, visited.Count);
+                    Assert.Equal(4, visited.Count);
                 }
             }
             Directory.Move(root, moved);
@@ -116,6 +118,64 @@ public sealed class ScanSafetyRegressionTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, true);
             if (Directory.Exists(moved)) Directory.Delete(moved, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void DeniedChildListingFailsClosedOnlyInStrictWalkAndTaskCollection(bool strict, bool revokeAfterOpen)
+    {
+        var root = Directory.CreateTempSubdirectory("dsh-child-acl-");
+        var child = root.CreateSubdirectory("denied");
+        var sibling = root.CreateSubdirectory("readable");
+        using var identity = WindowsIdentity.GetCurrent();
+        using var restrictedToken = WindowsAclTestToken.Create(identity);
+        var original = child.GetAccessControl();
+        var restricted = child.GetAccessControl();
+        try
+        {
+            string taskXml = "<Task><Actions><Exec><Command>D:\\Fixture\\app.exe</Command></Exec></Actions></Task>";
+            File.WriteAllText(Path.Combine(root.FullName, "root-task"), taskXml);
+            File.WriteAllText(Path.Combine(child.FullName, "hidden-task"), taskXml);
+            File.WriteAllText(Path.Combine(sibling.FullName, "readable-task"), taskXml);
+            restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny));
+            if (!revokeAfterOpen) child.SetAccessControl(restricted);
+
+            var visited = new List<string>();
+            void Walk() => WindowsIdentity.RunImpersonated(restrictedToken, () => ScanPathSafety.WalkDirectories(root.FullName, strict, default, path =>
+            {
+                visited.Add(path);
+                if (revokeAfterOpen && path == child.FullName) child.SetAccessControl(restricted);
+                return true;
+            }));
+            var anchors = new List<LiveAnchorRecord>();
+            void Collect() => WindowsIdentity.RunImpersonated(restrictedToken,
+                () => LiveAnchorCollector.CollectScheduledTaskXmlsCore(anchors, default, strict, root.FullName));
+            if (strict)
+            {
+                Assert.Throws<UnauthorizedAccessException>(Walk);
+                Assert.Throws<UnauthorizedAccessException>(Collect);
+            }
+            else
+            {
+                Walk();
+                Collect();
+                Assert.Contains(sibling.FullName, visited);
+                Assert.Equal(2, anchors.Count);
+                Assert.Contains(anchors, a => a.DisplayName == Path.Combine("readable", "readable-task"));
+            }
+            WindowsIdentity.RunImpersonated(restrictedToken,
+                () => Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(child.FullName)));
+            Assert.Equal(revokeAfterOpen, visited.Contains(child.FullName));
+            Assert.DoesNotContain(anchors, a => a.DisplayName.Contains("hidden-task", StringComparison.Ordinal));
+        }
+        finally
+        {
+            child.SetAccessControl(original);
+            root.Delete(recursive: true);
         }
     }
 

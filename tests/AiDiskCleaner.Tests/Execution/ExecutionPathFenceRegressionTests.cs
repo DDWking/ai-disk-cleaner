@@ -24,13 +24,14 @@ public sealed class ExecutionPathFenceRegressionTests
         var root = Directory.CreateTempSubdirectory("dsh-lock-");
         var child = root.CreateSubdirectory("private");
         using var identity = WindowsIdentity.GetCurrent();
+        using var restrictedToken = WindowsAclTestToken.Create(identity);
         var denyList = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
         var restricted = child.GetAccessControl();
         try
         {
             restricted.AddAccessRule(denyList);
             child.SetAccessControl(restricted);
-            var detection = new RestartManagerLockDetector().CheckLocks(root.FullName);
+            var detection = WindowsIdentity.RunImpersonated(restrictedToken, () => new RestartManagerLockDetector().CheckLocks(root.FullName));
             Assert.True(detection.IsLocked);
             Assert.Contains("enumeration", detection.DiagnosticNote, StringComparison.OrdinalIgnoreCase);
         }

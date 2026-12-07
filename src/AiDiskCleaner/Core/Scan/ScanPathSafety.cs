@@ -62,7 +62,8 @@ internal sealed class ScanPathSafety : IDisposable
                 ct.ThrowIfCancellationRequested();
                 bool next;
                 try { next = current.Children.MoveNext(); }
-                catch (Exception ex) when (!strict || (ex is UnauthorizedAccessException && current.Path != root))
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) when (!strict)
                 { Leave(); continue; }
                 if (!next) { Leave(); continue; }
                 if (!Enter(current.Children.Current, current.Depth + 1, current.Chain)) return;
@@ -94,7 +95,7 @@ internal sealed class ScanPathSafety : IDisposable
                 return true;
             }
             catch (OperationCanceledException) { throw; }
-            catch (Exception ex) when (!strict || (parent is not null && ex is UnauthorizedAccessException)) { return true; }
+            catch (Exception) when (!strict) { return true; }
             finally { chain?.Dispose(); }
         }
 

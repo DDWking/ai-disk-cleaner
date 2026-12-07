@@ -40,6 +40,7 @@ public sealed class Phase3ProtectionTests : IDisposable
         var file = new FileInfo(path);
         var restricted = file.GetAccessControl();
         using var identity = WindowsIdentity.GetCurrent();
+        using var restrictedToken = WindowsAclTestToken.Create(identity);
         var denyAttributes = new FileSystemAccessRule(identity.User!, FileSystemRights.ReadAttributes, AccessControlType.Deny);
         restricted.AddAccessRule(denyAttributes);
         var parentRestricted = parent.GetAccessControl();
@@ -52,13 +53,16 @@ public sealed class Phase3ProtectionTests : IDisposable
         {
             file.SetAccessControl(restricted);
             parent.SetAccessControl(parentRestricted);
-            Assert.False(ExecutionNative.TryGetAttributes(path, out _, out int error));
-            Assert.Equal(ExecutionNative.ERROR_ACCESS_DENIED, error);
-            var report = await executor.ExecuteOrdersAsync([order], false, null, default);
-            var outcome = Assert.Single(report.ItemOutcomes);
-            Assert.Equal(CleanupDisposition.SkippedProtected, outcome.Disposition);
-            Assert.Contains("权限保护", outcome.DetailMessage);
-            Assert.Throws<UnauthorizedAccessException>(() => SafeFileOperations.SafeDeleteNoReparse(path));
+            await WindowsIdentity.RunImpersonatedAsync(restrictedToken, async () =>
+            {
+                Assert.False(ExecutionNative.TryGetAttributes(path, out _, out int error));
+                Assert.Equal(ExecutionNative.ERROR_ACCESS_DENIED, error);
+                var report = await executor.ExecuteOrdersAsync([order], false, null, default);
+                var outcome = Assert.Single(report.ItemOutcomes);
+                Assert.Equal(CleanupDisposition.SkippedProtected, outcome.Disposition);
+                Assert.Contains("权限保护", outcome.DetailMessage);
+                Assert.Throws<UnauthorizedAccessException>(() => SafeFileOperations.SafeDeleteNoReparse(path));
+            });
         }
         finally
         {

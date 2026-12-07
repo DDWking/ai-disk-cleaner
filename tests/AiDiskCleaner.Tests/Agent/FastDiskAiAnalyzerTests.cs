@@ -94,12 +94,103 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     [InlineData(@"D:\Backups\alice@example.test\file")]
     [InlineData(@"D:\Backups\192.0.2.1\file")]
     [InlineData(@"D:\Backups\Alice_13800138000\file")]
+    [InlineData(@"D:\Backups\contact 13800138000 bytes")]
     public void RedactedPiiPathsResolveOnlyToAllowedCanonicalPaths(string canonical)
     {
-        string visible = BatchedRedTeamReviewer.VisibleText(canonical);
+        string visible = BatchedRedTeamReviewer.VisiblePath(canonical);
         Assert.NotEqual(canonical, visible);
         Assert.Equal(canonical, BatchedRedTeamReviewer.ResolvePath(visible, [canonical]));
         Assert.Null(BatchedRedTeamReviewer.ResolvePath(visible, [@"D:\Other\file"]));
+    }
+
+    [Theory]
+    [InlineData("unit_13800138000", "unit_<REDACTED_PHONE>")]
+    [InlineData("13800138000 bytes", "<REDACTED_PHONE> bytes")]
+    public async Task ActiveAppNamesAreScrubbedBeforeOutboundSummary(string name, string expected)
+    {
+        var arena = new ScanArena("vol", "D:", @"D:\");
+        arena.AddRootNode();
+        arena.ComputeRollups();
+        var anchor = new LiveAnchorRecord("fixture", AnchorKind.Win32RegistryUninstall, name, null, null, null, null);
+        var aggregation = new SemanticDiskAggregator(new RulePackEvaluator([]))
+            .Aggregate("scan-offline", [arena], [anchor]);
+        Assert.Contains(expected, aggregation.MachineSummaryBlock1a);
+        Assert.DoesNotContain("13800138000", aggregation.MachineSummaryBlock1a);
+        var unit = Unit(1);
+        var model = Script(r => r.CanonicalToolsBlock0.Count > 0 ? Commit(Proposal(unit)) : Reviews(Approve(Proposal(unit))));
+        await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit) with { MachineSummaryBlock1a = aggregation.MachineSummaryBlock1a }, NoArenas, null, default);
+        var request = Assert.Single(model.Requests, r => r.CanonicalToolsBlock0.Count > 0);
+        Assert.Contains(expected, request.ImmutableSnapshotBlock1);
+        Assert.DoesNotContain("13800138000", request.ImmutableSnapshotBlock1);
+    }
+
+    [Theory]
+    [InlineData("unit_AB13800138000CDEF0123456")]
+    [InlineData("unit_exp_13800138000abcdef01234")]
+    [InlineData("unit_ab010-12345678cd")]
+    public async Task EmbeddedPhoneShapedUnitIdsSurviveBothOutboundRequests(string id)
+    {
+        var unit = Unit(1) with { UnitId = id };
+        var proposal = Proposal(unit);
+        var model = Script(r =>
+        {
+            if (r.CanonicalToolsBlock0.Count > 0)
+            {
+                Assert.Equal(id, Assert.Single(Ids(r)));
+                Assert.True(OutboundSanitizer.AssertLooksClean(Body(r)));
+                return Commit(proposal);
+            }
+            using var json = JsonDocument.Parse(Body(r));
+            Assert.Equal(id, json.RootElement.GetProperty("proposals")[0].GetProperty("unitId").GetString());
+            return Reviews(Approve(proposal));
+        });
+        var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit), NoArenas, null, default);
+        Assert.Single(result.ApprovedCards);
+        Assert.Equal(2, model.Requests.Count);
+    }
+
+    [Fact]
+    public async Task PhoneWithByteSuffixPathRoundTripsAcrossDossierListingProposalAndReview()
+    {
+        const string canonical = @"D:\Backups\contact 13800138000 bytes";
+        const string visible = @"D:\Backups\contact <REDACTED_PHONE> bytes";
+        var unit = Unit(1, path: canonical);
+        Assert.Equal(visible, BatchedRedTeamReviewer.VisiblePath(canonical));
+        Assert.Contains(visible, unit.Dossier.FormatCompactLines());
+        Assert.DoesNotContain("13800138000", unit.Dossier.FormatCompactLines());
+        Assert.Equal(canonical, BatchedRedTeamReviewer.ResolvePath(visible, [canonical]));
+        var proposal = Proposal(unit) with { TargetPaths = [visible] };
+        var validated = BatchedRedTeamReviewer.Validate(unit, proposal, new HashSet<string>(), p => UnifiedPathGuard.Default.Evaluate(p));
+        Assert.True(validated.Approved);
+        Assert.Equal(canonical, Assert.Single(validated.VerifiedCanonicalPaths));
+        var arena = new ScanArena("vol", "D:", canonical);
+        int root = arena.AddRootNode();
+        int slot = arena.GetOrAddFileSlot(10, 0, true, false, 13800138000, 13800138000, 0, 0, 0, 0, 0, 1, true, false, false, false);
+        arena.AddTreeLink(root, slot, "contact 13800138000 bytes.txt");
+        arena.ComputeRollups();
+        var model = Script(r =>
+        {
+            if (r.CanonicalToolsBlock0.Count == 0)
+            {
+                using var json = JsonDocument.Parse(Body(r));
+                var outbound = json.RootElement.GetProperty("proposals")[0];
+                Assert.Equal(visible, outbound.GetProperty("targetPaths")[0].GetString());
+                Assert.Contains(visible, outbound.GetProperty("dossier").GetString());
+                Assert.DoesNotContain("13800138000", Body(r));
+                return Reviews(Approve(proposal));
+            }
+            if (r.AppendOnlyHistoryBlock2.Count == 1)
+                return Response(Call("list_directory_children", new { path = visible }));
+            string listing = r.AppendOnlyHistoryBlock2[^1].Parts[0].Text!;
+            Assert.Contains("contact <REDACTED_PHONE> bytes.txt | 文件 | 13800138000 字节", listing);
+            return Commit(proposal);
+        });
+        var result = await new FastDiskAiAnalyzer(model, maxTurnsPerPack: 2).AnalyzeAsync(Config, Snapshot(unit),
+            new Dictionary<string, ScanArena> { [arena.VolumeSerial] = arena }, null, default);
+        var card = Assert.Single(result.ApprovedCards);
+        Assert.Equal(canonical, Assert.Single(card.TargetPaths));
+        Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
+        Assert.Equal(3, model.Requests.Count);
     }
 
     [Theory]
@@ -784,6 +875,12 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     [InlineData("unit_13800138000.txt")]
     [InlineData("联系人13800138000B.txt")]
     [InlineData("文件=13800138000")]
+    [InlineData("138 0013 8000.txt")]
+    [InlineData("138-0013-8000")]
+    [InlineData("010-12345678")]
+    [InlineData("0755-12345678")]
+    [InlineData("010 12345678")]
+    [InlineData("(010) 12345678")]
     public async Task DirectoryListingScrubsFilenameBeforeAddingNumericMetadata(string name)
     {
         string temp = Directory.CreateTempSubdirectory("dsh-list-pii-").FullName;
@@ -802,6 +899,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
                     return Response(Call("list_directory_children", new { path = temp }));
                 string listing = r.AppendOnlyHistoryBlock2[^1].Parts[0].Text!;
                 Assert.Contains("<REDACTED_PHONE>", listing);
+                Assert.DoesNotContain(name, listing);
                 Assert.DoesNotContain("13800138000", listing);
                 Assert.Contains(" | 文件 | 0 字节", listing);
                 Assert.True(OutboundSanitizer.AssertLooksClean(listing));

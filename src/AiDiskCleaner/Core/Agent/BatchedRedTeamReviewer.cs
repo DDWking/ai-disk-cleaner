@@ -64,7 +64,7 @@ public sealed class BatchedRedTeamReviewer : IBatchedPlanReviewer
             {
                 unitId = e.Unit.UnitId, decision = e.Proposal.Decision,
                 verifiedAction = e.Checked.VerifiedAction.ToString(),
-                targetPaths = e.Checked.VerifiedCanonicalPaths.Select(VisibleText),
+                targetPaths = e.Checked.VerifiedCanonicalPaths.Select(VisiblePath),
                 dossier = VisibleText(e.Unit.Dossier.FormatCompactLines()),
                 impact = VisibleText(e.Proposal.ImpactSummaryZh), recreationCost = VisibleText(e.Proposal.RecreationCostZh),
                 evidence = e.Proposal.EvidenceBulletsZh.Select(VisibleText), uncertainty = VisibleText(e.Proposal.UncertaintyNoteZh ?? ""),
@@ -196,6 +196,16 @@ public sealed class BatchedRedTeamReviewer : IBatchedPlanReviewer
         catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return OutboundSanitizer.BlockedFallbackInner; }
     }
 
+    internal static string VisiblePath(string path)
+    {
+        try
+        {
+            string safe = OutboundSanitizer.SanitizeUntrustedSegment(path);
+            return OutboundSanitizer.AssertLooksClean(safe) ? safe : OutboundSanitizer.BlockedFallbackInner;
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return OutboundSanitizer.BlockedFallbackInner; }
+    }
+
     // A redacted profile path can name a real target only when its spelling maps to one member in this scope.
     internal static string? ResolvePath(string? raw, IReadOnlyList<string> allowed)
     {
@@ -206,7 +216,7 @@ public sealed class BatchedRedTeamReviewer : IBatchedPlanReviewer
         {
             foreach (string member in allowed)
             {
-                string visible = VisibleText(member).TrimEnd(Path.DirectorySeparatorChar);
+                string visible = VisiblePath(member).TrimEnd(Path.DirectorySeparatorChar);
                 if (visible == member || visible == OutboundSanitizer.BlockedFallbackInner || !(path.Equals(visible, StringComparison.OrdinalIgnoreCase) ||
                     path.StartsWith(visible + "\\", StringComparison.OrdinalIgnoreCase))) continue;
                 string match = member.TrimEnd(Path.DirectorySeparatorChar) + path[visible.Length..];

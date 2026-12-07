@@ -29,6 +29,12 @@ public sealed class OutboundSanitizerTests
     [InlineData("(415) 555-0123", "<REDACTED_PHONE>")]
     [InlineData("415-555-0123", "<REDACTED_PHONE>")]
     [InlineData("138-0013-8000", "<REDACTED_PHONE>")]
+    [InlineData("138 0013 8000.txt", "<REDACTED_PHONE>.txt")]
+    [InlineData("138\t0013\t8000", "<REDACTED_PHONE>")]
+    [InlineData("010-12345678", "<REDACTED_PHONE>")]
+    [InlineData("0755-12345678", "<REDACTED_PHONE>")]
+    [InlineData("010 12345678", "<REDACTED_PHONE>")]
+    [InlineData("(010) 12345678", "<REDACTED_PHONE>")]
     [InlineData(@"D:\Backups\Alice_13800138000\file", @"D:\Backups\Alice_<REDACTED_PHONE>\file")]
     [InlineData("13800138000.txt", "<REDACTED_PHONE>.txt")]
     public void PiiUsesPathCompatiblePlaceholders(string raw, string expected)
@@ -45,6 +51,7 @@ public sealed class OutboundSanitizerTests
     [InlineData("@scope/pkg <REDACTED_EMAIL> <REDACTED_IP> <REDACTED_PHONE>")]
     [InlineData(@"D:\Repos\app\node_modules\vite@5.4.0\index.js")]
     [InlineData("react@18.3.1")]
+    [InlineData("2026-12-07 2026-12-07T13:08:00.000Z v3.0.0-build.20261207")]
     [InlineData(@"D:\Repos\app\node_modules\.pnpm\react@18.3.1\node_modules\react\index.js")]
     [InlineData("::")]
     [InlineData("pkg@domain.test1 pkg@domain.test-x pkg@domain.test.123")]
@@ -89,7 +96,7 @@ public sealed class OutboundSanitizerTests
     [InlineData(@"D:\Backups\unit_13800138000.txt")]
     [InlineData(@"D:\Backups\unit_13800138000")]
     [InlineData(@"D:\Backups\联系人13800138000B.txt")]
-    [InlineData("unit_13800138000_bar")]
+    [InlineData("unit_13800138000.txt")]
     [InlineData("size=13800138000B.txt")]
     [InlineData("联系人13800138000 字节")]
     public void FileNamesAndFormattedPhonesCannotUseCounterExemptions(string raw)
@@ -221,12 +228,20 @@ public sealed class OutboundSanitizerTests
     [Theory]
     [InlineData("unitId: unit_15FF30DFF3BFF14706436279")]
     [InlineData("unitId: unit_13800138000")]
+    [InlineData("unitId: unit_AB13800138000CDEF0123456")]
+    [InlineData("\"unitId\":\"unit_exp_13800138000abcdef01234\"")]
+    [InlineData("unit_ab010-12345678cd")]
+    [InlineData("unit_13800138000_bar")]
     public void RealFormatUnitIdsSurvivePhoneRedactionIntact(string raw)
     {
         string safe = OutboundSanitizer.SanitizeInner(raw, out int count);
         Assert.Equal(raw, safe);
         Assert.Equal(0, count);
         AssertCleanAndIdempotent(safe);
+        string outbound = OutboundSanitizer.SanitizeOutbound(raw, "fixture", out int outboundCount);
+        Assert.Contains(raw, outbound);
+        Assert.Equal(0, outboundCount);
+        Assert.True(OutboundSanitizer.AssertLooksClean(outbound));
     }
 
     private static void AssertCleanAndIdempotent(string safe)

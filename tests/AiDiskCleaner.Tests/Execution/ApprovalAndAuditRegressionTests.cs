@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -9,7 +8,6 @@ using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Execution;
 using AiDiskCleaner.Native;
 using AiDiskCleaner.Tests.ViewModels;
-using Microsoft.Win32.SafeHandles;
 using Xunit;
 
 namespace AiDiskCleaner.Tests.Execution;
@@ -167,10 +165,7 @@ public sealed partial class CleanupExecutorSecurityTests
         var path = target.FullName;
         var order = RecycleOrder(path, path, ReviewTargetIdentity.CaptureOptions([path])) with { Action = action };
         using var identity = WindowsIdentity.GetCurrent();
-        // Isolate backup/restore privileges from scan tests sharing this elevated process.
-        Assert.True(CreateRestrictedToken(identity.AccessToken, 1, 0, IntPtr.Zero, 0, IntPtr.Zero,
-            0, IntPtr.Zero, out var token), new Win32Exception(Marshal.GetLastWin32Error()).Message);
-        using var restrictedToken = token;
+        using var restrictedToken = WindowsAclTestToken.Create(identity);
         var deniedDirectory = ancestor ? parent : target;
         var restricted = deniedDirectory.GetAccessControl(AccessControlSections.Access);
         var original = restricted.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
@@ -219,12 +214,6 @@ public sealed partial class CleanupExecutorSecurityTests
             .GetSecurityDescriptorSddlForm(AccessControlSections.Access));
         Assert.Equal("retain", File.ReadAllText(file));
     }
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateRestrictedToken(SafeAccessTokenHandle existingToken, uint flags,
-        uint disableSidCount, IntPtr sidsToDisable, uint deletePrivilegeCount, IntPtr privilegesToDelete,
-        uint restrictedSidCount, IntPtr sidsToRestrict, out SafeAccessTokenHandle newToken);
 
     [Theory]
     [InlineData(ExecutorAction.RecycleBin)]
