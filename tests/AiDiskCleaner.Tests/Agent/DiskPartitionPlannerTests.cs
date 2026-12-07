@@ -103,7 +103,7 @@ public sealed class DiskPartitionPlannerTests
         snapshot = snapshot with { AiUnits = units };
         var outline = DiskOutlineBuilder.BuildCompressedOutline(snapshot).Select(n => n.NodeId == "n5" ? n with { CanExpand = false } : n).ToArray();
         string reason = "DP1 DP6 Wave-0 SHA-256 RulePackEvaluator UnifiedPathGuard T1SafeRegenerable T2ReviewConfirm T3ProtectedAsset " +
-            "SkipAndRememberKeep DirectDelete QuarantineVault submit_partition_plan SkipKeep InspectUnit ExpandSubtree GroupBatch " +
+            "SkipAndRememberKeep DirectDelete RecycleBin submit_partition_plan SkipKeep InspectUnit ExpandSubtree GroupBatch " +
             "CWE confidence Tier score QuarantineAndPurgeAfter7Days DecisionCardV2 ScanArena\n" + new string('留', 120);
         string json = """
             {"directives":[null,7,{"nodeId":"unknown","kind":"SkipKeep"},

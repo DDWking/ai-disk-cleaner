@@ -12,19 +12,13 @@ public interface INamed
 }
 
 /// <summary>
-/// Canonical 9-state execution action enum bound into SHA-256 ReviewSignature locks.
+/// Supported cleanup actions. Permanent deletion requires explicit user selection.
 /// </summary>
 public enum ExecutorAction
 {
-    DirectDelete,         // T1 deterministic regenerable cache default (Reclaimable Now)
-    RecycleBin,           // System Recycle Bin (Reclaimable After Purge; mutually exclusive with emptying)
-    QuarantineVault,      // T2 orphan/backup default: 7-day same-volume zero-copy quarantine (QuarantinePending)
-    CompactOs,            // WOF compact.exe /c /exe:lzx|xpress4k (undo via compact /u /exe)
-    NativeUninstall,      // BCU / Appx / Package-manager uninstall
-    NativeCommand,        // Whitelisted native maintenance command (DISM, uv cache prune, hf cache prune, etc.)
-    RegistryBackupClean,  // V2 opt-in: reg export backup + remove broken uninstall key (MVP read-only)
-    SafeRelocate,         // V2: ENV/official path migration or 7-gate mklink /J
-    SkipAndRememberKeep,  // Persist user Keep policy memory; 0 bytes mutated
+    DirectDelete = 0,
+    RecycleBin = 1,
+    SkipAndRememberKeep = 8,
 }
 
 /// <summary>
@@ -72,8 +66,7 @@ public static class ContentInspectionTierExtensions
 }
 
 /// <summary>
-/// 5-term physical volume reconciliation ledger:
-/// TotalUsed == DedupedMftAllocated + SystemReserved + QuarantinePending + UnindexedGap.
+/// Physical volume reconciliation including the unindexed gap.
 /// </summary>
 public sealed record VolumeReconciliation(
     string VolumeSerial,
@@ -83,11 +76,10 @@ public sealed record VolumeReconciliation(
     long FreeBytes,
     long DedupedMftAllocatedBytes,
     long SystemReservedBytes,
-    long QuarantinePendingBytes,
     long HardlinkInflationSavedBytes = 0,
     long CloudPlaceholderLogicalBytes = 0)
 {
-    public long AccountedBytes => DedupedMftAllocatedBytes + SystemReservedBytes + QuarantinePendingBytes;
+    public long AccountedBytes => DedupedMftAllocatedBytes + SystemReservedBytes;
 
     public long UnindexedGapBytes => TotalUsedBytes - AccountedBytes;
 
@@ -169,20 +161,14 @@ public interface IAgentTool : INamed
 }
 
 /// <summary>
-/// DP6: Isolated zero-history red-team plan reviewer issuing SHA-256 tamper-proof ReviewSignatures.
+/// DP6: Isolated zero-history red-team plan reviewer.
 /// </summary>
 public interface IPlanReviewer : INamed
 {
-    string ComputeReviewSignature(
-        string scanId,
-        ExecutorAction action,
-        IReadOnlyList<string> canonicalPaths,
-        string? canonicalCommand,
-        string actionOptionsJson);
 }
 
 /// <summary>
-/// DP7: Exclusive execution authority accepting only signature-locked cleanup orders.
+/// DP7: Exclusive execution authority validating approved target snapshots.
 /// </summary>
 public interface ICleanupExecutor : INamed
 {

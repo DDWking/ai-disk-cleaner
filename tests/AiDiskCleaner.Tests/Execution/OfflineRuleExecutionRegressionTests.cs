@@ -21,7 +21,7 @@ public sealed class OfflineRuleExecutionRegressionTests : IDisposable
     }
 
     [Fact]
-    public async Task RealOfflineCacheCardsCarryReviewedIdentitiesAndDeleteTheirTargets()
+    public async Task RealOfflineCacheCardsCarryReviewedIdentitiesAndRecycleTheirTargets()
     {
         string scanRoot = Directory.CreateDirectory(Path.Combine(_root, "scan")).FullName;
         var cacheFiles = new List<string>();
@@ -42,24 +42,24 @@ public sealed class OfflineRuleExecutionRegressionTests : IDisposable
         var card = Assert.Single(aggregation.OfflineT1Cards, c => c.SourceRuleId == "dev.pip-cache");
         Assert.True(card.IsDeterministicOfflineRule);
         Assert.Equal(RiskTier.T1SafeRegenerable, card.Tier);
-        Assert.Equal(ExecutorAction.DirectDelete, card.RecommendedAction);
+        Assert.Equal(ExecutorAction.RecycleBin, card.RecommendedAction);
         Assert.Equal(2, card.TargetPaths.Count);
         Assert.All(card.TargetPaths, path => Assert.StartsWith(scanRoot + Path.DirectorySeparatorChar, path));
         using (var options = JsonDocument.Parse(card.ActionOptionsJson))
             Assert.Equal(card.TargetPaths.Count, options.RootElement.GetProperty("reviewedTargets").EnumerateObject().Count());
         Assert.All(card.TargetPaths, path => Assert.True(ReviewTargetIdentity.VerifyTarget(card.ActionOptionsJson, path)));
-        Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, card.ScanId, card.RecommendedAction,
-            card.TargetPaths, actionOptionsJson: card.ActionOptionsJson));
+        Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
 
         var order = new SignedCleanupOrder("offline-rule", card.ScanId, card.CardId, card.RecommendedAction,
-            card.TargetPaths, card.TargetPaths, null, card.ActionOptionsJson, card.ReviewSignature!, card.TotalAllocatedBytes);
-        var vault = new QuarantineVaultService(catalog, vaultRootOverride: Path.Combine(_root, "vault"));
+            card.TargetPaths, card.TargetPaths, card.ActionOptionsJson, card.TotalAllocatedBytes);
         var progress = new RecordingProgress();
-        var report = await new V4CleanupExecutor(catalog, vault).ExecuteOrdersAsync([order], false, progress, default);
+        var recycle = new RecordingRecycleBin();
+        var report = await new V4CleanupExecutor(catalog, recycleBinService: recycle).ExecuteOrdersAsync([order], false, progress, default);
 
         Assert.Equal(card.TargetPaths.Count, report.ItemOutcomes.Count);
         Assert.All(report.ItemOutcomes, item => Assert.Equal(CleanupDisposition.Executed, item.Disposition));
-        Assert.All(cacheFiles, file => Assert.False(File.Exists(file)));
+        Assert.Equal(card.TargetPaths, recycle.Paths);
+        Assert.All(cacheFiles, file => Assert.True(File.Exists(file)));
         Assert.True(File.Exists(dependency));
         Assert.Equal(card.TargetPaths.Select((path, i) => $"正在清理 ({i + 1}/2)：{Path.GetFileName(path)}…"),
             progress.Messages.Where(message => message.StartsWith("正在清理 (", StringComparison.Ordinal)));
@@ -101,16 +101,14 @@ public sealed class OfflineRuleExecutionRegressionTests : IDisposable
             File.WriteAllText(target, "replacement");
         }
         var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
-        var vault = new QuarantineVaultService(catalog, vaultRootOverride: Path.Combine(_root, "vault"));
         var order = new SignedCleanupOrder("identity", "identity-scan", "identity-card", ExecutorAction.DirectDelete,
-            [target], [target], null, options,
-            ReviewSignatureCodec.Compute("identity-scan", ExecutorAction.DirectDelete, [target], actionOptionsJson: options), 0);
+            [target], [target], options, 0);
 
-        var report = await new V4CleanupExecutor(catalog, vault).ExecuteOrdersAsync([order], false, null, default);
+        var report = await new V4CleanupExecutor(catalog).ExecuteOrdersAsync([order], false, null, default);
 
         var outcome = Assert.Single(report.ItemOutcomes);
         Assert.Equal(CleanupDisposition.SkippedProtected, outcome.Disposition);
-        Assert.Contains("blocked (target identity missing or changed since review)", outcome.DetailMessage);
+        Assert.Contains("identity changed or was not recorded", outcome.DetailMessage);
         Assert.Equal(replaceTarget ? "replacement" : "retain", File.ReadAllText(target));
     }
 
@@ -118,5 +116,15 @@ public sealed class OfflineRuleExecutionRegressionTests : IDisposable
     {
         public List<string> Messages { get; } = [];
         public void Report(string value) => Messages.Add(value);
+    }
+
+    private sealed class RecordingRecycleBin : IRecycleBinService
+    {
+        public List<string> Paths { get; } = [];
+        public void SendToRecycleBin(string canonicalPath, Action<string>? preDeleteVerify = null)
+        {
+            preDeleteVerify?.Invoke(canonicalPath);
+            Paths.Add(canonicalPath);
+        }
     }
 }

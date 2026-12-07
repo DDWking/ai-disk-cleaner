@@ -91,6 +91,37 @@ public sealed class MainWindowVisualSmokeTests
                     AssertCleanChineseCopy(item.Card.RecreationCostSummary);
                 }
 
+                harness.ViewModel.SelectAllSafeCommand.Execute(null);
+                harness.ViewModel.RequestCleanupCommand.Execute(null);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var permanent = FindDescendant<CheckBox>(window, "PermanentDeleteCheck")!;
+                var warning = FindDescendant<TextBlock>(window, "PermanentDeleteWarning")!;
+                var confirm = FindDescendant<Button>(window, "ConfirmCleanupButton")!;
+                var destination = FindDescendant<TextBlock>(window, "ConfirmDestination")!;
+                Assert.False(permanent.IsChecked);
+                Assert.Equal(Visibility.Collapsed, warning.Visibility);
+                Assert.Equal("移入回收站", confirm.Content);
+                Assert.Contains("可随时在回收站中还原", destination.Text);
+                permanent.IsChecked = true;
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(harness.ViewModel.BypassRecycleBinPermanentDelete);
+                Assert.Equal(Visibility.Visible, warning.Visibility);
+                Assert.Equal("确认永久删除", confirm.Content);
+                Assert.Contains("将永久删除", destination.Text);
+                Assert.DoesNotContain("可随时在回收站中还原", destination.Text);
+                permanent.IsChecked = false;
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Contains("可随时在回收站中还原", destination.Text);
+                Assert.Equal(Visibility.Collapsed, warning.Visibility);
+                harness.ViewModel.CancelConfirmCommand.Execute(null);
+                harness.ViewModel.RequestCleanupCommand.Execute(null);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.False(permanent.IsChecked);
+                Assert.Equal(Visibility.Collapsed, warning.Visibility);
+                Assert.Equal("移入回收站", confirm.Content);
+                harness.ViewModel.CancelConfirmCommand.Execute(null);
+                harness.ViewModel.ClearSelectionCommand.Execute(null);
+
                 if (!captureShots) return;
 
                 Directory.CreateDirectory(shotDir!);
@@ -113,15 +144,7 @@ public sealed class MainWindowVisualSmokeTests
                 // Switch back to Details mode before opening overlays
                 harness.ViewModel.SetDetailsModeCommand.Execute(null);
 
-                // 4. Light Quarantine Drawer (3 sample entries below 38px titlebar)
-                harness.ViewModel.OpenQuarantineDrawerCommand.Execute(null);
-                PumpUntil(dispatcher, () => harness.ViewModel.IsQuarantineDrawerOpen
-                    && !harness.ViewModel.QuarantineDrawer.IsBusy
-                    && harness.ViewModel.QuarantineDrawer.Entries.Count == 3, TimeSpan.FromSeconds(5));
-                CaptureWindowPng(window, dispatcher, Path.Combine(shotDir!, "04_quarantine_light.png"));
-
                 // 5. Dark AI Model Config Modal (no theme checkbox)
-                harness.ViewModel.CloseQuarantineDrawerCommand.Execute(null);
                 ThemeService.Apply(AppTheme.Dark);
                 window.ApplyThemeRefresh();
                 harness.ViewModel.OpenAiConfigCommand.Execute(null);
@@ -604,7 +627,6 @@ public sealed class MainWindowVisualSmokeTests
                 (scanId, _, _, _, _, _) => Task.FromResult(_aggregation with { ScanId = scanId }),
                 new FakeAnalyzer(_analysis),
                 new FakeExecutor(),
-                new FakeVault(),
                 Catalog,
                 modelStore,
                 new FakeLlm(),
@@ -711,71 +733,71 @@ public sealed class MainWindowVisualSmokeTests
                     [@"C:\Users\Admin\AppData\Local\npm-cache"], 3L * gib + 220 * mib,
                     ["命中标准开发者缓存目录规则", "目录内全部为包索引与压缩归档副本"], [],
                     "删除仅清除本地下载缓存，不影响现有项目中的 node_modules。", "再次安装依赖时会自动按需联网重新拉取。", null,
-                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-npm-cache"),
+                    ExecutorAction.RecycleBin, offlineRule: true, ruleId: "rule-npm-cache"),
                 MakeCard("card-02", "NVIDIA 驱动安装包残留", "历史显卡安装程序解压目录", RiskTier.T1SafeRegenerable,
                     [@"C:\ProgramData\NVIDIA Corporation\Downloader"], 2L * gib + 940 * mib,
                     ["当前驱动已完成安装，旧版安装镜像处于静置状态", "全部文件超过 45 天未被访问"], [],
                     "不影响当前显卡驱动运行、控制面板或游戏性能。", "若未来需要回滚旧版驱动，可从官网重新下载安装包。", null,
-                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-nvidia-installer"),
+                    ExecutorAction.RecycleBin, offlineRule: true, ruleId: "rule-nvidia-installer"),
                 MakeCard("card-03", "Windows 更新下载临时缓存", "已安装补丁遗留的分发文件", RiskTier.T1SafeRegenerable,
                     [@"C:\Windows\SoftwareDistribution\Download"], 1L * gib + 840 * mib,
                     ["系统更新记录显示历史补丁已应用完成", "未检测到正在进行的系统更新会话"], [],
                     "释放更新下载目录占用的空间，不会卸载已安装补丁。", "后续检查系统更新时系统会自动重建所需索引。", null,
-                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-wu-download"),
+                    ExecutorAction.RecycleBin, offlineRule: true, ruleId: "rule-wu-download"),
                 MakeCard("card-04", "Visual Studio 安装程序包缓存", "组件安装后保留的本地校验包", RiskTier.T1SafeRegenerable,
                     [@"C:\ProgramData\Package Cache\vs_installer_cache"], 1L * gib + 930 * mib,
                     ["属于已落地安装包的冗余副本目录"], [],
                     "清理后不影响日常编码和编译，部分离线修复功能需联网。", "修改工作负载或离线修复时由安装器按需补下。", null,
-                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-vs-cache"),
+                    ExecutorAction.RecycleBin, offlineRule: true, ruleId: "rule-vs-cache"),
                 MakeCard("card-05", "编译构建临时目录", "研发构建过程创建的过期暂存区", RiskTier.T1SafeRegenerable,
                     [@"C:\Users\Admin\AppData\Local\Temp\BuildStaging"], 1L * gib + 420 * mib,
                     ["文件命名与时间戳均属于临时构建产出"], [],
                     "直接移出本地暂存，不影响源码仓库和已构建产物。", "再次运行对应打包脚本时会在数秒内重建。", null,
-                    ExecutorAction.DirectDelete, offlineRule: true, ruleId: "rule-build-temp"),
+                    ExecutorAction.RecycleBin, offlineRule: true, ruleId: "rule-build-temp"),
 
                 MakeCard("card-06", "微信本地图片与视频缓存", "即时通讯自动接收的媒体副本", RiskTier.T2ReviewConfirm,
                     [@"C:\Users\Admin\Documents\WeChat Files\Cache"], 4L * gib + 640 * mib,
                     ["目录体积持续增长且绝大多数为压缩预览图与媒体缓存"], [wechatEdge],
                     "将移入 7 天本地隔离区；到期前可随时一键还原到原位置。", "过往未手动另存的历史图片缩略图可能无法再次加载。",
                     "可能包含近期未单独导出的聊天图片或小视频，建议先确认关键文件。",
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
                 MakeCard("card-07", "Docker 桌面版虚拟磁盘镜像", "本地容器与镜像共用存储卷", RiskTier.T2ReviewConfirm,
                     [@"C:\Users\Admin\AppData\Local\Docker\wsl\disk\docker_data.vhdx"], 12L * gib + 400 * mib,
                     ["发现单个超大容量虚拟磁盘镜像文件"], [dockerEdge],
                     "移入隔离区后容器工作区将暂不可用，7 天内可完整还原。", "若清理该镜像，本地尚未推送的容器镜像与数据卷会一同移除。",
                     "检测到本地配置仍在引用该虚拟磁盘，请先确认容器数据已备份。",
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
                 MakeCard("card-08", "企业微信离线消息缓存", "历史办公沟通文件与缩略图缓存", RiskTier.T2ReviewConfirm,
                     [@"C:\Users\Admin\Documents\WXWork\Cache"], 2L * gib + 110 * mib,
                     ["仅包含本地离线索引与临时媒体副本"], [],
                     "先放入 7 天安全隔离区，确认聊天记录正常后自动释放。", "较早期企业群消息的本地附件预览需要重新从服务器拉取。",
                     "近期尚未下载完成的工作文件可能随缓存一起迁移至隔离区。",
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
                 MakeCard("card-09", "浏览器图形着色器缓存", "Chrome 页面硬件加速预编译缓存", RiskTier.T2ReviewConfirm,
                     [@"C:\Users\Admin\AppData\Local\Google\Chrome\User Data\Default\Code Cache"], 920L * mib,
                     ["网页渲染产生的脚本与着色器中间缓存"], [],
                     "先移入隔离区观察 7 天，不影响已登录账号、书签或扩展。", "首次打开复杂网页时会略微重新编译静态脚本缓存。",
                     null,
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
                 MakeCard("card-10", "Steam 游戏着色器预缓存", "本地游玩预编译的管线着色器", RiskTier.T2ReviewConfirm,
                     [@"C:\Program Files (x86)\Steam\steamapps\shadercache"], 3L * gib + 450 * mib,
                     ["由图形驱动与游戏平台按游戏 ID 分目录存放"], [],
                     "不影响游戏存档与主程序文件，7 天内可原地恢复。", "启动已安装大型游戏时可能触发一次着色器重新编译。",
                     "近期仍在游玩的游戏清理后首次载入耗时可能短暂增加。",
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
 
                 MakeCard("card-11", "大型语言模型本地权重文件", "大体积离线推理模型文件", RiskTier.T3ProtectedAsset,
                     [@"C:\Users\Admin\Models\qwen2.5-14b-q4.gguf"], 8L * gib + 920 * mib,
                     ["扩展名识别为本地离线大模型权重文件"], [],
                     "强烈建议先通过隔离区缓冲保留；清理后本地离线模型无法加载。", "重新获取近 9 GB 模型权重需耗费较长下载时间。",
                     "请确认您不再需要此模型文件后再执行隔离或清理。",
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
                 MakeCard("card-12", "旧系统升级回滚镜像快照", "版本更新后留存的本地恢复映像", RiskTier.T3ProtectedAsset,
                     [@"C:\Recovery\ImageSnapshot\install.wim"], 5L * gib + 240 * mib,
                     ["体积较大的系统映像归档文件"], [],
                     "进入 7 天隔离区缓冲，不会立即破坏当前系统的正常运行。", "清理后若需回退历史系统版本，将需要准备外部安装介质。",
                     "系统关键恢复组件受保护提示：操作前请确保当前系统运行稳定。",
-                    ExecutorAction.QuarantineVault, offlineRule: false, ruleId: null),
+                    ExecutorAction.RecycleBin, offlineRule: false, ruleId: null),
             ];
         }
 
@@ -796,10 +818,8 @@ public sealed class MainWindowVisualSmokeTests
             string? ruleId)
         {
             const string options = "{}";
-            string actionLabel = action == ExecutorAction.DirectDelete ? "直接安全删除" : "移入 7 天隔离区";
-            string impactNote = action == ExecutorAction.DirectDelete
-                ? "直接送入回收站或清理释放空间"
-                : "零拷贝转入同盘隔离区，保留 7 天内一键还原";
+            const string actionLabel = "移入回收站";
+            const string impactNote = "将移入 Windows 回收站，可随时在回收站中还原";
 
             return new DecisionCardV2(
                 cardId,
@@ -811,7 +831,7 @@ public sealed class MainWindowVisualSmokeTests
                 paths,
                 bytes,
                 bytes,
-                action == ExecutorAction.DirectDelete ? bytes : 0,
+                0,
                 bytes,
                 0,
                 0,
@@ -822,11 +842,10 @@ public sealed class MainWindowVisualSmokeTests
                 recreationCost,
                 uncertainty,
                 action,
-                [new DecisionCardActionOption(action, actionLabel, true, action == ExecutorAction.DirectDelete ? bytes : 0, bytes, null, impactNote)],
+                [new DecisionCardActionOption(action, actionLabel, true, 0, bytes, impactNote)],
                 false,
                 offlineRule,
                 ruleId,
-                ReviewSignatureCodec.Compute("scan-visual-c", action, paths, actionOptionsJson: options),
                 true,
                 "已核对路径与依赖关系。",
                 options);
@@ -871,52 +890,6 @@ public sealed class MainWindowVisualSmokeTests
             => Task.FromResult(new CleanupBatchReport("txn-smoke", "scan-visual-c", 0, 0, 0, 0, [], DateTimeOffset.UtcNow));
     }
 
-    private sealed class FakeVault : IQuarantineVaultService
-    {
-        private readonly IReadOnlyList<QuarantineEntryRecord> _entries;
-
-        public FakeVault()
-        {
-            const long gib = 1024L * 1024L * 1024L;
-            const long mib = 1024L * 1024L;
-            var now = DateTimeOffset.UtcNow;
-            _entries =
-            [
-                new QuarantineEntryRecord("txn-01", "hash-01", "VOL-C",
-                    @"C:\Users\Admin\AppData\Local\Adobe\Common\Media Cache Files",
-                    @"C:\.AiDiskCleaner.Quarantine\txn-01\Media Cache Files",
-                    2L * gib + 310 * mib, ExecutorAction.QuarantineVault, "sig-01",
-                    now.AddDays(-1), now.AddDays(6), "Active"),
-                new QuarantineEntryRecord("txn-02", "hash-02", "VOL-C",
-                    @"C:\Users\Admin\AppData\Local\JetBrains\Toolbox\download",
-                    @"C:\.AiDiskCleaner.Quarantine\txn-02\download",
-                    1L * gib + 140 * mib, ExecutorAction.QuarantineVault, "sig-02",
-                    now.AddDays(-2), now.AddDays(5), "Active"),
-                new QuarantineEntryRecord("txn-03", "hash-03", "VOL-C",
-                    @"C:\Users\Admin\Documents\WeChat Files\OldVideoTemp",
-                    @"C:\.AiDiskCleaner.Quarantine\txn-03\OldVideoTemp",
-                    680L * mib, ExecutorAction.QuarantineVault, "sig-03",
-                    now.AddDays(-5), now.AddDays(2), "Active"),
-            ];
-        }
-
-        public string Name => "visual-smoke-vault";
-
-        public Task<QuarantineEntryRecord> MoveToQuarantineAsync(string originalPath, string transactionId, ExecutorAction originAction, string reviewSignature, CancellationToken ct)
-            => throw new NotSupportedException();
-
-        public Task<bool> RestoreFromQuarantineAsync(string transactionId, string itemHash, CancellationToken ct)
-            => Task.FromResult(true);
-
-        public Task<long> PurgeExpiredOrSelectedAsync(IReadOnlyList<(string TransactionId, string ItemHash)>? targets, bool purgeAllExpired, CancellationToken ct)
-            => Task.FromResult(0L);
-
-        public Task<IReadOnlyList<QuarantineEntryRecord>> ListActiveEntriesAsync(string? driveLetter, CancellationToken ct)
-            => Task.FromResult(_entries);
-
-        public Task<long> GetPendingQuarantineBytesAsync(string driveLetter, CancellationToken ct)
-            => Task.FromResult(_entries.Sum(static e => e.AllocatedBytes));
-    }
 
     private sealed class FakeLlm : IUnifiedLlmClient
     {

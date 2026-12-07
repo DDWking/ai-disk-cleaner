@@ -55,7 +55,7 @@ public sealed class UiSafetyAndLifecycleTests
     {
         var aiCardDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var analyzerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var aiCard = WorkbenchHarness.MakeCard("ai-streamed", ExecutorAction.QuarantineVault, isDeterministicOfflineRule: false);
+        var aiCard = WorkbenchHarness.MakeCard("ai-streamed", ExecutorAction.RecycleBin, isDeterministicOfflineRule: false);
 
         using var harness = new WorkbenchHarness(
             configured: true,
@@ -107,7 +107,7 @@ public sealed class UiSafetyAndLifecycleTests
                 return Task.FromResult(new SemanticAggregationResult(
                     scanId,
                     new ZoneAccountingSummary(1024, 50, 30, 20, 1124),
-                    [WorkbenchHarness.MakeCard("safe", ExecutorAction.DirectDelete)],
+                    [WorkbenchHarness.MakeCard("safe", ExecutorAction.RecycleBin)],
                     protectedItems,
                     [],
                     [],
@@ -137,35 +137,6 @@ public sealed class UiSafetyAndLifecycleTests
         Assert.Equal(@"X:\Persistent\UserKeep", kept.CanonicalPath);
     }
 
-    [Fact]
-    public async Task QuarantineDrawer_PurgeExpired_targets_only_expired_rows_for_selected_drive_and_keeps_status()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var vault = new RecordingVault([
-            new QuarantineEntryRecord("txn-1", "expired-1", "VOL-D", @"D:\Old\stale.log", @"D:\$DSH_Vault\expired-1", 4096, ExecutorAction.QuarantineVault, "sig", now.AddDays(-8), now.AddDays(-1), "Quarantined"),
-            new QuarantineEntryRecord("txn-2", "active-1", "VOL-D", @"D:\New\recent.log", @"D:\$DSH_Vault\active-1", 2048, ExecutorAction.QuarantineVault, "sig", now.AddDays(-1), now.AddDays(6), "Quarantined"),
-        ]);
-
-        var drawer = new QuarantineDrawerViewModel(vault, new ImmediateDispatcher());
-        await drawer.RefreshAsync(@"D:\");
-        Assert.Equal(2, drawer.Entries.Count);
-        Assert.True(drawer.PurgeExpiredCommand.CanExecute(null));
-
-        drawer.PurgeExpiredCommand.Execute(null);
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while ((drawer.IsBusy || vault.PurgeCalls == 0) && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
-
-        Assert.Equal(1, vault.PurgeCalls);
-        Assert.False(vault.LastPurgeAllExpired);
-        var target = Assert.Single(vault.LastTargets);
-        Assert.Equal(("txn-1", "expired-1"), target);
-        Assert.NotNull(drawer.StatusMessage);
-        Assert.Contains("1", drawer.StatusMessage);
-        Assert.Equal(@"D:\", vault.LastListedDrive);
-    }
 
     [Fact]
     public async Task ModelSettings_Save_preserves_hidden_fields_and_CancelPendingTest_cancels_probe()
@@ -362,39 +333,6 @@ public sealed class UiSafetyAndLifecycleTests
         }
     }
 
-    private sealed class RecordingVault(IReadOnlyList<QuarantineEntryRecord> rows) : IQuarantineVaultService
-    {
-        public string Name => "recording-vault";
-        public int PurgeCalls { get; private set; }
-        public bool LastPurgeAllExpired { get; private set; }
-        public IReadOnlyList<(string TransactionId, string ItemHash)> LastTargets { get; private set; } = [];
-        public string? LastListedDrive { get; private set; }
-
-        public Task<QuarantineEntryRecord> MoveToQuarantineAsync(string originalPath, string transactionId,
-            ExecutorAction originAction, string reviewSignature, CancellationToken ct)
-            => throw new NotSupportedException();
-
-        public Task<bool> RestoreFromQuarantineAsync(string transactionId, string itemHash, CancellationToken ct)
-            => Task.FromResult(true);
-
-        public Task<long> PurgeExpiredOrSelectedAsync(IReadOnlyList<(string TransactionId, string ItemHash)>? targets,
-            bool purgeAllExpired, CancellationToken ct)
-        {
-            PurgeCalls++;
-            LastPurgeAllExpired = purgeAllExpired;
-            LastTargets = targets ?? [];
-            return Task.FromResult((long)LastTargets.Count);
-        }
-
-        public Task<IReadOnlyList<QuarantineEntryRecord>> ListActiveEntriesAsync(string? driveLetter, CancellationToken ct)
-        {
-            LastListedDrive = driveLetter;
-            return Task.FromResult(rows);
-        }
-
-        public Task<long> GetPendingQuarantineBytesAsync(string driveLetter, CancellationToken ct)
-            => Task.FromResult(0L);
-    }
 
     private sealed class BlockingProbeLlm(Func<CancellationToken, Task<GatewayProbeResult>> probe) : IUnifiedLlmClient
     {
@@ -427,7 +365,7 @@ public sealed class UiSafetyAndLifecycleTests
             var aggregate = aggregateOverride ?? ((scanId, _, _, _, _, _) => Task.FromResult(new SemanticAggregationResult(
                 scanId,
                 new ZoneAccountingSummary(0, 50, 30, 20, 100),
-                [MakeCard("safe", ExecutorAction.DirectDelete)],
+                [MakeCard("safe", ExecutorAction.RecycleBin)],
                 [],
                 [],
                 [],
@@ -442,7 +380,6 @@ public sealed class UiSafetyAndLifecycleTests
                 aggregate,
                 Analyzer,
                 Executor,
-                new RecordingVault([]),
                 Catalog,
                 modelStore,
                 new BlockingProbeLlm(_ => Task.FromResult(new GatewayProbeResult(true, LlmWireProtocol.OpenAiCompletions, false, false, 1, ""))),
@@ -486,9 +423,8 @@ public sealed class UiSafetyAndLifecycleTests
             return new DecisionCardV2(
                 id, "scan-1", id, id, "测试项目", RiskTier.T1SafeRegenerable, [path], 100, 80, 80, 0, 0, 0,
                 EntityLifecycleStatus.OrphanLeftover, ["合成证据"], [], "删除后可重新生成。", "可再次下载。", null,
-                action, [new DecisionCardActionOption(action, "处理", true, 80, 0, null, "")],
+                action, [new DecisionCardActionOption(action, "处理", true, 80, 0, "")],
                 false, isDeterministicOfflineRule, isDeterministicOfflineRule ? "test-rule" : null,
-                ReviewSignatureCodec.Compute("scan-1", action, [path], actionOptionsJson: options),
                 true, "已核对。", options);
         }
 

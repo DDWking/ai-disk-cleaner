@@ -26,7 +26,7 @@ public sealed class DiskPartitionPlanner(IUnifiedLlmClient client, TimeSpan? tim
             """),
     ]);
     private static readonly string[] InternalTerms = ["DP1", "DP6", "Wave-0", "SHA-256", "RulePackEvaluator", "UnifiedPathGuard",
-        "T1SafeRegenerable", "T2ReviewConfirm", "T3ProtectedAsset", "SkipAndRememberKeep", "DirectDelete", "QuarantineVault",
+        "T1SafeRegenerable", "T2ReviewConfirm", "T3ProtectedAsset", "SkipAndRememberKeep", "DirectDelete", "RecycleBin",
         "submit_partition_plan", "SkipKeep", "InspectUnit", "ExpandSubtree", "GroupBatch", "CWE", "confidence", "Tier ", "score",
         "QuarantineAndPurgeAfter7Days", "DecisionCardV2", "ScanArena"];
     private readonly IUnifiedLlmClient _client = client ?? throw new ArgumentNullException(nameof(client));

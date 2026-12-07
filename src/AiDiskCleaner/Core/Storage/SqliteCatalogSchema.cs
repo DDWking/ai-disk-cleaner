@@ -5,7 +5,7 @@ namespace AiDiskCleaner.Core.Storage;
 
 /// <summary>
 /// Persistent SQLite (WAL) catalog for volume summaries, persistent Keep policy memory,
-/// quarantine vault ledger, and execution audit logs.
+/// and execution audit logs. Legacy quarantine data is preserved but no longer used.
 /// </summary>
 public sealed class SqliteCatalogStore
 {
@@ -103,21 +103,6 @@ public sealed class SqliteCatalogStore
                 updated_at_utc TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS quarantine_ledger (
-                txn_id TEXT NOT NULL,
-                item_hash TEXT NOT NULL,
-                vol_serial TEXT NOT NULL,
-                original_path TEXT NOT NULL,
-                quarantine_path TEXT NOT NULL,
-                allocated_bytes INTEGER NOT NULL,
-                action_kind TEXT NOT NULL,
-                review_signature TEXT NOT NULL,
-                quarantined_at_utc TEXT NOT NULL,
-                expires_at_utc TEXT NOT NULL,
-                state TEXT NOT NULL,
-                PRIMARY KEY (txn_id, item_hash)
-            );
-
             CREATE TABLE IF NOT EXISTS audit_log (
                 audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 txn_id TEXT NOT NULL,
@@ -132,20 +117,6 @@ public sealed class SqliteCatalogStore
             );
             """;
         cmd.ExecuteNonQuery();
-
-        // Optional v4 ledger metadata is detected by column presence, preserving existing v4 readers.
-        using (var columns = conn.CreateCommand())
-        {
-            columns.Transaction = tx;
-            columns.CommandText = "SELECT COUNT(*) FROM pragma_table_info('quarantine_ledger') WHERE name = 'target_identity';";
-            if (Convert.ToInt32(columns.ExecuteScalar()) == 0)
-            {
-                using var migration = conn.CreateCommand();
-                migration.Transaction = tx;
-                migration.CommandText = "ALTER TABLE quarantine_ledger ADD COLUMN target_identity TEXT;";
-                migration.ExecuteNonQuery();
-            }
-        }
 
         using var ver = conn.CreateCommand();
         ver.Transaction = tx;

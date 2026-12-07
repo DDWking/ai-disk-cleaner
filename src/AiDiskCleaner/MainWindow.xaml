@@ -771,19 +771,6 @@
             </StackPanel>
           </Button>
 
-          <Button Style="{StaticResource ChipButton}" Height="26" Padding="10,0" Margin="0,0,6,0"
-                  Command="{Binding OpenQuarantineDrawerCommand}" ToolTip="查看 7 天可恢复隔离仓"
-                  AutomationProperties.Name="隔离仓"
-                  Visibility="{Binding IsDiskCleanTabActive, Converter={StaticResource BoolToVis}}">
-            <StackPanel Orientation="Horizontal">
-              <TextBlock Text="隔离仓" FontSize="11.5" VerticalAlignment="Center"/>
-              <Border Background="{DynamicResource BrandAccentSoft}" CornerRadius="7" Padding="5,0.5" Margin="5,0,0,0"
-                      Visibility="{Binding ActiveQuarantineCount, Converter={StaticResource ZeroToCollapsed}}">
-                <TextBlock Text="{Binding ActiveQuarantineCount}" FontSize="10.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource BrandAccent}"/>
-              </Border>
-            </StackPanel>
-          </Button>
 
           <Button x:Name="ThemeToggleBtn" Style="{StaticResource IconButton}" Click="ThemeToggle_Click"
                   ToolTip="切换深浅主题" AutomationProperties.Name="切换主题" Margin="0,0,2,0">
@@ -1068,6 +1055,9 @@
             <StackPanel>
               <TextBlock Text="{Binding LastCleanupBanner.HeadlineText}" FontSize="12.5" FontWeight="SemiBold"
                          Foreground="{DynamicResource Text}"/>
+              <Button Content="打开回收站" Command="{Binding OpenRecycleBinCommand}" HorizontalAlignment="Left"
+                      Style="{StaticResource GhostButton}" Margin="0,4,0,0"
+                      Visibility="{Binding LastCleanupBanner.RecycledCount, Converter={StaticResource ZeroToCollapsed}}"/>
               <ItemsControl ItemsSource="{Binding LastCleanupBanner.DetailLines}" Margin="0,3,0,0">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
@@ -1365,7 +1355,7 @@
                               <Style TargetType="Border">
                                 <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
                                 <Style.Triggers>
-                                  <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                  <DataTrigger Binding="{Binding IsSafeClean}" Value="True">
                                     <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
                                   </DataTrigger>
                                 </Style.Triggers>
@@ -1377,7 +1367,7 @@
                                   <Setter Property="Foreground" Value="{DynamicResource ToneYellowAccent}"/>
                                   <Setter Property="FontWeight" Value="Medium"/>
                                   <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                    <DataTrigger Binding="{Binding IsSafeClean}" Value="True">
                                       <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
                                     </DataTrigger>
                                   </Style.Triggers>
@@ -1495,7 +1485,7 @@
                             <Style TargetType="Border">
                               <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
                               <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                <DataTrigger Binding="{Binding IsSafeClean}" Value="True">
                                   <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
                                 </DataTrigger>
                               </Style.Triggers>
@@ -1506,7 +1496,7 @@
                               <Style TargetType="TextBlock">
                                 <Setter Property="Foreground" Value="{DynamicResource ToneYellowAccent}"/>
                                 <Style.Triggers>
-                                  <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                  <DataTrigger Binding="{Binding IsSafeClean}" Value="True">
                                     <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
                                   </DataTrigger>
                                 </Style.Triggers>
@@ -2021,17 +2011,17 @@
                 </Grid>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                   <Border CornerRadius="4" Background="{DynamicResource BrandAccentSoft}" Padding="8,2.5" Margin="0,0,6,0"
-                          Visibility="{Binding PendingConfirmSummary.DirectDeleteCount, Converter={StaticResource ZeroToCollapsed}}">
-                    <TextBlock Text="{Binding PendingConfirmSummary.DirectBreakdownText}" FontSize="11.5" FontWeight="Medium"
+                          Visibility="{Binding PendingConfirmSummary.SafeCount, Converter={StaticResource ZeroToCollapsed}}">
+                    <TextBlock Text="{Binding PendingConfirmSummary.SafeBreakdownText}" FontSize="11.5" FontWeight="Medium"
                                Foreground="{DynamicResource BrandAccent}"/>
                   </Border>
                   <Border CornerRadius="4" Background="{DynamicResource ToneYellowBg}" Padding="8,2.5"
-                          Visibility="{Binding PendingConfirmSummary.QuarantineCount, Converter={StaticResource ZeroToCollapsed}}">
-                    <TextBlock Text="{Binding PendingConfirmSummary.QuarantineBreakdownText}" FontSize="11.5" FontWeight="Medium"
+                          Visibility="{Binding PendingConfirmSummary.ReviewCount, Converter={StaticResource ZeroToCollapsed}}">
+                    <TextBlock Text="{Binding PendingConfirmSummary.ReviewBreakdownText}" FontSize="11.5" FontWeight="Medium"
                                Foreground="{DynamicResource ToneYellowAccent}"/>
                   </Border>
                 </StackPanel>
-                <TextBlock Text="{Binding PendingConfirmSummary.DetailText}" FontSize="11.5"
+                <TextBlock x:Name="ConfirmDestination" Text="{Binding ConfirmDestinationText}" FontSize="11.5"
                            Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
@@ -2061,7 +2051,7 @@
                               <Style TargetType="Border">
                                 <Setter Property="Background" Value="{DynamicResource ToneYellowBg}"/>
                                 <Style.Triggers>
-                                  <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                  <DataTrigger Binding="{Binding IsSafeClean}" Value="True">
                                     <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
                                   </DataTrigger>
                                 </Style.Triggers>
@@ -2072,7 +2062,7 @@
                                 <Style TargetType="TextBlock">
                                   <Setter Property="Foreground" Value="{DynamicResource ToneYellowAccent}"/>
                                   <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsSafeDirectDelete}" Value="True">
+                                    <DataTrigger Binding="{Binding IsSafeClean}" Value="True">
                                       <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
                                     </DataTrigger>
                                   </Style.Triggers>
@@ -2090,102 +2080,18 @@
               </ScrollViewer>
             </Border>
 
+            <CheckBox x:Name="PermanentDeleteCheck" IsChecked="{Binding BypassRecycleBinPermanentDelete, Mode=TwoWay}"
+                      Margin="0,0,0,10" AutomationProperties.Name="跳过回收站直接永久删除">
+              <TextBlock Text="跳过回收站直接永久删除（仅当文件过大超出回收站上限时使用）" TextWrapping="Wrap"/>
+            </CheckBox>
+            <TextBlock x:Name="PermanentDeleteWarning" Text="已勾选永久删除：文件将直接移除，无法从回收站恢复。"
+                       Visibility="{Binding BypassRecycleBinPermanentDelete, Converter={StaticResource BoolToVis}}"
+                       Foreground="{DynamicResource BrandAccent}" TextWrapping="Wrap" Margin="0,0,0,10"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Content="取消" Style="{StaticResource GhostButton}" Height="32" Padding="16,0" Command="{Binding CancelConfirmCommand}" Margin="0,0,8,0"/>
-              <Button Content="确认执行" Style="{StaticResource OrangePillButton}" Height="32" Padding="18,0" Command="{Binding ConfirmCleanupCommand}"/>
+              <Button x:Name="ConfirmCleanupButton" Content="{Binding ConfirmCleanupButtonText}" Style="{StaticResource OrangePillButton}" Height="32" Padding="18,0" Command="{Binding ConfirmCleanupCommand}"/>
             </StackPanel>
           </StackPanel>
-        </Border>
-      </Grid>
-
-      <!-- Overlay 2: Right-Docked Quarantine Drawer (Below 38px Titlebar, DropShadow + Border + Accessible Close) -->
-      <Grid Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsQuarantineDrawerOpen, Converter={StaticResource BoolToVis}}">
-        <Border Background="{DynamicResource Overlay}">
-          <Border.InputBindings>
-            <MouseBinding MouseAction="LeftClick" Command="{Binding CloseQuarantineDrawerCommand}"/>
-          </Border.InputBindings>
-        </Border>
-        <Border HorizontalAlignment="Right" Width="440" Background="{DynamicResource CardSurface}"
-                BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1,0,0,0" Padding="20,18">
-          <Border.Effect>
-            <DropShadowEffect BlurRadius="22" ShadowDepth="4" Direction="180" Color="#000000" Opacity="0.16"/>
-          </Border.Effect>
-          <DockPanel DataContext="{Binding QuarantineDrawer}">
-            <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource GridLine}" BorderThickness="0,0,0,1" Padding="0,0,0,12" Margin="0,0,0,10">
-              <Grid>
-                <StackPanel>
-                  <TextBlock Text="同卷 7 天隔离仓" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}"/>
-                  <TextBlock Text="{Binding SummaryText}" FontSize="12" Foreground="{DynamicResource TextDim}" Margin="0,3,0,0"/>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
-                  <Button Content="清理过期项" Style="{StaticResource GhostButton}" Command="{Binding PurgeExpiredCommand}"
-                          Height="28" Padding="10,0" Margin="0,0,8,0" AutomationProperties.Name="清理过期项"/>
-                  <Button x:Name="CloseQuarantineDrawerBtn" Style="{StaticResource IconButton}" Width="28" Height="28"
-                          Command="{Binding DataContext.CloseQuarantineDrawerCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                          ToolTip="关闭隔离仓" AutomationProperties.Name="关闭隔离仓">
-                    <Path Data="{StaticResource IconClose}" Width="11" Height="11" Stretch="Uniform"
-                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                  </Button>
-                </StackPanel>
-              </Grid>
-            </Border>
-
-            <TextBlock DockPanel.Dock="Top" Text="{Binding StatusMessage}" FontSize="11.5" Foreground="{DynamicResource BrandAccent}"
-                       Margin="0,0,0,8" Visibility="{Binding StatusMessage, Converter={StaticResource NullToCollapsed}}"/>
-
-            <Grid>
-              <ListBox ItemsSource="{Binding Entries}" Background="Transparent" BorderThickness="0"
-                       ItemContainerStyle="{StaticResource CleanListBoxItem}"
-                       Visibility="{Binding HasEntries, Converter={StaticResource BoolToVis}}"
-                       VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                <ListBox.ItemTemplate>
-                  <DataTemplate>
-                    <Border Padding="8,10">
-                      <Grid>
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="*"/>
-                          <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Margin="0,0,10,0">
-                          <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Text}"/>
-                            <TextBlock Text="{Binding SizeText}" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                          </StackPanel>
-                          <TextBlock Text="{Binding OriginalPath}" FontSize="11" FontFamily="{DynamicResource MonoFont}"
-                                     Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,2,0,2"/>
-                          <TextBlock FontSize="11" Foreground="{DynamicResource TextDim}" TextTrimming="CharacterEllipsis">
-                            <Run Text="隔离 "/>
-                            <Run Text="{Binding QuarantinedAtText, Mode=OneWay}"/>
-                            <Run Text=" · 到期 "/>
-                            <Run Text="{Binding ExpiryText, Mode=OneWay}"/>
-                          </TextBlock>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                          <Button Content="原位恢复" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11.5" Margin="0,0,5,0"
-                                  Command="{Binding DataContext.RestoreEntryCommand, RelativeSource={RelativeSource AncestorType=DockPanel}}"
-                                  CommandParameter="{Binding}"/>
-                          <Button Content="彻底删除" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11.5"
-                                  Command="{Binding DataContext.PurgeEntryCommand, RelativeSource={RelativeSource AncestorType=DockPanel}}"
-                                  CommandParameter="{Binding}"/>
-                        </StackPanel>
-                      </Grid>
-                    </Border>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-
-              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
-                          Visibility="{Binding HasEntries, Converter={StaticResource InvertBoolToVis}}" Margin="24">
-                <Path Data="{StaticResource IconArchive}" Width="34" Height="34" Stretch="Uniform"
-                      Fill="{DynamicResource TextMuted}" HorizontalAlignment="Center" Margin="0,0,0,10"/>
-                <TextBlock Text="暂无隔离中的文件" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}"
-                           HorizontalAlignment="Center" Margin="0,0,0,4"/>
-                <TextBlock Text="选择「同卷隔离 7 天」清理的项目会先暂存在此，到期前可随时原位恢复。" FontSize="12"
-                           Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="280"/>
-              </StackPanel>
-            </Grid>
-          </DockPanel>
         </Border>
       </Grid>
 

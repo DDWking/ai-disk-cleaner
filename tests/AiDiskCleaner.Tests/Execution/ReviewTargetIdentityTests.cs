@@ -17,7 +17,7 @@ public sealed partial class CleanupExecutorSecurityTests
         if (isDirectory) Directory.CreateDirectory(target);
         else File.WriteAllText(target, "old");
 
-        var order = QuarantineOrder(target, target, ReviewTargetIdentity.CaptureOptions(new[] { target }));
+        var order = RecycleOrder(target, target, ReviewTargetIdentity.CaptureOptions(new[] { target }));
         if (isDirectory)
         {
             Directory.Move(target, old);
@@ -29,20 +29,21 @@ public sealed partial class CleanupExecutorSecurityTests
             File.WriteAllText(target, "new");
         }
 
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var recycle = new FakeRecycleBinService();
+        var executor = new V4CleanupExecutor(_store, recycleBinService: recycle);
         foreach (var dryRun in new[] { true, false })
         {
             var report = await executor.ExecuteOrdersAsync(new[] { order }, dryRun, null, CancellationToken.None);
             Assert.Equal(CleanupDisposition.SkippedProtected, Assert.Single(report.ItemOutcomes).Disposition);
         }
-        Assert.Empty(await _vault.ListActiveEntriesAsync(null, CancellationToken.None));
         Assert.True(Path.Exists(target));
         Assert.True(Path.Exists(old));
 
-        var fresh = QuarantineOrder(target, target, ReviewTargetIdentity.CaptureOptions(new[] { target }));
+        var fresh = RecycleOrder(target, target, ReviewTargetIdentity.CaptureOptions(new[] { target }));
         var accepted = await executor.ExecuteOrdersAsync(new[] { fresh }, false, null, CancellationToken.None);
-        Assert.Equal(CleanupDisposition.Quarantined, Assert.Single(accepted.ItemOutcomes).Disposition);
-        Assert.False(Path.Exists(target));
+        Assert.Equal(CleanupDisposition.Executed, Assert.Single(accepted.ItemOutcomes).Disposition);
+        Assert.Equal(target, Assert.Single(recycle.RecycledPaths));
+        Assert.True(Path.Exists(target)); // Fake mover never touches the Windows Recycle Bin.
         Assert.True(Path.Exists(old));
     }
 
@@ -56,20 +57,18 @@ public sealed partial class CleanupExecutorSecurityTests
         File.WriteAllText(target, "retained");
         var approved = legacyApproval ? target : parent;
         var options = legacyApproval ? "{}" : ReviewTargetIdentity.CaptureOptions(new[] { approved });
-        var order = QuarantineOrder(approved, target, options);
+        var order = RecycleOrder(approved, target, options);
 
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var executor = new V4CleanupExecutor(_store, recycleBinService: new FakeRecycleBinService());
         var report = await executor.ExecuteOrdersAsync(new[] { order }, false, null, CancellationToken.None);
         Assert.Equal(CleanupDisposition.SkippedProtected, Assert.Single(report.ItemOutcomes).Disposition);
         Assert.Equal("retained", File.ReadAllText(target));
-        Assert.Empty(await _vault.ListActiveEntriesAsync(null, CancellationToken.None));
     }
 
-    private static SignedCleanupOrder QuarantineOrder(string approved, string selected, string options)
+    private static SignedCleanupOrder RecycleOrder(string approved, string selected, string options)
     {
         var paths = new[] { approved };
-        var signature = ReviewSignatureCodec.Compute("scan_identity", ExecutorAction.QuarantineVault, paths, null, options);
-        return new SignedCleanupOrder("order", "scan_identity", "card", ExecutorAction.QuarantineVault,
-            paths, new[] { selected }, null, options, signature, 0);
+        return new SignedCleanupOrder("order", "scan_identity", "card", ExecutorAction.RecycleBin,
+            paths, new[] { selected }, options, 0);
     }
 }

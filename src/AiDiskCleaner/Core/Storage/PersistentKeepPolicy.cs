@@ -26,13 +26,13 @@ internal static class PersistentKeepPolicy
         cmd.CommandText = "SELECT canonical_path FROM user_decisions WHERE LOWER(decision) = 'keep';";
         using var reader = cmd.ExecuteReader();
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (reader.Read()) paths.Add(ReviewSignatureCodec.NormalizeCanonicalPath(reader.GetString(0)));
+        while (reader.Read()) paths.Add(ReviewTargetIdentity.NormalizeCanonicalPath(reader.GetString(0)));
         return paths;
     }
 
     internal static string? FindOverlap(IEnumerable<string> keptPaths, string target)
     {
-        var path = ReviewSignatureCodec.NormalizeCanonicalPath(target).TrimEnd('\\');
+        var path = ReviewTargetIdentity.NormalizeCanonicalPath(target).TrimEnd('\\');
         return keptPaths.FirstOrDefault(kept =>
         {
             var k = kept.TrimEnd('\\');

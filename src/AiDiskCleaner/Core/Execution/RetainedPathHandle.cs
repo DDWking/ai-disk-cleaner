@@ -8,6 +8,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AiDiskCleaner.Core.Execution;
 
+internal sealed class RetainedPathSafetyException(string message) : UnauthorizedAccessException(message);
+
 /// <summary>Pins the verified object and each ancestor until its handle-based mutation completes.</summary>
 internal sealed class RetainedPathHandle : IDisposable
 {
@@ -25,13 +27,13 @@ internal sealed class RetainedPathHandle : IDisposable
         bool directoryOnly = false, bool createDirectories = false, bool allowLeafReparse = false)
     {
         if (!ExecutionPathFence.TryValidateAndCanonicalize(path, out var canonical, out var error))
-            throw new IOException(error);
+            throw SafetyFailure(error);
         var retained = new RetainedPathHandle();
         try
         {
             var root = Path.GetPathRoot(canonical)!;
             var components = canonical[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
-            if (components.Length == 0 && deleteAccess) throw new IOException("Cannot mutate a drive root.");
+            if (components.Length == 0 && deleteAccess) throw SafetyFailure("Cannot mutate a drive root.");
             var current = root;
             retained.AddHandle(current, components.Length == 0 && deleteAccess, true, false, false);
             for (var i = 0; i < components.Length; i++)
@@ -39,6 +41,29 @@ internal sealed class RetainedPathHandle : IDisposable
                 current = Path.Combine(current, components[i]);
                 var leaf = i == components.Length - 1;
                 retained.AddHandle(current, leaf && deleteAccess, !leaf || directoryOnly, createDirectories, leaf && allowLeafReparse, retained.Handle);
+            }
+            return retained;
+        }
+        catch { retained.Dispose(); throw; }
+    }
+
+    // Shell must be able to remove the leaf while every ancestor remains pinned.
+    internal static RetainedPathHandle OpenAncestors(string path)
+    {
+        if (!ExecutionPathFence.TryValidateAndCanonicalize(path, out var canonical, out var error))
+            throw SafetyFailure(error);
+        var retained = new RetainedPathHandle();
+        try
+        {
+            var root = Path.GetPathRoot(canonical)!;
+            var components = canonical[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            if (components.Length == 0) throw SafetyFailure("Cannot mutate a drive root.");
+            var current = root;
+            retained.AddHandle(current, false, true, false, false);
+            for (var i = 0; i < components.Length - 1; i++)
+            {
+                current = Path.Combine(current, components[i]);
+                retained.AddHandle(current, false, true, false, false, retained.Handle);
             }
             return retained;
         }
@@ -75,19 +100,25 @@ internal sealed class RetainedPathHandle : IDisposable
         if (handle.IsInvalid)
             throw new IOException($"Cannot retain '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
         if (!ExecutionNative.GetFileInformationByHandle(handle, out var info) ||
-            !V4ScanNative.TryGetAttributeTagOrFallback(handle, info.dwFileAttributes, out uint attrs, out uint reparseTag) ||
-            ExecutionNative.IsCloudPlaceholderAttributes(attrs) ||
+            !V4ScanNative.TryGetAttributeTagOrFallback(handle, info.dwFileAttributes, out uint attrs, out uint reparseTag))
+            throw new IOException($"Cannot read retained attributes '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
+        if (ExecutionNative.IsCloudPlaceholderAttributes(attrs) ||
             ExecutionNative.IsCloudReparseTag(reparseTag) ||
             (!allowReparse && (attrs & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0) ||
-            (directoryOnly && (attrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) == 0) ||
-            !ExecutionNative.TryGetFinalPathName(handle, out var finalPath) ||
-            !string.Equals(finalPath.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-            throw new IOException($"Cannot verify retained path '{path}' (reparse, cloud, type or final path mismatch).");
+            (directoryOnly && (attrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) == 0))
+            throw SafetyFailure($"Cannot verify retained path '{path}' (reparse, cloud, type or final path mismatch).");
+        if (!ExecutionNative.TryGetFinalPathName(handle, out var finalPath))
+            throw new IOException($"Cannot read retained final path '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
+        if (!string.Equals(finalPath.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            throw SafetyFailure($"Cannot verify retained path '{path}' (reparse, cloud, type or final path mismatch).");
         CanonicalPath = path;
         Attributes = attrs;
         ReparseTag = reparseTag;
         VolumeSerial = info.dwVolumeSerialNumber.ToString("X8");
     }
+
+    // Preserve the IOException contract for handle callers; the executor translates only marked safety failures.
+    private static IOException SafetyFailure(string message) => new(message, new RetainedPathSafetyException(message));
 
     private static SafeFileHandle OpenRelative(SafeFileHandle parent, string name, uint access, uint share,
         bool directoryOnly, bool createDirectory, bool allowReparse)
@@ -115,6 +146,9 @@ internal sealed class RetainedPathHandle : IDisposable
             if (status < 0)
             {
                 handle?.Dispose();
+                // STATUS_REPARSE_POINT_ENCOUNTERED / STATUS_NOT_A_DIRECTORY are path safety rejections.
+                if (status is unchecked((int)0xC000050B) or unchecked((int)0xC0000103))
+                    throw SafetyFailure($"Cannot open retained child '{name}' (reparse or type mismatch).");
                 throw new IOException($"Cannot open retained child '{name}'.",
                     new Win32Exception((int)ExecutionNative.RtlNtStatusToDosError(status)));
             }

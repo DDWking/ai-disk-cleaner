@@ -67,12 +67,29 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     private static UnifiedLlmResponse Commit(params BatchedAiVerdictProposal[] verdicts) => Response(Call("commit_verdicts_batch", new { verdicts }));
     private static UnifiedLlmResponse Text(string value) => Response(new UnifiedContentPart(UnifiedPartKind.Text, Text: value));
     private static BatchedAiVerdictProposal Proposal(SemanticUnit u, string decision = "clean") => new(u.UnitId, decision, "旧缓存", "缓存会重新生成。",
-        "下次启动需要重建。", null, decision switch { "clean" => ExecutorAction.DirectDelete, "review" => ExecutorAction.QuarantineVault,
+        "下次启动需要重建。", null, decision switch { "clean" => ExecutorAction.RecycleBin, "review" => ExecutorAction.RecycleBin,
             _ => ExecutorAction.SkipAndRememberKeep }, u.MemberPaths, ["没有运行中的程序依赖。"]);
     private static BatchedUnitReviewVerdict Approve(BatchedAiVerdictProposal p) => new(p.UnitId, true,
         p.Decision == "clean" ? RiskTier.T1SafeRegenerable : RiskTier.T2ReviewConfirm, p.RecommendedAction, p.TargetPaths, "已核实。 ");
     private static UnifiedLlmResponse Reviews(params BatchedUnitReviewVerdict[] verdicts) => Text(JsonSerializer.Serialize(new { verdicts }, Wire));
     private static Model Script(Func<UnifiedLlmRequest, UnifiedLlmResponse> answer) => new((r, _) => Task.FromResult(answer(r)));
+
+    [Theory]
+    [InlineData("clean", RiskTier.T1SafeRegenerable)]
+    [InlineData("review", RiskTier.T2ReviewConfirm)]
+    public async Task BothRiskTiersDefaultToRecycleBin(string decision, RiskTier tier)
+    {
+        var unit = Unit(1);
+        var proposal = Proposal(unit, decision);
+        var model = Script(r => r.CanonicalToolsBlock0.Count != 0 ? Commit(proposal) : Reviews(Approve(proposal)));
+        var result = await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit), NoArenas, null, default);
+        var card = Assert.Single(result.ApprovedCards);
+        Assert.Equal(tier, card.Tier);
+        Assert.Equal(ExecutorAction.RecycleBin, card.RecommendedAction);
+        Assert.Equal(ExecutorAction.RecycleBin, Assert.Single(card.AvailableActions, a => a.IsRecommendedDefault).Action);
+        Assert.Equal(0, card.ReclaimableNowBytes);
+        Assert.False(card.IsSelectedInBasket);
+    }
 
     [Fact]
     public async Task DomainPacksShareTheSamePrefixOnAllFourWires()
@@ -273,9 +290,9 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             Assert.False(card.IsDeterministicOfflineRule);
             Assert.False(card.IsSelectedInBasket);
             Assert.True(card.PassedRedTeamReview);
-            Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, result.ScanId, card.RecommendedAction, card.TargetPaths, null, card.ActionOptionsJson));
-            Assert.False(ReviewSignatureCodec.Verify(card.ReviewSignature, result.ScanId, card.RecommendedAction, [@"D:\other"], null, card.ActionOptionsJson));
-            Assert.False(ReviewSignatureCodec.Verify(card.ReviewSignature, result.ScanId, card.RecommendedAction, card.TargetPaths, null, "{\"changed\":true}"));
+            Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
+            Assert.False(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, [@"D:\other"]));
+            Assert.Equal(ExecutorAction.RecycleBin, card.RecommendedAction);
         }
     }
 
@@ -409,7 +426,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             return containers.Contains(guard.CanonicalPath) ? guard with
             {
                 Policy = PathGuardPolicy.BlockDeleteOnly, MinimumRiskTier = RiskTier.T3ProtectedAsset,
-                CanDirectDelete = false, CanQuarantine = false,
+                CanDirectDelete = false, CanRecycle = false,
             } : guard;
         }
     }
@@ -436,7 +453,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         var unit = Unit(2) with { DisplayName = "UnifiedPathGuard" };
         var proposal = Proposal(unit, "review") with
         {
-            TitleZh = "DP6 SHA-256 舊緩存", ImpactSummaryZh = "QuarantineVault 文件可恢復。English paragraph.",
+            TitleZh = "DP6 SHA-256 舊緩存", ImpactSummaryZh = "RecycleBin 文件可恢復。English paragraph.",
             RecreationCostZh = "UnifiedPathGuard. An English paragraph follows.", UncertaintyNoteZh = "Wave-0 來源待確認！另有說明。",
             EvidenceBulletsZh = ["T1SafeRegenerable 快取資料。", "DirectDelete"],
         };
@@ -496,11 +513,11 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             "trailing prose" => Text(json + " done"),
             "missing id" => Reviews(good with { UnitId = "another-unit" }),
             "duplicate id" => Reviews(good, good),
-            "missing action" => Text(json.Replace("\"verifiedAction\":\"DirectDelete\",", "", StringComparison.Ordinal)),
+            "missing action" => Text(json.Replace("\"verifiedAction\":\"RecycleBin\",", "", StringComparison.Ordinal)),
             "string approval" => Text(json.Replace("\"approved\":true", "\"approved\":\"true\"", StringComparison.Ordinal)),
             "tool reply" => Response(Call("fabricated", new { verdicts = new[] { good } })),
             "protected tier" => Reviews(good with { FinalTier = RiskTier.T3ProtectedAsset }),
-            _ => Reviews(good with { VerifiedAction = ExecutorAction.NativeCommand }),
+            _ => Reviews(good with { VerifiedAction = (ExecutorAction)5 }),
         };
         var model = Script(_ => invalid);
         var review = await new BatchedRedTeamReviewer(model).ReviewBatchAsync(Config, "pack", [p], new Dictionary<string, SemanticUnit> { [unit.UnitId] = unit }, default);
@@ -534,14 +551,14 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             using var doc = JsonDocument.Parse(Body(r));
             var row = Assert.Single(doc.RootElement.GetProperty("proposals").EnumerateArray());
             Assert.Equal(safe.UnitId, row.GetProperty("unitId").GetString());
-            Assert.Equal("QuarantineVault", row.GetProperty("verifiedAction").GetString());
+            Assert.Equal("RecycleBin", row.GetProperty("verifiedAction").GetString());
             return Reviews(Approve(safe), Approve(outside), Approve(blocked));
         });
         var review = await new BatchedRedTeamReviewer(model, new QuarantineOnlyGuard(units[0].PrimaryPath)).ReviewBatchAsync(
             Config, "pack", [safe, outside, blocked, Proposal(units[3], "keep")], units.ToDictionary(u => u.UnitId), default);
         Assert.Single(model.Requests);
         Assert.Equal(3, review.Verdicts.Count);
-        Assert.Equal(ExecutorAction.QuarantineVault, Assert.Single(review.Verdicts, v => v.Approved).VerifiedAction);
+        Assert.Equal(ExecutorAction.RecycleBin, Assert.Single(review.Verdicts, v => v.Approved).VerifiedAction);
         Assert.All(review.Verdicts.Where(v => !v.Approved), v => Assert.Empty(v.VerifiedCanonicalPaths));
     }
 
@@ -568,10 +585,10 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         if (scope == "allowed")
         {
             var card = Assert.Single(result.ApprovedCards);
-            Assert.Equal(ExecutorAction.QuarantineVault, card.RecommendedAction);
+            Assert.Equal(ExecutorAction.RecycleBin, card.RecommendedAction);
             Assert.Equal(RiskTier.T2ReviewConfirm, card.Tier);
-            Assert.Contains("同卷隔离 7 天", card.DeleteConsequenceSummary);
-            Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, card.ScanId, ExecutorAction.QuarantineVault, card.TargetPaths, null, card.ActionOptionsJson));
+            Assert.Equal(0, card.ReclaimableNowBytes);
+            Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
         }
         else
         {
@@ -671,7 +688,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             var card = Assert.Single(result.ApprovedCards);
             Assert.Equal(manifest, Assert.Single(card.TargetPaths));
             Assert.True(ReviewTargetIdentity.VerifyTarget(card.ActionOptionsJson, manifest));
-            Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, card.ScanId, card.RecommendedAction, card.TargetPaths, null, card.ActionOptionsJson));
+            Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
         }
         finally { Directory.Delete(temp, true); }
     }
@@ -1046,7 +1063,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
                 var proposal = Assert.Single(doc.RootElement.GetProperty("proposals").EnumerateArray());
                 Assert.Equal(cachePath, Assert.Single(proposal.GetProperty("targetPaths").EnumerateArray()).GetString());
                 return Reviews(new BatchedUnitReviewVerdict(proposal.GetProperty("unitId").GetString()!, true, RiskTier.T1SafeRegenerable,
-                    ExecutorAction.DirectDelete, [cachePath], "已核实可再生的缓存。"));
+                    ExecutorAction.RecycleBin, [cachePath], "已核实可再生的缓存。"));
             }
             var rows = Regex.Matches(Body(r), @"unitId: ([^\r\n]+)\r?\n路径: ([^\r\n]+)").Cast<Match>()
                 .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
@@ -1054,7 +1071,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             var cacheRow = rows.SingleOrDefault(p => p.Value == cachePath);
             BatchedAiVerdictProposal[] proposals = cacheRow.Key is null ? [] :
                 [new(cacheRow.Key, "clean", "开发缓存", "缓存可重新生成。", "下次使用时重新生成。", null,
-                    ExecutorAction.DirectDelete, [cachePath], ["缓存与源码已分开核对。"])];
+                    ExecutorAction.RecycleBin, [cachePath], ["缓存与源码已分开核对。"])];
             return Response(Call("commit_verdicts_batch", new { verdicts = proposals,
                 keptUnitIds = rows.Where(p => p.Value != cachePath).Select(p => p.Key) }));
         });
@@ -1078,7 +1095,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.Equal(cacheBytes, card.TotalAllocatedBytes);
         Assert.True(card.PassedRedTeamReview);
         Assert.False(card.IsSelectedInBasket);
-        Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, card.ScanId, card.RecommendedAction, card.TargetPaths, null, card.ActionOptionsJson));
+        Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
         Assert.Single(model.Requests, r => r.CanonicalToolsBlock0.Count == 0);
         Assert.DoesNotContain(parent.UnitId, model.Requests.Where(r => r.CanonicalToolsBlock0.Count > 0).SelectMany(Ids));
         Assert.Contains(result.KeptItems, k => k.CanonicalPath == Path.Combine(parentPath, "Source"));
@@ -1478,7 +1495,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             {
                 Assert.False(c.IsSelectedInBasket);
                 Assert.True(c.PassedRedTeamReview);
-                Assert.False(string.IsNullOrWhiteSpace(c.ReviewSignature));
+                Assert.True(ReviewTargetIdentity.ValidateSelection(c.ScanId, c.TargetPaths, c.TargetPaths));
                 foreach (string bad in banned)
                 {
                     Assert.DoesNotContain(bad, c.Title, StringComparison.OrdinalIgnoreCase);

@@ -31,7 +31,7 @@ public sealed class UnifiedPathGuardTests
         Assert.Equal(PathGuardPolicy.BlockDeleteOnly, verdict.Policy);
         Assert.True(verdict.CanPenetrateChildren);
         Assert.False(verdict.CanDirectDelete);
-        Assert.False(verdict.CanQuarantine);
+        Assert.False(verdict.CanRecycle);
     }
 
     [Theory]
@@ -49,7 +49,7 @@ public sealed class UnifiedPathGuardTests
         Assert.Equal(PathGuardPolicy.Allowed, verdict.Policy);
         Assert.True(verdict.CanPenetrateChildren);
         Assert.True(verdict.CanDirectDelete);
-        Assert.True(verdict.CanQuarantine);
+        Assert.True(verdict.CanRecycle);
     }
 
     [Theory]
@@ -72,7 +72,7 @@ public sealed class UnifiedPathGuardTests
         Assert.Equal(RiskTier.T4SystemHardStop, verdict.MinimumRiskTier);
         Assert.False(verdict.CanPenetrateChildren);
         Assert.False(verdict.CanDirectDelete);
-        Assert.False(verdict.CanQuarantine);
+        Assert.False(verdict.CanRecycle);
     }
 
     [Theory]
@@ -104,7 +104,7 @@ public sealed class UnifiedPathGuardTests
         Assert.Equal(ContentInspectionTier.Tier4HardDeny, verdict.MinimumContentTier);
         Assert.False(verdict.CanPenetrateChildren);
         Assert.False(verdict.CanDirectDelete);
-        Assert.False(verdict.CanQuarantine);
+        Assert.False(verdict.CanRecycle);
     }
 
     [Theory]
@@ -120,7 +120,7 @@ public sealed class UnifiedPathGuardTests
         Assert.Equal(PathGuardPolicy.SpecialManagedBucket, verdict.Policy);
         Assert.False(verdict.CanPenetrateChildren);
         Assert.False(verdict.CanDirectDelete);
-        Assert.False(verdict.CanQuarantine);
+        Assert.False(verdict.CanRecycle);
     }
 
     [Fact]
@@ -132,7 +132,7 @@ public sealed class UnifiedPathGuardTests
         var junction = _guard.Evaluate(@"D:\Cache\junction_dir", fileAttributes: 0x00000410, reparseTag: 0xA0000003);
         Assert.Equal(PathGuardPolicy.BlockedReparsePoint, junction.Policy);
         Assert.False(junction.CanDirectDelete);
-        Assert.False(junction.CanQuarantine);
+        Assert.False(junction.CanRecycle);
         Assert.False(junction.CanPenetrateChildren);
 
         // Descendant under a reparse ancestor is ALWAYS blocked, even with WOF tag
@@ -173,7 +173,7 @@ public sealed class UnifiedPathGuardTests
         Assert.Equal(PathGuardPolicy.BlockedCloudPlaceholder, verdict.Policy);
         Assert.Equal(ContentInspectionTier.Tier4HardDeny, verdict.MinimumContentTier);
         Assert.False(verdict.CanDirectDelete);
-        Assert.False(verdict.CanQuarantine);
+        Assert.False(verdict.CanRecycle);
         Assert.False(verdict.CanPenetrateChildren);
     }
 
@@ -189,7 +189,7 @@ public sealed class UnifiedPathGuardTests
 
         Assert.Equal(PathGuardPolicy.BlockSubtree, verdict.Policy);
         Assert.False(verdict.CanDirectDelete);
-        Assert.False(verdict.CanQuarantine);
+        Assert.False(verdict.CanRecycle);
         Assert.False(verdict.CanPenetrateChildren);
     }
 }

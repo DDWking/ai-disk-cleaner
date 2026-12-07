@@ -205,12 +205,6 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (_vm.IsQuarantineDrawerOpen)
-        {
-            _vm.CloseQuarantineDrawerCommand.Execute(null);
-            e.Handled = true;
-            return;
-        }
         if (_vm.IsAiConfigDialogOpen)
         {
             _vm.CloseAiConfigCommand.Execute(null);

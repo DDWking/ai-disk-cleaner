@@ -162,7 +162,7 @@ public static class DiskOutlineBuilder
         string[] members = NormalizedPaths(unit.MemberPaths).Distinct(Paths).Order(Paths).ToArray();
         if (unit.VolumeSerials.Distinct(Paths).Count() != 1 || members.Select(p => p[..2]).Distinct(Paths).Count() != 1)
             return null;
-        var arena = FindArena(ReviewSignatureCodec.NormalizeCanonicalPath(unit.PrimaryPath), arenas);
+        var arena = FindArena(ReviewTargetIdentity.NormalizeCanonicalPath(unit.PrimaryPath), arenas);
         if (arena is null || !Paths.Equals(arena.VolumeSerial, unit.VolumeSerials[0])) return null;
         var roots = new List<int>();
         var memberIndex = new HashSet<string>(members, Paths);

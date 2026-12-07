@@ -63,7 +63,7 @@ public sealed class SemanticDiskAggregator
                 || effectivePolicy.MinFloorBytes < 0 || effectivePolicy.MaxFloorBytes < effectivePolicy.MinFloorBytes
                 || effectivePolicy.SoftMaxUnits < 1 || effectivePolicy.HardCeilingUnits < 2 || effectivePolicy.MaxOverflowSamplePaths < 1)
                 throw new ArgumentOutOfRangeException(nameof(policy));
-            var keeps = new HashSet<string>((persistentKeepPaths ?? Enumerable.Empty<string>()).Select(ReviewSignatureCodec.NormalizeCanonicalPath), Paths);
+            var keeps = new HashSet<string>((persistentKeepPaths ?? Enumerable.Empty<string>()).Select(ReviewTargetIdentity.NormalizeCanonicalPath), Paths);
             var keepAncestors = new HashSet<string>(Paths);
             foreach (string path in keeps)
                 for (string? parent = Path.GetDirectoryName(path); parent is not null && keepAncestors.Add(parent); parent = Path.GetDirectoryName(parent)) { }
@@ -565,7 +565,7 @@ public sealed class SemanticDiskAggregator
     }
 
     private static readonly string[] BannedUiTokens =
-        ["DP1", "DP6", "Wave-0", "RulePackEvaluator", "UnifiedPathGuard", "T1SafeRegenerable", "DirectDelete", "QuarantineVault", "SHA-256"];
+        ["DP1", "DP6", "Wave-0", "RulePackEvaluator", "UnifiedPathGuard", "T1SafeRegenerable", "DirectDelete", "RecycleBin", "SHA-256"];
 
     private static readonly string[] ChineseCacheKeywords =
         ["缓存", "日志", "临时", "产物", "更新", "存储", "安装包"];
@@ -574,7 +574,7 @@ public sealed class SemanticDiskAggregator
     {
         var first = group[0];
         var rule = first.Match!.Rule;
-        string[] paths = ReviewSignatureCodec.NormalizeAndSortPaths(group.SelectMany(p => p.Targets.Select(t => t.Path))
+        string[] paths = ReviewTargetIdentity.NormalizeAndSortPaths(group.SelectMany(p => p.Targets.Select(t => t.Path))
             .Where(p => ExecutionPathFence.EvaluateStaticHardFence(p) is null)).ToArray();
         if (paths.Length == 0) return null;
 
@@ -609,17 +609,17 @@ public sealed class SemanticDiskAggregator
             : $"符合本地「{title}」规则，共包含 {group.Count} 处缓存目录。";
 
         string options = ReviewTargetIdentity.CaptureOptions(paths);
-        var signature = ReviewSignatureCodec.Compute(scanId, ExecutorAction.DirectDelete, paths, actionOptionsJson: options);
-        return new DecisionCardV2(CardId: signature, ScanId: scanId, EntityId: "cache_" + signature, Title: title,
+        var cardId = scanId + ":" + rule.Id + ":" + paths[0];
+        return new DecisionCardV2(CardId: cardId, ScanId: scanId, EntityId: "cache_" + cardId, Title: title,
             EntitySubtitle: subtitle, Tier: RiskTier.T1SafeRegenerable, TargetPaths: paths, TotalAllocatedBytes: totalBytes,
-            ExclusiveFreeableBytes: exclusive, ReclaimableNowBytes: exclusive ?? 0, ReclaimableAfterPurgeBytes: 0,
+            ExclusiveFreeableBytes: exclusive, ReclaimableNowBytes: 0, ReclaimableAfterPurgeBytes: exclusive ?? 0,
             HardlinkSharedBytes: sharedBytes, CloudPlaceholderBytes: 0, LifecycleStatus: EntityLifecycleStatus.StandaloneDataset,
             EvidenceBullets: [bullet], RelatedEdges: [], DeleteConsequenceSummary: impact,
             RecreationCostSummary: cost, UncertaintyDisclosure: exclusive.HasValue ? null : "部分文件的链接数量未知，实际释放空间待确认。",
-            RecommendedAction: ExecutorAction.DirectDelete,
-            AvailableActions: [new(ExecutorAction.DirectDelete, "直接删除", true, exclusive ?? 0, 0, null, impact),
-                new(ExecutorAction.SkipAndRememberKeep, "保留", false, 0, 0, null, "保留这些文件。")],
-            IsSelectedInBasket: false, IsDeterministicOfflineRule: true, SourceRuleId: rule.Id, ReviewSignature: signature,
+            RecommendedAction: ExecutorAction.RecycleBin,
+            AvailableActions: [new(ExecutorAction.RecycleBin, "移入回收站", true, 0, exclusive ?? 0, impact),
+                new(ExecutorAction.SkipAndRememberKeep, "保留", false, 0, 0, "保留这些文件。")],
+            IsSelectedInBasket: false, IsDeterministicOfflineRule: true, SourceRuleId: rule.Id,
             PassedRedTeamReview: true, ActionOptionsJson: options);
     }
 

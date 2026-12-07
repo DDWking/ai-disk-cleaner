@@ -177,7 +177,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: invalidReason,
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         // 1. CFAPI / OneDrive cloud placeholder check (MUST run before generic reparse point check
@@ -192,7 +192,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: "Cloud placeholder (OneDrive/CFAPI) blocked to prevent cloud-synced deletion and hydration.",
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         // 2. Reparse point / junction / symlink check (exempting non-cloud WOF-compressed regular files).
@@ -206,7 +206,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: "Path resides under a reparse point / junction / symlink ancestor; traversal and deletion blocked.",
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         if (IsBlockedReparsePoint(fileAttributes, reparseTag))
@@ -219,7 +219,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: "Target is a non-WOF reparse point (junction, symlink, or mount point); blocked against link escape.",
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         // 3. Drive root (e.g. C:\, D:\) -> BlockDeleteOnly (must penetrate children).
@@ -245,7 +245,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: $"Special managed bucket '{topSegment}' must only be managed via dedicated OS/Vault APIs.",
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         // 5. BlockSubtree: secrets, credentials, DPAPI, browser auth DBs, and IM chat databases (Tier4HardDeny).
@@ -259,7 +259,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: secretReason,
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         // 6. BlockSubtree: OS critical subtrees & NTFS root metadata (T4SystemHardStop).
@@ -273,7 +273,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
                 Reason: systemReason,
                 CanPenetrateChildren: false,
                 CanDirectDelete: false,
-                CanQuarantine: false);
+                CanRecycle: false);
         }
 
         // 7. BlockDeleteOnly containers (cannot delete/quarantine container whole, MUST penetrate children).
@@ -291,7 +291,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
             Reason: "Path is allowed for rule evaluation and tier-gated handling.",
             CanPenetrateChildren: true,
             CanDirectDelete: true,
-            CanQuarantine: true);
+            CanRecycle: true);
     }
 
     public static bool IsCloudPlaceholder(uint fileAttributes, uint reparseTag)
@@ -402,7 +402,7 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
 
         try
         {
-            normalized = ReviewSignatureCodec.NormalizeCanonicalPath(trimmed);
+            normalized = ReviewTargetIdentity.NormalizeCanonicalPath(trimmed);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -675,6 +675,6 @@ public sealed class UnifiedPathGuard : IUnifiedPathGuard
             Reason: reason,
             CanPenetrateChildren: true,
             CanDirectDelete: false,
-            CanQuarantine: false);
+            CanRecycle: false);
     }
 }

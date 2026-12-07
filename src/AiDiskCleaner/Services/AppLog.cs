@@ -119,7 +119,9 @@ public static class AppLog
 
     static readonly object Gate = new();
 
-    public static string DirectoryPath => Path.Combine(
+    internal static string? OverrideDirectory { get; set; }
+
+    public static string DirectoryPath => OverrideDirectory ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DashaoHuo");
 

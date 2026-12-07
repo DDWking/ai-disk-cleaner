@@ -149,29 +149,29 @@ public sealed record CleanupConfirmItem(
     string PrimaryPath,
     string ActionBadgeText,
     string SizeText,
-    bool IsSafeDirectDelete);
+    bool IsSafeClean);
 
 public sealed record CleanupConfirmSummary(
     int TotalCount,
-    int DirectDeleteCount,
-    int QuarantineCount,
-    long ReclaimNowBytes,
-    long QuarantineBytes,
+    int SafeCount,
+    int ReviewCount,
+    long SafeBytes,
+    long ReviewBytes,
     IReadOnlyList<string> PreviewTitles,
     string HeadlineText,
     string DetailText,
     string TotalReclaimText = "",
-    string DirectBreakdownText = "",
-    string QuarantineBreakdownText = "",
+    string SafeBreakdownText = "",
+    string ReviewBreakdownText = "",
     IReadOnlyList<CleanupConfirmItem>? PreviewItems = null);
 
 public sealed record CleanupOutcomeBanner(
     int SucceededCount,
-    int QuarantinedCount,
+    int RecycledCount,
     int LockedOrSkippedCount,
     int FailedCount,
     long MeasuredReclaimedNowBytes,
-    long MovedToQuarantineBytes,
+    long MovedToRecycleBinBytes,
     string HeadlineText,
     IReadOnlyList<string> DetailLines);
 

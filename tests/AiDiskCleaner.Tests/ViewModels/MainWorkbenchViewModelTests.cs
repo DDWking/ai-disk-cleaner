@@ -32,7 +32,7 @@ public sealed class MainWorkbenchViewModelTests
     [Fact]
     public async Task Filters_search_and_selection_counts_follow_view_model_state()
     {
-        using var harness = new Harness(configured: false, cards: [Harness.MakeCard("safe", ExecutorAction.DirectDelete), Harness.MakeCard("review", ExecutorAction.QuarantineVault, RiskTier.T2ReviewConfirm)]);
+        using var harness = new Harness(configured: false, cards: [Harness.MakeCard("safe", ExecutorAction.RecycleBin), Harness.MakeCard("review", ExecutorAction.RecycleBin, RiskTier.T2ReviewConfirm)]);
         harness.ExecuteScan();
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
 
@@ -52,7 +52,7 @@ public sealed class MainWorkbenchViewModelTests
     [Fact]
     public async Task Analyzer_stream_adds_approved_card_and_removes_revoked_card()
     {
-        var candidate = Harness.MakeCard("candidate", ExecutorAction.QuarantineVault, RiskTier.T2ReviewConfirm);
+        var candidate = Harness.MakeCard("candidate", ExecutorAction.RecycleBin, RiskTier.T2ReviewConfirm);
         var analyzer = new FakeAnalyzer(async (_, _, _, writer, ct) =>
         {
             await writer!.WriteAsync(new AgentUiEvent(AgentUiEventKind.CardApprovedByReviewer, "session", "已复核", candidate), ct);
@@ -76,7 +76,7 @@ public sealed class MainWorkbenchViewModelTests
     public async Task Repeated_ai_analysis_clears_obsolete_approvals_when_second_round_retains_target()
     {
         int round = 0;
-        var aiCard = Harness.MakeCard("ai-round1", ExecutorAction.DirectDelete, bytes: 80, isOfflineRule: false);
+        var aiCard = Harness.MakeCard("ai-round1", ExecutorAction.RecycleBin, bytes: 80, isOfflineRule: false);
         var analyzer = new FakeAnalyzer((_, _, _, _, _) =>
         {
             round++;
@@ -86,7 +86,7 @@ public sealed class MainWorkbenchViewModelTests
                     [new KeptTrustItem("X:\\Cache\\ai-round1.tmp", "ai-round1.tmp", 80, "第二轮保留", "AI 复核", DateTimeOffset.UtcNow)],
                     [], UnifiedTokenUsage.Zero, 1, 1, 1, 0, 0));
         });
-        var offlineCard = Harness.MakeCard("offline-1", ExecutorAction.DirectDelete, bytes: 100, isOfflineRule: true);
+        var offlineCard = Harness.MakeCard("offline-1", ExecutorAction.RecycleBin, bytes: 100, isOfflineRule: true);
         using var harness = new Harness(configured: true, cards: [offlineCard], analyzer: analyzer);
         harness.ExecuteScan();
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
@@ -172,8 +172,7 @@ public sealed class MainWorkbenchViewModelTests
         var order = Assert.Single(harness.Executor.LastOrders);
         Assert.Equal(ExecutorAction.SkipAndRememberKeep, order.Action);
         Assert.Equal("{}", order.ActionOptionsJson);
-        Assert.Equal(ReviewSignatureCodec.Compute(order.ScanId, ExecutorAction.SkipAndRememberKeep,
-            order.SelectedSubsetPaths, actionOptionsJson: "{}"), order.ReviewSignature);
+        Assert.True(ReviewTargetIdentity.ValidateSelection(order.ScanId, order.ApprovedCanonicalPaths, order.SelectedSubsetPaths));
         Assert.Empty(harness.ViewModel.FilteredItems);
         var kept = Assert.Single(harness.ViewModel.FilteredKeptItems);
         Assert.True(kept.IsUserPersistedKeep);
@@ -211,7 +210,6 @@ public sealed class MainWorkbenchViewModelTests
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.Executor.Calls == 1);
 
         var order = Assert.Single(harness.Executor.LastOrders);
-        Assert.Equal(item.Card.ReviewSignature, order.ReviewSignature);
         Assert.Equal(item.Card.ActionOptionsJson, order.ActionOptionsJson);
         Assert.Equal(item.Card.TargetPaths, order.ApprovedCanonicalPaths);
         Assert.Equal(item.Card.TargetPaths, order.SelectedSubsetPaths);
@@ -304,7 +302,7 @@ public sealed class MainWorkbenchViewModelTests
         var paused = new PausedSynchronizationContext();
         var releaseAnalyzer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var harness = new Harness(configured: true,
-            cards: [Harness.MakeCard("safe", ExecutorAction.DirectDelete)],
+            cards: [Harness.MakeCard("safe", ExecutorAction.RecycleBin)],
             analyzer: new FakeAnalyzer(async (_, _, _, _, _) =>
             {
                 await releaseAnalyzer.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -396,7 +394,7 @@ public sealed class MainWorkbenchViewModelTests
     [Fact]
     public async Task Storage_zone_ratios_are_clamped_and_leave_free_space_ratio_intact()
     {
-        var result = Harness.MakeAggregation([Harness.MakeCard("safe", ExecutorAction.DirectDelete)],
+        var result = Harness.MakeAggregation([Harness.MakeCard("safe", ExecutorAction.RecycleBin)],
             new ZoneAccountingSummary(900, 900, 900, 900, 100));
         using var harness = new Harness(configured: false, aggregation: result);
         harness.ExecuteScan();
@@ -416,7 +414,7 @@ public sealed class MainWorkbenchViewModelTests
     [Fact]
     public async Task Scan_does_not_auto_start_ai_and_explicit_ai_button_runs_or_prompts_config()
     {
-        var aiCard = Harness.MakeCard("ai-one", ExecutorAction.QuarantineVault, RiskTier.T2ReviewConfirm);
+        var aiCard = Harness.MakeCard("ai-one", ExecutorAction.RecycleBin, RiskTier.T2ReviewConfirm);
         using var unconfigured = new Harness(configured: false, analyzer: new FakeAnalyzer((_, _, _, _, _) =>
             Task.FromResult(new FastAiAnalysisResult("scan-1", [aiCard], [], [], UnifiedTokenUsage.Zero, 1, 1, 1, 0, 0))));
         unconfigured.ExecuteScan();
@@ -449,7 +447,7 @@ public sealed class MainWorkbenchViewModelTests
         var unit = new SemanticUnit("u1", DiskZoneKind.Zone2SemanticAiCandidate, SemanticUnitDomain.UserCustomAndLargeFiles,
             "Work", "X:\\Work", ["X:\\Work"], ["VOL-X"], 995, 995, 0, 0, EntityLifecycleStatus.StandaloneDataset, null, [], dummyDossier);
         var coverage = new AggregationCoverageMetrics(1000, 995, 5, 0.995, 5L * 1024 * 1024, 15, 12, 1);
-        var agg = new SemanticAggregationResult("scan-1", accounting, [Harness.MakeCard("safe", ExecutorAction.DirectDelete)],
+        var agg = new SemanticAggregationResult("scan-1", accounting, [Harness.MakeCard("safe", ExecutorAction.RecycleBin)],
             [], [unit], [], [], string.Empty, 15, 3, coverage);
 
         string? seenPlanProgress = null;
@@ -487,9 +485,9 @@ public sealed class MainWorkbenchViewModelTests
     [Fact]
     public async Task FilteredItems_sort_descending_by_size_and_tri_state_select_all_toggles_cleanly()
     {
-        var small = Harness.MakeCard("a-small", ExecutorAction.DirectDelete, bytes: 100);
-        var large = Harness.MakeCard("z-large", ExecutorAction.DirectDelete, bytes: 5000);
-        var mid = Harness.MakeCard("m-mid", ExecutorAction.DirectDelete, bytes: 900);
+        var small = Harness.MakeCard("a-small", ExecutorAction.RecycleBin, bytes: 100);
+        var large = Harness.MakeCard("z-large", ExecutorAction.RecycleBin, bytes: 5000);
+        var mid = Harness.MakeCard("m-mid", ExecutorAction.RecycleBin, bytes: 900);
         using var harness = new Harness(configured: false, cards: [small, large, mid]);
         harness.ExecuteScan();
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
@@ -612,7 +610,8 @@ public sealed class MainWorkbenchViewModelTests
         public Harness(bool configured, IReadOnlyList<DecisionCardV2>? cards = null, FakeAnalyzer? analyzer = null,
             SemanticAggregationResult? aggregation = null, bool blockScan = false, bool isElevated = true,
             Func<(bool Ok, string? Error)>? restartAsAdmin = null, ElevationMode? elevationMode = null,
-            Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>>? scanOverride = null)
+            Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>>? scanOverride = null,
+            Action? openRecycleBin = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -620,14 +619,13 @@ public sealed class MainWorkbenchViewModelTests
             if (configured) Assert.True(modelStore.Save(new SingleModelConfig("https://offline.invalid", "", "offline-model"), out _));
             Analyzer = analyzer ?? new FakeAnalyzer((_, _, _, _, _) => Task.FromResult(EmptyAnalysis("scan-1")));
             Executor = new FakeExecutor();
-            Vault = new FakeVault();
-            _aggregation = aggregation ?? MakeAggregation(cards ?? [MakeCard("safe", ExecutorAction.DirectDelete)]);
+            _aggregation = aggregation ?? MakeAggregation(cards ?? [MakeCard("safe", ExecutorAction.RecycleBin)]);
             _scanResult = MakeScan();
             _blockScan = blockScan;
             _scan = scanOverride ?? ScanAsync;
             ViewModel = new MainWorkbenchViewModel(_scan, CollectAnchorsAsync,
                 (scanId, _, _, _, _, _) => Task.FromResult(_aggregation with { ScanId = scanId }),
-                Analyzer, Executor, Vault, Catalog, modelStore, new FakeLlm(), new FakeDispatcher(),
+                Analyzer, Executor, Catalog, modelStore, new FakeLlm(), new FakeDispatcher(),
                 () =>
                 [
                     new DriveOptionItem("X:\\", "测试磁盘", "测试", 1000, 600, "", 0.4),
@@ -635,14 +633,14 @@ public sealed class MainWorkbenchViewModelTests
                 ],
                 _ => { }, _ => new RevealResult(RevealKind.OpenedDirectory, "", ""), () => false, _ => { },
                 () => isElevated, restartAsAdmin,
-                elevationModeProvider: elevationMode is { } m ? () => m : null);
+                elevationModeProvider: elevationMode is { } m ? () => m : null,
+                openRecycleBin: openRecycleBin ?? (() => { }));
         }
 
         public MainWorkbenchViewModel ViewModel { get; }
         public SqliteCatalogStore Catalog { get; }
         public FakeAnalyzer Analyzer { get; }
         public FakeExecutor Executor { get; }
-        public FakeVault Vault { get; }
         public int ScanCalls => Volatile.Read(ref _scanCalls);
         public int AnchorCalls => Volatile.Read(ref _anchorCalls);
         public TaskCompletionSource ScanStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -701,10 +699,10 @@ public sealed class MainWorkbenchViewModelTests
             string path = $"X:\\Cache\\{id}.tmp";
             var options = "{\"identity\":\"test\"}";
             return new DecisionCardV2(id, "scan-1", id, id, "测试项目", tier, [path], bytes, bytes,
-                action == ExecutorAction.DirectDelete ? bytes : 0, action == ExecutorAction.DirectDelete ? 0 : bytes, 0, 0,
+                0, bytes, 0, 0,
                 EntityLifecycleStatus.OrphanLeftover, ["合成证据"], [], "删除后可重新生成。", "可再次下载。", null,
-                action, [new DecisionCardActionOption(action, "处理", true, bytes, 0, null, "")], false, isOfflineRule,
-                "test-rule", ReviewSignatureCodec.Compute("scan-1", action, [path], actionOptionsJson: options), true,
+                action, [new DecisionCardActionOption(action, "处理", true, bytes, 0, "")], false, isOfflineRule,
+                "test-rule", true,
                 "已核对。", options);
         }
 
@@ -783,18 +781,6 @@ public sealed class MainWorkbenchViewModelTests
         }
     }
 
-    private sealed class FakeVault : IQuarantineVaultService
-    {
-        public string Name => "fake";
-        public Task<QuarantineEntryRecord> MoveToQuarantineAsync(string originalPath, string transactionId, ExecutorAction originAction, string reviewSignature, CancellationToken ct)
-            => throw new NotSupportedException();
-        public Task<bool> RestoreFromQuarantineAsync(string transactionId, string itemHash, CancellationToken ct) => Task.FromResult(true);
-        public Task<long> PurgeExpiredOrSelectedAsync(IReadOnlyList<(string TransactionId, string ItemHash)>? targets, bool purgeAllExpired, CancellationToken ct)
-            => Task.FromResult(0L);
-        public Task<IReadOnlyList<QuarantineEntryRecord>> ListActiveEntriesAsync(string? driveLetter, CancellationToken ct)
-            => Task.FromResult<IReadOnlyList<QuarantineEntryRecord>>([]);
-        public Task<long> GetPendingQuarantineBytesAsync(string driveLetter, CancellationToken ct) => Task.FromResult(0L);
-    }
 
     private sealed class FakeLlm : IUnifiedLlmClient
     {
@@ -821,8 +807,8 @@ public sealed class MainWorkbenchViewModelTests
     [Fact]
     public async Task RequestCleanup_populates_full_preview_items_paths_and_breakdown()
     {
-        var safeCard = Harness.MakeCard("safe-1", ExecutorAction.DirectDelete, RiskTier.T1SafeRegenerable, 1024);
-        var reviewCard = Harness.MakeCard("rev-1", ExecutorAction.QuarantineVault, RiskTier.T2ReviewConfirm, 2048);
+        var safeCard = Harness.MakeCard("safe-1", ExecutorAction.RecycleBin, RiskTier.T1SafeRegenerable, 1024);
+        var reviewCard = Harness.MakeCard("rev-1", ExecutorAction.RecycleBin, RiskTier.T2ReviewConfirm, 2048);
         using var harness = new Harness(configured: false, cards: [safeCard, reviewCard]);
         harness.ExecuteScan();
         await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ViewModel.AllCount == 2);
@@ -834,16 +820,62 @@ public sealed class MainWorkbenchViewModelTests
         Assert.NotNull(harness.ViewModel.PendingConfirmSummary);
         var summary = harness.ViewModel.PendingConfirmSummary!;
         Assert.Equal(2, summary.TotalCount);
-        Assert.Equal(1, summary.DirectDeleteCount);
-        Assert.Equal(1, summary.QuarantineCount);
-        Assert.Equal(1024, summary.ReclaimNowBytes);
-        Assert.Equal(2048, summary.QuarantineBytes);
-        Assert.Contains("1", summary.DirectBreakdownText);
-        Assert.Contains("1", summary.QuarantineBreakdownText);
+        Assert.Equal(1, summary.SafeCount);
+        Assert.Equal(1, summary.ReviewCount);
+        Assert.Equal(1024, summary.SafeBytes);
+        Assert.Equal(2048, summary.ReviewBytes);
+        Assert.Contains("1", summary.SafeBreakdownText);
+        Assert.Contains("1", summary.ReviewBreakdownText);
         Assert.NotNull(summary.PreviewItems);
         Assert.Equal(2, summary.PreviewItems!.Count);
-        Assert.Contains(summary.PreviewItems, i => i.Title == "safe-1" && i.IsSafeDirectDelete && i.PrimaryPath.Contains("safe-1.tmp"));
-        Assert.Contains(summary.PreviewItems, i => i.Title == "rev-1" && !i.IsSafeDirectDelete && i.PrimaryPath.Contains("rev-1.tmp"));
+        Assert.Contains(summary.PreviewItems, i => i.Title == "safe-1" && i.IsSafeClean && i.PrimaryPath.Contains("safe-1.tmp"));
+        Assert.Contains(summary.PreviewItems, i => i.Title == "rev-1" && !i.IsSafeClean && i.PrimaryPath.Contains("rev-1.tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EveryConfirmationResetsPermanentDeleteAndDispatchesOnlyExplicitChoice(bool permanent)
+    {
+        int opens = 0;
+        using var harness = new Harness(configured: false, openRecycleBin: () => opens++);
+        harness.ExecuteScan();
+        await harness.WaitForAsync(() => !harness.ViewModel.IsBusy && harness.ScanCalls == 1);
+        var vm = harness.ViewModel;
+        var notifications = new List<string?>();
+        vm.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        Assert.False(vm.BypassRecycleBinPermanentDelete);
+        vm.SelectAllSafeCommand.Execute(null);
+        vm.BypassRecycleBinPermanentDelete = true;
+        vm.RequestCleanupCommand.Execute(null);
+        Assert.False(vm.BypassRecycleBinPermanentDelete);
+        Assert.Equal("移入回收站", vm.ConfirmCleanupButtonText);
+        Assert.Contains("可随时在回收站中还原", vm.ConfirmDestinationText);
+        Assert.Contains(nameof(vm.ConfirmDestinationText), notifications);
+        vm.BypassRecycleBinPermanentDelete = true;
+        vm.CancelConfirmCommand.Execute(null);
+        vm.RequestCleanupCommand.Execute(null);
+        Assert.False(vm.BypassRecycleBinPermanentDelete);
+        notifications.Clear();
+        vm.BypassRecycleBinPermanentDelete = permanent;
+        Assert.Equal(permanent ? "确认永久删除" : "移入回收站", vm.ConfirmCleanupButtonText);
+        if (permanent)
+        {
+            Assert.Contains(nameof(vm.ConfirmCleanupButtonText), notifications);
+            Assert.Contains(nameof(vm.ConfirmDestinationText), notifications);
+            Assert.Contains("将永久删除", vm.ConfirmDestinationText);
+            Assert.DoesNotContain("可随时在回收站中还原", vm.ConfirmDestinationText);
+        }
+        else Assert.Contains("可随时在回收站中还原", vm.ConfirmDestinationText);
+        harness.Executor.ReportFactory = orders => Harness.Report(orders, CleanupDisposition.Executed);
+        Harness.Execute(vm.ConfirmCleanupCommand);
+        await harness.WaitForAsync(() => !vm.IsBusy && harness.Executor.Calls == 1);
+        var order = Assert.Single(harness.Executor.LastOrders);
+        Assert.Equal(permanent ? ExecutorAction.DirectDelete : ExecutorAction.RecycleBin, order.Action);
+        Assert.True(ReviewTargetIdentity.ValidateSelection(order.ScanId, order.ApprovedCanonicalPaths, order.SelectedSubsetPaths));
+        Assert.Equal(permanent ? 0 : 1, vm.LastCleanupBanner!.RecycledCount);
+        vm.OpenRecycleBinCommand.Execute(null);
+        Assert.Equal(1, opens);
     }
 
     [Fact]
@@ -919,12 +951,12 @@ public sealed class MainWorkbenchViewModelTests
             EntityLifecycleStatus.OrphanLeftover,
             ["删除后可重新生成", "来自缓存目录", "来自缓存目录"],
             [], "删除后可重新生成。", "重新登录恢复。", null,
-            ExecutorAction.QuarantineVault,
-            [new DecisionCardActionOption(ExecutorAction.QuarantineVault, "隔离", true, 0, 4096, null, "")],
-            false, false, "ai", null, true, "符合复核标准。", "{}");
+            ExecutorAction.RecycleBin,
+            [new DecisionCardActionOption(ExecutorAction.RecycleBin, "移入回收站", true, 0, 4096, "")],
+            false, false, "ai", true, "符合复核标准。", "{}");
         var item = new WorkbenchItemViewModel(raw);
         Assert.False(item.HasDistinctReviewerNote);
         Assert.Equal(["来自缓存目录"], item.DistinctEvidenceBullets);
-        Assert.Equal("卡片标题 同卷隔离 7 天 4 KB", item.ToString());
+        Assert.Equal("卡片标题 待确认 4 KB", item.ToString());
     }
 }

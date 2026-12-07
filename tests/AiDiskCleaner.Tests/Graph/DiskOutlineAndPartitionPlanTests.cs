@@ -501,7 +501,7 @@ public sealed class DiskOutlineAndPartitionPlanTests
 
     private static DecisionCardV2 Card(string path) => new("offline", "scan", "entity", "缓存", "", RiskTier.T1SafeRegenerable,
         [path], 0, 0, 0, 0, 0, 0, EntityLifecycleStatus.StandaloneDataset, [], [], "", "", null,
-        ExecutorAction.DirectDelete, [], false, true, "test-rule", null, true);
+        ExecutorAction.RecycleBin, [], false, true, "test-rule", true);
 
     private static void AssertUnchanged(SemanticUnit original, AppliedPartitionPlanResult result)
     {
@@ -520,7 +520,7 @@ public sealed class DiskOutlineAndPartitionPlanTests
         var paths = children.SelectMany(u => u.MemberPaths).ToArray();
         for (int i = 0; i < paths.Length; i++)
             for (int j = 0; j < paths.Length; j++)
-                if (i != j) Assert.False(ReviewSignatureCodec.IsStrictOrEqualPathSubset([paths[i]], [paths[j]]), $"Overlapping members: {paths[i]}, {paths[j]}");
+                if (i != j) Assert.False(ReviewTargetIdentity.IsStrictOrEqualPathSubset([paths[i]], [paths[j]]), $"Overlapping members: {paths[i]}, {paths[j]}");
     }
 
     private static Tree SplitTree()

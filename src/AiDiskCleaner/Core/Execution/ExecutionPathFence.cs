@@ -43,7 +43,7 @@ public interface IExecutionPathFence
 /// </summary>
 public sealed class ExecutionPathFence : IExecutionPathFence
 {
-    private const string QuarantineVaultDirName = ".AiDiskCleaner.Quarantine";
+    private const string LegacyVaultDirName = ".AiDiskCleaner.Quarantine";
 
     private static readonly HashSet<string> BlockedDriveRootContainers = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -95,7 +95,7 @@ public sealed class ExecutionPathFence : IExecutionPathFence
         "Windows.old",
         "$Recycle.Bin",
         "System Volume Information",
-        QuarantineVaultDirName,
+        LegacyVaultDirName,
     };
 
     private static readonly HashSet<string> BlockedUserRootFolders = new(StringComparer.OrdinalIgnoreCase)
@@ -193,9 +193,9 @@ public sealed class ExecutionPathFence : IExecutionPathFence
             return PathFenceResult.Block(canonical, $"UnifiedPathGuard forbids DirectDelete: {verdict.Reason}");
         }
 
-        if (action == ExecutorAction.QuarantineVault && !verdict.CanQuarantine)
+        if (action == ExecutorAction.RecycleBin && !verdict.CanRecycle)
         {
-            return PathFenceResult.Block(canonical, $"UnifiedPathGuard forbids QuarantineVault: {verdict.Reason}");
+            return PathFenceResult.Block(canonical, $"UnifiedPathGuard forbids RecycleBin: {verdict.Reason}");
         }
 
         return PathFenceResult.Allow(canonical);
@@ -396,7 +396,7 @@ public sealed class ExecutionPathFence : IExecutionPathFence
 
         try
         {
-            canonical = ReviewSignatureCodec.NormalizeCanonicalPath(withoutExt);
+            canonical = ReviewTargetIdentity.NormalizeCanonicalPath(withoutExt);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

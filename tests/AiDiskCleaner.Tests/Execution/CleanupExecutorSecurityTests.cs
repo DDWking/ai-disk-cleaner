@@ -10,20 +10,15 @@ namespace AiDiskCleaner.Tests.Execution;
 public sealed partial class CleanupExecutorSecurityTests : IDisposable
 {
     private readonly string _tempRoot;
-    private readonly string _vaultRoot;
     private readonly SqliteCatalogStore _store;
-    private readonly QuarantineVaultService _vault;
 
     public CleanupExecutorSecurityTests()
     {
         _tempRoot = Path.Combine(Path.GetTempPath(), "AiDiskCleaner_T4Exec_" + Guid.NewGuid().ToString("N"));
-        _vaultRoot = Path.Combine(_tempRoot, "Vault");
         Directory.CreateDirectory(_tempRoot);
-        Directory.CreateDirectory(_vaultRoot);
 
         _store = new SqliteCatalogStore(Path.Combine(_tempRoot, "catalog.db"));
         _store.InitializeSchema();
-        _vault = new QuarantineVaultService(_store, vaultRootOverride: _vaultRoot);
     }
 
     public void Dispose()
@@ -33,43 +28,6 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         {
             SafeFileOperations.SafeDeleteNoReparse(_tempRoot);
         }
-    }
-
-    [Fact]
-    public async Task Gate1_TamperedActionFromQuarantineToDirectDelete_RejectedInvalidSignature_ZeroMutation()
-    {
-        var targetFile = Path.Combine(_tempRoot, "important_cache.dat");
-        await File.WriteAllTextAsync(targetFile, "must-survive-tamper");
-
-        // Signed specifically for QuarantineVault
-        var sig = ReviewSignatureCodec.Compute(
-            "scan_gate1",
-            ExecutorAction.QuarantineVault,
-            new[] { targetFile });
-
-        // Attacker mutates Action -> DirectDelete without changing signature
-        var tamperedOrder = new SignedCleanupOrder(
-            OrderId: "ord_tamper_1",
-            ScanId: "scan_gate1",
-            CardId: "card_1",
-            Action: ExecutorAction.DirectDelete,
-            ApprovedCanonicalPaths: new[] { targetFile },
-            SelectedSubsetPaths: new[] { targetFile },
-            CanonicalCommand: null,
-            ActionOptionsJson: "{}",
-            ReviewSignature: sig,
-            EstimatedBytes: 100);
-
-        var executor = new V4CleanupExecutor(_store, _vault);
-        var report = await executor.ExecuteOrdersAsync(new[] { tamperedOrder }, dryRunOnly: false, progress: null, CancellationToken.None);
-
-        Assert.Single(report.ItemOutcomes);
-        Assert.Equal(CleanupDisposition.RejectedInvalidSignature, report.ItemOutcomes[0].Disposition);
-        Assert.True(File.Exists(targetFile));
-        Assert.Equal("must-survive-tamper", await File.ReadAllTextAsync(targetFile));
-
-        // Verify audit_log captured the rejected attempt
-        Assert.Equal(1, CountAuditRows("RejectedInvalidSignature"));
     }
 
     [Fact]
@@ -91,7 +49,6 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
 
         var approved = new[] { fileA, fileB };
         var options = ReviewTargetIdentity.CaptureOptions(approved);
-        var sig = ReviewSignatureCodec.Compute("scan_gate2", ExecutorAction.DirectDelete, approved, null, options);
 
         // 1. Scope expansion attempt -> RejectedScopeExpansion, nothing deleted
         var expandedOrder = new SignedCleanupOrder(
@@ -101,12 +58,10 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
             Action: ExecutorAction.DirectDelete,
             ApprovedCanonicalPaths: approved,
             SelectedSubsetPaths: new[] { fileA, fileOutside },
-            CanonicalCommand: null,
             ActionOptionsJson: options,
-            ReviewSignature: sig,
             EstimatedBytes: 100);
 
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var executor = new V4CleanupExecutor(_store);
         var expandReport = await executor.ExecuteOrdersAsync(new[] { expandedOrder }, dryRunOnly: false, progress: null, CancellationToken.None);
 
         Assert.All(expandReport.ItemOutcomes, o => Assert.Equal(CleanupDisposition.RejectedScopeExpansion, o.Disposition));
@@ -121,9 +76,7 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
             Action: ExecutorAction.DirectDelete,
             ApprovedCanonicalPaths: approved,
             SelectedSubsetPaths: new[] { fileA },
-            CanonicalCommand: null,
             ActionOptionsJson: options,
-            ReviewSignature: sig,
             EstimatedBytes: 3);
 
         var shrinkReport = await executor.ExecuteOrdersAsync(new[] { shrunkOrder }, dryRunOnly: false, progress: null, CancellationToken.None);
@@ -149,17 +102,16 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         await File.WriteAllTextAsync(normalCacheFile, "deletable");
 
         var junctionPath = Path.Combine(parentDir, "link_escape");
-        QuarantineVaultTests.CreateJunction(junctionPath, preciousDir);
+        RetainedHandleRegressionTests.CreateJunction(junctionPath, preciousDir);
 
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var executor = new V4CleanupExecutor(_store);
 
         // Case A: Attempting to delete a file THROUGH an ancestor junction -> Gate 3 blocks!
         var throughJunctionTarget = Path.Combine(junctionPath, "secret.txt");
-        var sigA = ReviewSignatureCodec.Compute("scan_junc", ExecutorAction.DirectDelete, new[] { throughJunctionTarget });
         var orderA = new SignedCleanupOrder(
             "ord_junc_ancestor", "scan_junc", "card_a", ExecutorAction.DirectDelete,
             new[] { throughJunctionTarget }, new[] { throughJunctionTarget },
-            null, "{}", sigA, 100);
+            "{}", 100);
 
         var reportA = await executor.ExecuteOrdersAsync(new[] { orderA }, dryRunOnly: false, progress: null, CancellationToken.None);
         Assert.Single(reportA.ItemOutcomes);
@@ -167,11 +119,10 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         Assert.True(File.Exists(preciousSecret));
 
         // Case B: Attempting to delete the junction itself directly -> Gate 3 blocks!
-        var sigB = ReviewSignatureCodec.Compute("scan_junc", ExecutorAction.DirectDelete, new[] { junctionPath });
         var orderB = new SignedCleanupOrder(
             "ord_junc_self", "scan_junc", "card_b", ExecutorAction.DirectDelete,
             new[] { junctionPath }, new[] { junctionPath },
-            null, "{}", sigB, 100);
+            "{}", 100);
 
         var reportB = await executor.ExecuteOrdersAsync(new[] { orderB }, dryRunOnly: false, progress: null, CancellationToken.None);
         Assert.Single(reportB.ItemOutcomes);
@@ -181,11 +132,10 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         // Case C: DirectDelete of normal parent directory containing child junction -> deletes parent & cache.tmp,
         // unlinks junction ONLY, and NEVER deletes files inside junction target!
         var parentOptions = ReviewTargetIdentity.CaptureOptions(new[] { parentDir });
-        var sigC = ReviewSignatureCodec.Compute("scan_junc", ExecutorAction.DirectDelete, new[] { parentDir }, null, parentOptions);
         var orderC = new SignedCleanupOrder(
             "ord_junc_parent", "scan_junc", "card_c", ExecutorAction.DirectDelete,
             new[] { parentDir }, new[] { parentDir },
-            null, parentOptions, sigC, 100);
+            parentOptions, 100);
 
         var reportC = await executor.ExecuteOrdersAsync(new[] { orderC }, dryRunOnly: false, progress: null, CancellationToken.None);
         Assert.Single(reportC.ItemOutcomes);
@@ -232,13 +182,12 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
             Assert.NotEmpty(dirLock.LockingProcesses);
 
             var options = ReviewTargetIdentity.CaptureOptions(new[] { lockedDir });
-            var sig = ReviewSignatureCodec.Compute("scan_lock", ExecutorAction.DirectDelete, new[] { lockedDir }, null, options);
             var order = new SignedCleanupOrder(
                 "ord_locked", "scan_lock", "card_locked", ExecutorAction.DirectDelete,
                 new[] { lockedDir }, new[] { lockedDir },
-                null, options, sig, 1024);
+                options, 1024);
 
-            var executor = new V4CleanupExecutor(_store, _vault);
+            var executor = new V4CleanupExecutor(_store);
             var report = await executor.ExecuteOrdersAsync(new[] { order }, dryRunOnly: false, progress: null, CancellationToken.None);
 
             Assert.Single(report.ItemOutcomes);
@@ -259,21 +208,19 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         await File.WriteAllTextAsync(sampleFile, "recycle-item");
 
         var recycleOptions = ReviewTargetIdentity.CaptureOptions(new[] { sampleFile });
-        var recycleSig = ReviewSignatureCodec.Compute("scan_g5", ExecutorAction.RecycleBin, new[] { sampleFile }, null, recycleOptions);
         var recycleOrder = new SignedCleanupOrder(
             "ord_recycle", "scan_g5", "card_r1", ExecutorAction.RecycleBin,
             new[] { sampleFile }, new[] { sampleFile },
-            null, recycleOptions, recycleSig, 12);
+            recycleOptions, 12);
 
         const string recycleBinPath = @"C:\$Recycle.Bin";
-        var purgeSig = ReviewSignatureCodec.Compute("scan_g5", ExecutorAction.DirectDelete, new[] { recycleBinPath });
         var purgeOrder = new SignedCleanupOrder(
             "ord_purge_bin", "scan_g5", "card_r2", ExecutorAction.DirectDelete,
             new[] { recycleBinPath }, new[] { recycleBinPath },
-            null, "{}", purgeSig, 0);
+            "{}", 0);
 
         var fakeRecycle = new FakeRecycleBinService();
-        var executor = new V4CleanupExecutor(_store, _vault, recycleBinService: fakeRecycle);
+        var executor = new V4CleanupExecutor(_store, recycleBinService: fakeRecycle);
         var report = await executor.ExecuteOrdersAsync(
             new[] { recycleOrder, purgeOrder },
             dryRunOnly: false,
@@ -284,138 +231,7 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         Assert.Equal(CleanupDisposition.Executed, report.ItemOutcomes[0].Disposition);
         Assert.Single(fakeRecycle.RecycledPaths);
         Assert.Equal(CleanupDisposition.SkippedProtected, report.ItemOutcomes[1].Disposition);
-        Assert.Contains("Gate 5", report.ItemOutcomes[1].DetailMessage, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Theory]
-    [InlineData("cmd.exe /c del /f /q C:\\temp\\x")]
-    [InlineData("powershell -Command Remove-Item C:\\temp\\x")]
-    [InlineData("npm cache clean --force && calc.exe")]
-    [InlineData("uv cache prune | findstr foo")]
-    [InlineData("dism.exe /Online /Cleanup-Image /StartComponentCleanup /ResetBase")]
-    [InlineData("go clean -modcache")]
-    public async Task NativeCommand_NonWhitelistedOrInjectionAttempt_RejectedAsSkippedProtected(string dangerousCommand)
-    {
-        var sig = ReviewSignatureCodec.Compute(
-            "scan_cmd_reject",
-            ExecutorAction.NativeCommand,
-            Array.Empty<string>(),
-            dangerousCommand,
-            "{}");
-
-        var order = new SignedCleanupOrder(
-            "ord_cmd_bad", "scan_cmd_reject", "card_cmd_bad", ExecutorAction.NativeCommand,
-            Array.Empty<string>(), Array.Empty<string>(),
-            dangerousCommand, "{}", sig, 0);
-
-        var fakeRunner = new FakeCommandRunner();
-        var executor = new V4CleanupExecutor(_store, _vault, commandRunner: fakeRunner);
-        var report = await executor.ExecuteOrdersAsync(new[] { order }, dryRunOnly: false, progress: null, CancellationToken.None);
-
-        Assert.Single(report.ItemOutcomes);
-        Assert.Equal(CleanupDisposition.SkippedProtected, report.ItemOutcomes[0].Disposition);
-        Assert.Empty(fakeRunner.ExecutedCommands);
-    }
-
-    [Fact]
-    public async Task NativeCommand_WhitelistedCommandAndCompactOsAndSkipKeepAndNativeUninstallLeftovers()
-    {
-        var fakeRunner = new FakeCommandRunner { CacheRoot = Path.Combine(_tempRoot, "uv-cache") };
-
-        // 1. Whitelisted NativeCommand
-        const string allowedCmd = "uv cache prune";
-        var cmdSig = ReviewSignatureCodec.Compute("scan_9state", ExecutorAction.NativeCommand, Array.Empty<string>(), allowedCmd, "{}");
-        var cmdOrder = new SignedCleanupOrder(
-            "ord_uv", "scan_9state", "card_uv", ExecutorAction.NativeCommand,
-            Array.Empty<string>(), Array.Empty<string>(), allowedCmd, "{}", cmdSig, 0);
-
-        // 2. CompactOs valid command
-        var compactDir = Path.Combine(_tempRoot, "CompactTarget");
-        Directory.CreateDirectory(compactDir);
-        await File.WriteAllTextAsync(Path.Combine(compactDir, "big.log"), new string('A', 4096));
-        var compactCmd = $"compact.exe /c \"/s:{compactDir}\" /i /q /exe:lzx";
-        var compactSig = ReviewSignatureCodec.Compute("scan_9state", ExecutorAction.CompactOs, new[] { compactDir }, compactCmd, "{}");
-        var compactOrder = new SignedCleanupOrder(
-            "ord_compact", "scan_9state", "card_compact", ExecutorAction.CompactOs,
-            new[] { compactDir }, new[] { compactDir }, compactCmd, "{}", compactSig, 4096);
-
-        // 3. SkipAndRememberKeep -> writes Keep row to user_decisions, 0 bytes deleted
-        var keepFile = Path.Combine(_tempRoot, "keep_forever.bin");
-        await File.WriteAllTextAsync(keepFile, "pinned-asset");
-        var keepSig = ReviewSignatureCodec.Compute("scan_9state", ExecutorAction.SkipAndRememberKeep, new[] { keepFile }, null, "{\"note\":\"Pinned by user\"}");
-        var keepOrder = new SignedCleanupOrder(
-            "ord_keep", "scan_9state", "card_keep", ExecutorAction.SkipAndRememberKeep,
-            new[] { keepFile }, new[] { keepFile }, null, "{\"note\":\"Pinned by user\"}", keepSig, 0);
-
-        // 4. NativeUninstall -> leftover directory routed EXCLUSIVELY to QuarantineVault
-        var leftoverDir = Path.Combine(_tempRoot, "UninstalledAppLeftover");
-        Directory.CreateDirectory(leftoverDir);
-        await File.WriteAllTextAsync(Path.Combine(leftoverDir, "leftover.cfg"), "residual-config");
-        var fakeUninstaller = new FakeUninstallHandler(new[] { leftoverDir });
-        var uninstallSig = ReviewSignatureCodec.Compute("scan_9state", ExecutorAction.NativeUninstall, Array.Empty<string>(), null, "{\"displayName\":\"DemoApp\"}");
-        var uninstallOrder = new SignedCleanupOrder(
-            "ord_uninst", "scan_9state", "card_uninst", ExecutorAction.NativeUninstall,
-            Array.Empty<string>(), Array.Empty<string>(), null, "{\"displayName\":\"DemoApp\"}", uninstallSig, 128);
-
-        // 5. V2-gated action -> SkippedProtected in MVP
-        var v2Sig = ReviewSignatureCodec.Compute("scan_9state", ExecutorAction.RegistryBackupClean, Array.Empty<string>(), null, "{}");
-        var v2Order = new SignedCleanupOrder(
-            "ord_v2", "scan_9state", "card_v2", ExecutorAction.RegistryBackupClean,
-            Array.Empty<string>(), Array.Empty<string>(), null, "{}", v2Sig, 0);
-
-        var executor = new V4CleanupExecutor(_store, _vault, uninstallHandler: fakeUninstaller, commandRunner: fakeRunner);
-        var report = await executor.ExecuteOrdersAsync(
-            new[] { cmdOrder, compactOrder, keepOrder, uninstallOrder, v2Order },
-            dryRunOnly: false,
-            progress: null,
-            CancellationToken.None);
-
-        Assert.Equal(3, fakeRunner.ExecutedCommands.Count);
-        Assert.True(fakeRunner.ExecutedCommands[0].IsReadOnlyProbe);
-        Assert.Equal(new[] { "cache", "dir" }, fakeRunner.ExecutedCommands[0].Arguments);
-        Assert.Equal(new[] { "cache", "prune" }, fakeRunner.ExecutedCommands[1].Arguments);
-        Assert.Contains("/exe:lzx", fakeRunner.ExecutedCommands[2].Arguments);
-
-        Assert.True(File.Exists(keepFile));
-        Assert.Equal(1, CountUserKeepDecisions());
-
-        // Verify uninstall leftover was quarantined (not permanently destroyed) and can be restored!
-        Assert.False(Directory.Exists(leftoverDir));
-        var activeQuarantine = await _vault.ListActiveEntriesAsync(null, CancellationToken.None);
-        Assert.Single(activeQuarantine);
-        Assert.Equal(ExecutorAction.NativeUninstall, activeQuarantine[0].OriginAction);
-        Assert.True(await _vault.RestoreFromQuarantineAsync(activeQuarantine[0].TransactionId, activeQuarantine[0].ItemHash, CancellationToken.None));
-        Assert.True(File.Exists(Path.Combine(leftoverDir, "leftover.cfg")));
-
-        // Verify V2 action blocked
-        Assert.Contains(report.ItemOutcomes, o => o.Action == ExecutorAction.RegistryBackupClean && o.Disposition == CleanupDisposition.SkippedProtected);
-    }
-
-    [Theory]
-    [InlineData("compact.exe /c /s:TARGET /f /exe:lzx")]
-    [InlineData("compact.exe /c /s:TARGET /exe:lzma")]
-    [InlineData("compact.exe /c /s:TARGET")]
-    [InlineData("compact.exe /u /s:TARGET")]
-    [InlineData("compact.exe /c /u /s:TARGET /exe:lzx")]
-    [InlineData("compact.exe /c /s:TARGET && whoami")]
-    public async Task CompactOs_InvalidFlagsOrAlgorithmOrInjection_RejectedAsSkippedProtected(string templateCmd)
-    {
-        var compactDir = Path.Combine(_tempRoot, "CompactBad_" + Guid.NewGuid().ToString("N")[..6]);
-        Directory.CreateDirectory(compactDir);
-        var cmd = templateCmd.Replace("TARGET", $"\"{compactDir}\"", StringComparison.Ordinal);
-
-        var sig = ReviewSignatureCodec.Compute("scan_compact_bad", ExecutorAction.CompactOs, new[] { compactDir }, cmd, "{}");
-        var order = new SignedCleanupOrder(
-            "ord_compact_bad", "scan_compact_bad", "card_cb", ExecutorAction.CompactOs,
-            new[] { compactDir }, new[] { compactDir }, cmd, "{}", sig, 0);
-
-        var fakeRunner = new FakeCommandRunner();
-        var executor = new V4CleanupExecutor(_store, _vault, commandRunner: fakeRunner);
-        var report = await executor.ExecuteOrdersAsync(new[] { order }, dryRunOnly: false, progress: null, CancellationToken.None);
-
-        Assert.Single(report.ItemOutcomes);
-        Assert.Equal(CleanupDisposition.SkippedProtected, report.ItemOutcomes[0].Disposition);
-        Assert.Empty(fakeRunner.ExecutedCommands);
+        Assert.Contains("$Recycle.Bin", report.ItemOutcomes[1].DetailMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -428,12 +244,11 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         await File.WriteAllTextAsync(keyFile, "fake-test-key-material");
 
         var options = ReviewTargetIdentity.CaptureOptions(new[] { workspace });
-        var sig = ReviewSignatureCodec.Compute("scan_desc", ExecutorAction.DirectDelete, new[] { workspace }, null, options);
         var order = new SignedCleanupOrder(
             "ord_desc", "scan_desc", "card_desc", ExecutorAction.DirectDelete,
-            new[] { workspace }, new[] { workspace }, null, options, sig, 64);
+            new[] { workspace }, new[] { workspace }, options, 64);
 
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var executor = new V4CleanupExecutor(_store);
         var report = await executor.ExecuteOrdersAsync(new[] { order }, dryRunOnly: false, progress: null, CancellationToken.None);
 
         Assert.Single(report.ItemOutcomes);
@@ -461,53 +276,23 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         await File.WriteAllTextAsync(f1, "1");
         await File.WriteAllTextAsync(f2, "2");
 
-        var executor = new V4CleanupExecutor(_store, _vault, commandRunner: new FakeCommandRunner());
+        var executor = new V4CleanupExecutor(_store);
 
         // 1. Mixed ScanId batch rejected with 0 mutation
-        var o1 = new SignedCleanupOrder("o1", "scan_A", "c1", ExecutorAction.DirectDelete, new[] { f1 }, new[] { f1 }, null, "{}",
-            ReviewSignatureCodec.Compute("scan_A", ExecutorAction.DirectDelete, new[] { f1 }), 1);
-        var o2 = new SignedCleanupOrder("o2", "scan_B", "c2", ExecutorAction.DirectDelete, new[] { f2 }, new[] { f2 }, null, "{}",
-            ReviewSignatureCodec.Compute("scan_B", ExecutorAction.DirectDelete, new[] { f2 }), 1);
+        var o1 = new SignedCleanupOrder("o1", "scan_A", "c1", ExecutorAction.DirectDelete, new[] { f1 }, new[] { f1 }, "{}", 1);
+        var o2 = new SignedCleanupOrder("o2", "scan_B", "c2", ExecutorAction.DirectDelete, new[] { f2 }, new[] { f2 }, "{}", 1);
 
         var mixedReport = await executor.ExecuteOrdersAsync(new[] { o1, o2 }, dryRunOnly: false, progress: null, CancellationToken.None);
-        Assert.All(mixedReport.ItemOutcomes, o => Assert.Equal(CleanupDisposition.RejectedInvalidSignature, o.Disposition));
+        Assert.All(mixedReport.ItemOutcomes, o => Assert.Equal(CleanupDisposition.RejectedInvalidApproval, o.Disposition));
         Assert.True(File.Exists(f1));
         Assert.True(File.Exists(f2));
 
-        // 2. Narrowed NativeCommand rejected (cannot restrict global npm/uv cache prune to a single child)
-        var cmdSig = ReviewSignatureCodec.Compute("scan_narrow", ExecutorAction.NativeCommand, new[] { _tempRoot }, "uv cache prune", "{}");
-        var narrowedCmdOrder = new SignedCleanupOrder(
-            "o_narrow", "scan_narrow", "c_n", ExecutorAction.NativeCommand,
-            new[] { _tempRoot }, new[] { f1 }, "uv cache prune", "{}", cmdSig, 0);
-        var narrowReport = await executor.ExecuteOrdersAsync(new[] { narrowedCmdOrder }, dryRunOnly: false, progress: null, CancellationToken.None);
-        Assert.Equal(CleanupDisposition.RejectedScopeExpansion, narrowReport.ItemOutcomes[0].Disposition);
-
         // 3. ActionOptionsJson = "null" handled safely without throwing InvalidOperationException
-        var nullOptsSig = ReviewSignatureCodec.Compute("scan_nullopt", ExecutorAction.SkipAndRememberKeep, new[] { f1 }, null, "null");
         var nullOptsOrder = new SignedCleanupOrder(
             "o_nullopt", "scan_nullopt", "c_no", ExecutorAction.SkipAndRememberKeep,
-            new[] { f1 }, new[] { f1 }, null, "null", nullOptsSig, 0);
+            new[] { f1 }, new[] { f1 }, "null", 0);
         var nullOptsReport = await executor.ExecuteOrdersAsync(new[] { nullOptsOrder }, dryRunOnly: true, progress: null, CancellationToken.None);
         Assert.Equal(CleanupDisposition.SkippedProtected, nullOptsReport.ItemOutcomes[0].Disposition);
-    }
-
-    [Fact]
-    public async Task V2SafeRelocate_BlockedInMvpByDefault()
-    {
-        var dir = Path.Combine(_tempRoot, "RelocateCandidate");
-        Directory.CreateDirectory(dir);
-        var sig = ReviewSignatureCodec.Compute("scan_reloc", ExecutorAction.SafeRelocate, new[] { dir });
-        var order = new SignedCleanupOrder(
-            "ord_reloc", "scan_reloc", "card_reloc", ExecutorAction.SafeRelocate,
-            new[] { dir }, new[] { dir }, null, "{}", sig, 0);
-
-        var executor = new V4CleanupExecutor(_store, _vault);
-        Assert.False(executor.SupportsAction(ExecutorAction.SafeRelocate));
-        Assert.False(executor.SupportsAction(ExecutorAction.RegistryBackupClean));
-
-        var report = await executor.ExecuteOrdersAsync(new[] { order }, dryRunOnly: false, progress: null, CancellationToken.None);
-        Assert.Single(report.ItemOutcomes);
-        Assert.Equal(CleanupDisposition.SkippedProtected, report.ItemOutcomes[0].Disposition);
     }
 
     private int CountAuditRows(string disposition)
@@ -527,39 +312,15 @@ public sealed partial class CleanupExecutorSecurityTests : IDisposable
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
-    private sealed class FakeCommandRunner : IProcessCommandRunner
-    {
-        public string? CacheRoot { get; init; }
-        public List<ValidatedCommandSpec> ExecutedCommands { get; } = new();
-
-        public Task<CommandRunResult> RunAsync(ValidatedCommandSpec command, CancellationToken ct)
-        {
-            ExecutedCommands.Add(command);
-            var output = command.Arguments is ["cache", "dir"] ? CacheRoot ?? string.Empty : "ok";
-            return Task.FromResult(new CommandRunResult(0, output, string.Empty));
-        }
-    }
-
     private sealed class FakeRecycleBinService : IRecycleBinService
     {
         public List<string> RecycledPaths { get; } = new();
 
-        public void SendToRecycleBin(string canonicalPath)
+        public void SendToRecycleBin(string canonicalPath, Action<string>? preDeleteVerify = null)
         {
+            preDeleteVerify?.Invoke(canonicalPath);
             RecycledPaths.Add(canonicalPath);
         }
     }
 
-    private sealed class FakeUninstallHandler : INativeUninstallHandler
-    {
-        private readonly IReadOnlyList<string> _leftovers;
-
-        public FakeUninstallHandler(IReadOnlyList<string> leftovers)
-        {
-            _leftovers = leftovers;
-        }
-
-        public Task<NativeUninstallResult> UninstallAsync(SignedCleanupOrder order, bool dryRunOnly, IReadOnlySet<string> keptPaths, CancellationToken ct)
-            => Task.FromResult(new NativeUninstallResult(true, "Simulated uninstall ok", _leftovers));
-    }
 }

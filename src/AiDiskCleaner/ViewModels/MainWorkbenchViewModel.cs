@@ -25,7 +25,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IReadOnlySet<string>, CancellationToken, Task<SemanticAggregationResult>> _aggregateAsync;
     private readonly IFastDiskAiAnalyzer _aiAnalyzer;
     private readonly IV4CleanupExecutor _cleanupExecutor;
-    private readonly IQuarantineVaultService _quarantineVault;
     private readonly SqliteCatalogStore _catalogStore;
     private readonly V4ModelConfigStore _modelConfigStore;
     private readonly IUiDispatcher _dispatcher;
@@ -75,13 +74,30 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private bool _isAiAnalyzing;
     private bool _isExecutingCleanup;
     private bool _isConfirmDialogOpen;
+    private bool _bypassRecycleBinPermanentDelete;
+
+    public bool BypassRecycleBinPermanentDelete
+    {
+        get => _bypassRecycleBinPermanentDelete;
+        set
+        {
+            if (SetProperty(ref _bypassRecycleBinPermanentDelete, value))
+            {
+                OnPropertyChanged(nameof(ConfirmCleanupButtonText));
+                OnPropertyChanged(nameof(ConfirmDestinationText));
+            }
+        }
+    }
+    public string ConfirmCleanupButtonText => BypassRecycleBinPermanentDelete ? "确认永久删除" : "移入回收站";
+    public string ConfirmDestinationText => BypassRecycleBinPermanentDelete
+        ? "将永久删除所选项目，不移入 Windows 回收站。"
+        : PendingConfirmSummary?.DetailText ?? string.Empty;
+    public ICommand OpenRecycleBinCommand { get; }
     private CleanupConfirmSummary? _pendingConfirmSummary;
     private CleanupOutcomeBanner? _lastCleanupBanner;
-    private bool _isQuarantineDrawerOpen;
     private bool _isAiConfigDialogOpen;
     private bool _isAppSettingsDialogOpen;
     private bool _isElevationPromptOpen;
-    private int _activeQuarantineCount;
     private bool _keptDirty = true;
     private string _lastKeptSearch = string.Empty;
     private KeptSubFilter _lastKeptFilter = (KeptSubFilter)(-1);
@@ -95,7 +111,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private MainWorkbenchViewModel(ProductionServices services)
         : this(services.ScanAsync, services.CollectAnchorsAsync, services.AggregateAsync, services.Analyzer,
-            services.Executor, services.Vault, services.Catalog, services.ModelConfig, services.LlmClient,
+            services.Executor, services.Catalog, services.ModelConfig, services.LlmClient,
             new WpfUiDispatcher(), GetReadyDrives, CopyToClipboard, ShellReveal.Reveal,
             () => ThemeService.CurrentTheme == AppTheme.Dark,
             dark => App.SaveTheme(dark ? AppTheme.Dark : AppTheme.Light),
@@ -108,7 +124,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             IReadOnlySet<string>, CancellationToken, Task<SemanticAggregationResult>> aggregateAsync,
         IFastDiskAiAnalyzer aiAnalyzer,
         IV4CleanupExecutor cleanupExecutor,
-        IQuarantineVaultService quarantineVault,
         SqliteCatalogStore catalogStore,
         V4ModelConfigStore modelConfigStore,
         IUnifiedLlmClient llmClient,
@@ -124,14 +139,14 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         string? dataDirectoryPath = null,
         string? logDirectoryPath = null,
         Func<ElevationMode>? elevationModeProvider = null,
-        Action? evictCachedArenas = null)
+        Action? evictCachedArenas = null,
+        Action? openRecycleBin = null)
     {
         _scanAsync = scanAsync ?? throw new ArgumentNullException(nameof(scanAsync));
         _collectAnchorsAsync = collectAnchorsAsync ?? throw new ArgumentNullException(nameof(collectAnchorsAsync));
         _aggregateAsync = aggregateAsync ?? throw new ArgumentNullException(nameof(aggregateAsync));
         _aiAnalyzer = aiAnalyzer ?? throw new ArgumentNullException(nameof(aiAnalyzer));
         _cleanupExecutor = cleanupExecutor ?? throw new ArgumentNullException(nameof(cleanupExecutor));
-        _quarantineVault = quarantineVault ?? throw new ArgumentNullException(nameof(quarantineVault));
         _catalogStore = catalogStore ?? throw new ArgumentNullException(nameof(catalogStore));
         _modelConfigStore = modelConfigStore ?? throw new ArgumentNullException(nameof(modelConfigStore));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
@@ -152,7 +167,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IsElevated = CurrentElevationMode == ElevationMode.Elevated;
 
         DirectoryBrowser = new DirectoryBrowserViewModel();
-        QuarantineDrawer = new QuarantineDrawerViewModel(_quarantineVault, _dispatcher, () => _ = RefreshQuarantineCountAsync());
         ModelSettings = new ModelSettingsViewModel(_modelConfigStore, llmClient, _dispatcher, _getIsDarkTheme, _applyTheme);
         ModelSettings.SavedSuccessfully += () =>
         {
@@ -181,6 +195,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ConfirmCleanupCommand = new AsyncRelayCommand(ConfirmCleanupAsync, () => IsConfirmDialogOpen && CanExecuteCleanup);
         CancelConfirmCommand = new RelayCommand(() => IsConfirmDialogOpen = false, () => IsConfirmDialogOpen);
         DismissBannerCommand = new RelayCommand(() => LastCleanupBanner = null, () => HasCleanupBanner);
+        OpenRecycleBinCommand = new RelayCommand(openRecycleBin ?? (() =>
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "shell:RecycleBinFolder")
+                { UseShellExecute = true })));
         DismissWarningCommand = new RelayCommand(() => WarningBannerText = null, () => HasWarningBanner);
         RememberKeepSelectedCommand = new AsyncRelayCommand(RememberKeepSelectedAsync, () => (SelectedCount > 0 || SelectedItem is not null) && !IsBusy);
         UndoKeepCommand = new AsyncRelayCommand<KeptItemViewModel>(UndoKeepAsync, item => item is not null && !IsBusy);
@@ -190,8 +207,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         SetTreeModeCommand = new RelayCommand(() => RightMode = RightInspectorMode.DirectoryTree);
         ShowDirectoryTreeForSelectedCommand = new RelayCommand(ShowDirectoryTreeForSelected, () => SelectedItem is not null);
         ShowDirectoryTreeForKeptCommand = new RelayCommand(ShowDirectoryTreeForKept, () => SelectedKeptItem is not null);
-        OpenQuarantineDrawerCommand = new AsyncRelayCommand(OpenQuarantineDrawerAsync, () => !IsBusy);
-        CloseQuarantineDrawerCommand = new RelayCommand(() => IsQuarantineDrawerOpen = false);
         OpenAiConfigCommand = new RelayCommand(OpenAiConfigDialog);
         CloseAiConfigCommand = new RelayCommand(() => { ModelSettings.CancelPendingTest(); IsAiConfigDialogOpen = false; });
         OpenAppSettingsCommand = new RelayCommand(OpenAppSettingsDialog);
@@ -212,7 +227,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         RefreshDrivesCommand = new RelayCommand(RefreshDrives);
 
         RefreshDrives();
-        _ = RefreshQuarantineCountAsync();
     }
 
     public ObservableCollection<DriveOptionItem> Drives { get; } = [];
@@ -386,8 +400,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public bool CanStartAiAnalysis => !IsScanning && !IsAiAnalyzing && !IsExecutingCleanup && _lastAggregation is not null && _lastArena is not null;
 
     public int AllCount => _items.Count;
-    public int SafeCount => _items.Count(static item => item.IsSafeDirectDelete);
-    public int ReviewCount => _items.Count(static item => item.IsQuarantineReview);
+    public int SafeCount => _items.Count(static item => item.IsSafeClean);
+    public int ReviewCount => _items.Count(static item => item.IsReviewConfirm);
     public int KeptCount => _keptItems.Count;
     public int KeptManualCount => _keptItems.Count(static item => item.IsUserPersistedKeep);
     public int KeptSystemCount => _keptItems.Count(static item => !item.IsUserPersistedKeep);
@@ -458,7 +472,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 : "没有符合当前筛选条件的项目。";
 
     public bool IsConfirmDialogOpen { get => _isConfirmDialogOpen; private set { if (SetProperty(ref _isConfirmDialogOpen, value)) RaiseCommands(); } }
-    public CleanupConfirmSummary? PendingConfirmSummary { get => _pendingConfirmSummary; private set => SetProperty(ref _pendingConfirmSummary, value); }
+    public CleanupConfirmSummary? PendingConfirmSummary
+    {
+        get => _pendingConfirmSummary;
+        private set
+        {
+            if (SetProperty(ref _pendingConfirmSummary, value))
+                OnPropertyChanged(nameof(ConfirmDestinationText));
+        }
+    }
     public CleanupOutcomeBanner? LastCleanupBanner
     {
         get => _lastCleanupBanner;
@@ -473,12 +495,10 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     }
 
     public bool HasCleanupBanner => LastCleanupBanner is not null;
-    public bool IsQuarantineDrawerOpen { get => _isQuarantineDrawerOpen; private set => SetProperty(ref _isQuarantineDrawerOpen, value); }
     public bool IsAiConfigDialogOpen { get => _isAiConfigDialogOpen; private set => SetProperty(ref _isAiConfigDialogOpen, value); }
     public bool IsAppSettingsDialogOpen { get => _isAppSettingsDialogOpen; private set => SetProperty(ref _isAppSettingsDialogOpen, value); }
     public bool IsElevationPromptOpen { get => _isElevationPromptOpen; private set => SetProperty(ref _isElevationPromptOpen, value); }
 
-    public int ActiveQuarantineCount { get => _activeQuarantineCount; private set => SetProperty(ref _activeQuarantineCount, value); }
     public bool IsModelConfigured => V4ModelConfigStore.IsConfiguredForAi(_modelConfigStore.Load());
     public string ModelStatusText => IsModelConfigured ? "AI 模型已配置，可点击「AI 深度分析」进行复核。" : "尚未配置 AI 模型，请先设置接口后使用深度分析。";
     public string AiHeaderLabel => IsAiAnalyzing ? "AI 分析中" : IsModelConfigured ? "AI 已就绪" : "配置 AI";
@@ -530,7 +550,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public string AppVersionText => "大扫货 v4.0.0";
 
     public DirectoryBrowserViewModel DirectoryBrowser { get; }
-    public QuarantineDrawerViewModel QuarantineDrawer { get; }
     public ModelSettingsViewModel ModelSettings { get; }
 
     public ICommand StartScanCommand { get; }
@@ -559,8 +578,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public ICommand SetTreeModeCommand { get; }
     public ICommand ShowDirectoryTreeForSelectedCommand { get; }
     public ICommand ShowDirectoryTreeForKeptCommand { get; }
-    public ICommand OpenQuarantineDrawerCommand { get; }
-    public ICommand CloseQuarantineDrawerCommand { get; }
     public ICommand OpenAiConfigCommand { get; }
     public ICommand CloseAiConfigCommand { get; }
     public ICommand OpenAppSettingsCommand { get; }
@@ -1166,7 +1183,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private void SelectAllSafe()
     {
         bool changed = false;
-        foreach (var item in _items.Where(static item => item.IsSafeDirectDelete))
+        foreach (var item in _items.Where(static item => item.IsSafeClean))
         {
             if (!item.IsSelected)
             {
@@ -1245,55 +1262,59 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     {
         var selected = _items.Where(static item => item.IsSelected).ToArray();
         if (selected.Length == 0 || string.IsNullOrEmpty(_scanId)) return;
+        BypassRecycleBinPermanentDelete = false;
         var orders = selected.Select(item => new SignedCleanupOrder(
             Guid.NewGuid().ToString("N"), item.Card.ScanId, item.Card.CardId,
-            item.Card.RecommendedAction, item.Card.TargetPaths, item.Card.TargetPaths,
-            null, item.Card.ActionOptionsJson, item.Card.ReviewSignature ?? string.Empty,
+            ExecutorAction.RecycleBin, item.Card.TargetPaths, item.Card.TargetPaths,
+            item.Card.ActionOptionsJson,
             item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes)).ToArray();
         _pendingConfirmOrders = orders;
         _pendingConfirmCardIds = selected.Select(static item => item.CardId).ToArray();
         _pendingConfirmScanId = _scanId;
 
-        int direct = selected.Count(static item => item.Card.RecommendedAction == ExecutorAction.DirectDelete);
-        int quarantine = selected.Length - direct;
-        long directBytes = selected.Where(static item => item.Card.RecommendedAction == ExecutorAction.DirectDelete)
+        int direct = selected.Count(static item => item.IsSafeClean);
+        int review = selected.Length - direct;
+        long directBytes = selected.Where(static item => item.IsSafeClean)
             .Sum(static item => item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes);
-        long quarantineBytes = selected.Where(static item => item.Card.RecommendedAction != ExecutorAction.DirectDelete)
+        long reviewBytes = selected.Where(static item => !item.IsSafeClean)
             .Sum(static item => item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes);
-        long totalBytes = directBytes + quarantineBytes;
+        long totalBytes = directBytes + reviewBytes;
         var previewItems = selected
-            .OrderByDescending(static item => item.IsSafeDirectDelete)
+            .OrderByDescending(static item => item.IsSafeClean)
             .ThenByDescending(static item => item.DisplayBytes)
             .Select(static item => new CleanupConfirmItem(
                 item.Title,
                 item.PrimaryPath,
                 item.ActionBadgeText,
                 item.DisplaySizeText,
-                item.IsSafeDirectDelete))
+                item.IsSafeClean))
             .ToArray();
         PendingConfirmSummary = new CleanupConfirmSummary(
             selected.Length,
             direct,
-            quarantine,
+            review,
             directBytes,
-            quarantineBytes,
+            reviewBytes,
             previewItems.Select(static item => item.Title).ToArray(),
             $"即将处理 {selected.Length} 项内容",
-            "直接安全清理将立即释放空间；同卷隔离项目将在隔离仓保留 7 天，随时可原位恢复。",
+            "将移入 Windows 回收站，可随时在回收站中还原",
             FormatSizeHelper.FormatBytes(totalBytes),
             $"安全清理 {direct} 项 · {FormatSizeHelper.FormatBytes(directBytes)}",
-            $"同卷隔离 7 天 {quarantine} 项 · {FormatSizeHelper.FormatBytes(quarantineBytes)}",
+            $"待确认 {review} 项 · {FormatSizeHelper.FormatBytes(reviewBytes)}",
             previewItems);
         IsConfirmDialogOpen = true;
     }
 
     private async Task ConfirmCleanupAsync()
     {
-        var orders = _pendingConfirmOrders;
+        var orders = _pendingConfirmOrders?.Select(order => order with
+        {
+            Action = BypassRecycleBinPermanentDelete ? ExecutorAction.DirectDelete : ExecutorAction.RecycleBin,
+        }).ToArray();
         var cardIds = _pendingConfirmCardIds;
         var expectedScanId = _pendingConfirmScanId;
         InvalidatePendingConfirmation();
-        if (orders is null || orders.Count == 0 || cardIds is null || string.IsNullOrEmpty(_scanId)
+        if (orders is null || orders.Length == 0 || cardIds is null || string.IsNullOrEmpty(_scanId)
             || !string.Equals(expectedScanId, _scanId, StringComparison.Ordinal))
         {
             return;
@@ -1302,7 +1323,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IsExecutingCleanup = true;
         IsProgressIndeterminate = true;
         ProgressPercent = 0;
-        ActiveProgressText = $"正在执行清理（共 {orders.Count} 项）…";
+        ActiveProgressText = $"正在执行清理（共 {orders.Length} 项）…";
         StatusHeadline = "正在执行已确认的清理项目…";
 
         try
@@ -1319,7 +1340,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             {
                 var outcomes = report.ItemOutcomes.Where(outcome =>
                     order.SelectedSubsetPaths.Contains(outcome.CanonicalPath, StringComparer.OrdinalIgnoreCase)).ToArray();
-                if (outcomes.Length > 0 && outcomes.All(static outcome => outcome.Disposition is CleanupDisposition.Executed or CleanupDisposition.Quarantined))
+                if (outcomes.Length > 0 && outcomes.All(static outcome => outcome.Disposition == CleanupDisposition.Executed))
                     removed.Add(order.CardId);
             }
 
@@ -1332,8 +1353,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             StatusHeadline = LastCleanupBanner.HeadlineText;
             if (SelectedDrive is not null) SaveDriveSession(SelectedDrive.RootPath);
 
-            await RefreshQuarantineCountAsync();
-            if (IsQuarantineDrawerOpen) await QuarantineDrawer.RefreshAsync(SelectedDrive?.RootPath, clearStatus: false);
         }
         catch (Exception ex)
         {
@@ -1362,28 +1381,27 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private static CleanupOutcomeBanner BuildCleanupBanner(CleanupBatchReport report)
     {
         int succeeded = report.ItemOutcomes.Count(static outcome => outcome.Disposition == CleanupDisposition.Executed);
-        int quarantined = report.ItemOutcomes.Count(static outcome => outcome.Disposition == CleanupDisposition.Quarantined);
+        int recycled = report.ItemOutcomes.Count(static outcome => outcome.Disposition == CleanupDisposition.Executed && outcome.Action == ExecutorAction.RecycleBin);
         int locked = report.ItemOutcomes.Count(static outcome => outcome.Disposition is CleanupDisposition.SkippedLocked or CleanupDisposition.SkippedProtected);
-        int failed = report.ItemOutcomes.Count(static outcome => outcome.Disposition is CleanupDisposition.FailedIoError or CleanupDisposition.RejectedInvalidSignature or CleanupDisposition.RejectedScopeExpansion);
+        int failed = report.ItemOutcomes.Count(static outcome => outcome.Disposition is CleanupDisposition.FailedIoError or CleanupDisposition.RejectedInvalidApproval or CleanupDisposition.RejectedScopeExpansion);
         var lines = report.ItemOutcomes.Select(outcome =>
         {
             string state = outcome.Disposition switch
             {
                 CleanupDisposition.Executed => "已清理",
-                CleanupDisposition.Quarantined => "已移入隔离区",
                 CleanupDisposition.SkippedLocked => "文件正在使用，已跳过",
                 CleanupDisposition.SkippedProtected => "受保护，已跳过",
                 CleanupDisposition.DryRunVerified => "已核对，未执行",
                 _ => "执行失败",
             };
             string locks = outcome.LockingProcesses is { Count: > 0 } ? "；占用进程：" + string.Join("、", outcome.LockingProcesses) : string.Empty;
-            return $"{outcome.CanonicalPath}：{state}{locks}";
+            return $"{outcome.CanonicalPath}：{state}{locks}；{outcome.DetailMessage}";
         }).ToArray();
         string headline = report.ItemOutcomes.Count == 0
             ? "没有可执行的清理结果。"
-            : $"处理完成：清理 {succeeded} 项，隔离 {quarantined} 项，跳过 {locked} 项，失败 {failed} 项。";
-        return new CleanupOutcomeBanner(succeeded, quarantined, locked, failed, report.MeasuredReclaimedNowBytes,
-            report.MovedToQuarantineBytes, headline, lines);
+            : $"处理完成：清理 {succeeded} 项，其中移入回收站 {recycled} 项，跳过 {locked} 项，失败 {failed} 项。";
+        return new CleanupOutcomeBanner(succeeded, recycled, locked, failed, report.MeasuredReclaimedNowBytes,
+            report.MovedToRecycleBinBytes, headline, lines);
     }
 
     private async Task RememberKeepSelectedAsync()
@@ -1401,8 +1419,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 var paths = item.Card.TargetPaths;
                 const string options = "{}";
                 return new SignedCleanupOrder(Guid.NewGuid().ToString("N"), item.Card.ScanId, item.Card.CardId,
-                    ExecutorAction.SkipAndRememberKeep, paths, paths, null, options,
-                    ReviewSignatureCodec.Compute(item.Card.ScanId, ExecutorAction.SkipAndRememberKeep, paths, actionOptionsJson: options), 0);
+                    ExecutorAction.SkipAndRememberKeep, paths, paths, options, 0);
             }).ToArray();
 
             var report = await Task.Run(() => _cleanupExecutor.ExecuteOrdersAsync(orders, false, null, CancellationToken.None));
@@ -1488,23 +1505,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         if (SelectedKeptItem is null) return;
         RightMode = RightInspectorMode.DirectoryTree;
         DirectoryBrowser.NavigateToPath(SelectedKeptItem.CanonicalPath);
-    }
-
-    private async Task OpenQuarantineDrawerAsync()
-    {
-        IsQuarantineDrawerOpen = true;
-        await QuarantineDrawer.RefreshAsync(SelectedDrive?.RootPath);
-        await RefreshQuarantineCountAsync();
-    }
-
-    private async Task RefreshQuarantineCountAsync()
-    {
-        try
-        {
-            var entries = await _quarantineVault.ListActiveEntriesAsync(SelectedDrive?.RootPath, CancellationToken.None);
-            ActiveQuarantineCount = entries.Count(entry => entry.ExpiresAtUtc > DateTimeOffset.UtcNow);
-        }
-        catch { ActiveQuarantineCount = 0; }
     }
 
     private void RevealPath(string? path)
@@ -1594,8 +1594,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         long free = Math.Clamp(volume.FreeBytes, 0, total);
         long used = Math.Max(0, total - free);
 
-        long safeBytes = _items.Where(static i => i.IsSafeDirectDelete).Sum(static i => Math.Max(0L, i.DisplayBytes));
-        long reviewBytes = _items.Where(static i => i.IsQuarantineReview).Sum(static i => Math.Max(0L, i.DisplayBytes));
+        long safeBytes = _items.Where(static i => i.IsSafeClean).Sum(static i => Math.Max(0L, i.DisplayBytes));
+        long reviewBytes = _items.Where(static i => i.IsReviewConfirm).Sum(static i => Math.Max(0L, i.DisplayBytes));
         long otherUsedBytes = Math.Max(0L, used - safeBytes - reviewBytes);
 
         double capacity = total;
@@ -1687,8 +1687,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             var filtered = _items
                 .Where(item => ActiveFilter switch
                 {
-                    CleanFilterTab.SafeClean => item.IsSafeDirectDelete,
-                    CleanFilterTab.ReviewConfirm => item.IsQuarantineReview,
+                    CleanFilterTab.SafeClean => item.IsSafeClean,
+                    CleanFilterTab.ReviewConfirm => item.IsReviewConfirm,
                     _ => true,
                 })
                 .Where(item => Matches(item.Title, item.PrimaryPath));
@@ -1773,7 +1773,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ((AsyncRelayCommand)ConfirmCleanupCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)RememberKeepSelectedCommand).RaiseCanExecuteChanged();
         ((RelayCommand)CancelConfirmCommand).RaiseCanExecuteChanged();
-        ((AsyncRelayCommand)OpenQuarantineDrawerCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand<KeptItemViewModel>)UndoKeepCommand).RaiseCanExecuteChanged();
     }
 
@@ -1818,7 +1817,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private static string NormalizePathSafe(string path)
     {
-        try { return ReviewSignatureCodec.NormalizeCanonicalPath(path); }
+        try { return ReviewTargetIdentity.NormalizeCanonicalPath(path); }
         catch (ArgumentException) { return path; }
     }
 
@@ -1829,8 +1828,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     {
         var catalog = new SqliteCatalogStore(AppPaths.CatalogDbFile);
         catalog.InitializeSchema();
-        var vault = new QuarantineVaultService(catalog);
-        var executor = new V4CleanupExecutor(catalog, vault);
+        var executor = new V4CleanupExecutor(catalog);
         var client = new UnifiedLlmClient();
         var modelConfig = new V4ModelConfigStore();
         var scanner = new InMemoryVolumeScanService(catalog);
@@ -1844,7 +1842,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 var aggregator = await SemanticDiskAggregator.CreateDefaultAsync(ct).ConfigureAwait(false);
                 return aggregator.Aggregate(scanId, arenas, liveAnchors, volumes, keepPaths, ct: ct);
             }, ct),
-            analyzer, executor, vault, catalog, modelConfig, client, () => scanner.EvictLiveArenas());
+            analyzer, executor, catalog, modelConfig, client, () => scanner.EvictLiveArenas());
     }
 
     private sealed record DriveScanSession(
@@ -1864,7 +1862,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         Func<string, IReadOnlyList<ScanArena>, IReadOnlyList<LiveAnchorRecord>, IReadOnlyList<VolumeReconciliation>, IReadOnlySet<string>, CancellationToken, Task<SemanticAggregationResult>> AggregateAsync,
         IFastDiskAiAnalyzer Analyzer,
         IV4CleanupExecutor Executor,
-        IQuarantineVaultService Vault,
         SqliteCatalogStore Catalog,
         V4ModelConfigStore ModelConfig,
         IUnifiedLlmClient LlmClient,

@@ -630,7 +630,7 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         long overflowBytes = overflowUnits.Sum(u => u.AllocatedBytes);
         double directCoverage = totalUnknownBytes <= 0 ? 1.0 : (double)directBytes / totalUnknownBytes;
         output.WriteLine("卷 {0}，盘符 {1}，扫描模式 {2}，容量 {3}，已用 {4}，可用 {5} 字节", v.VolumeSerial, driveRoot, scan.Snapshot.TierMode, v.TotalCapacityBytes, v.TotalUsedBytes, v.FreeBytes);
-        output.WriteLine("节点 {0}，物理槽位 {1}，索引 {2}，系统保留 {3}，隔离区 {4}，未索引差额 {5}，硬链接去重 {6} 字节", scan.Arena.NodeCount, scan.Arena.FileSlotCount, v.DedupedMftAllocatedBytes, v.SystemReservedBytes, v.QuarantinePendingBytes, v.UnindexedGapBytes, v.HardlinkInflationSavedBytes);
+        output.WriteLine("节点 {0}，物理槽位 {1}，索引 {2}，系统保留 {3}，隔离区 {4}，未索引差额 {5}，硬链接去重 {6} 字节", scan.Arena.NodeCount, scan.Arena.FileSlotCount, v.DedupedMftAllocatedBytes, v.SystemReservedBytes, scan.Arena.LegacyVaultAllocatedBytes, v.UnindexedGapBytes, v.HardlinkInflationSavedBytes);
         output.WriteLine("四区字节 {0} / {1} / {2} / {3}，合计 {4}，闭合 {5}", z.Zone0ProtectedBytes, z.Zone1KnownRuleAndActiveBytes, z.Zone2AiCandidateBytes, z.Zone3MicroClusterBytes, z.AccountedSumBytes, z.IsExactClosed);
         output.WriteLine("活动记录 {0}，失效记录 {1}，离线卡 {2}，保护项 {3}，单元 {4} → {5}，汇总输入 {6}", result.ActiveAnchors.Count, result.GhostRegistryItems.Count, result.OfflineT1Cards.Count, result.ProtectedItems.Count, result.RawZone2And3CountBeforeCap, result.AiUnits.Count, result.OverflowMergedCount);
         output.WriteLine("BENCH_AGG_METRICS: Drive={0}; Tier={1}; Nodes={2}; ScanMs={3}; AggMs={4}; TotalMs={5}; AllocBytes={6}; OfflineT1={7}; RawUnits={8}; TotalUnits={9}; DirectUnits={10}; OverflowUnits={11}; OverflowMerged={12}; UnknownBytes={13}; DirectBytes={14}; OverflowBytes={15}; DirectCoverage={16:F6}; ComputedFloor={17}; Coverage={18:F6}; OutlineNodes={19}; OutlineMs={20}; OutlineChars={21}",
@@ -656,8 +656,8 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.True(card.PassedRedTeamReview);
         Assert.False(card.IsSelectedInBasket);
         Assert.Equal(RiskTier.T1SafeRegenerable, card.Tier);
-        Assert.Equal(ExecutorAction.DirectDelete, card.RecommendedAction);
-        Assert.True(ReviewSignatureCodec.Verify(card.ReviewSignature, ScanId, card.RecommendedAction, card.TargetPaths, actionOptionsJson: card.ActionOptionsJson));
+        Assert.Equal(ExecutorAction.RecycleBin, card.RecommendedAction);
+        Assert.True(ReviewTargetIdentity.ValidateSelection(card.ScanId, card.TargetPaths, card.TargetPaths));
         Assert.InRange(card.Title.Length, 1, 16);
         foreach (string text in new[] { card.Title, card.DeleteConsequenceSummary, card.RecreationCostSummary })
         {

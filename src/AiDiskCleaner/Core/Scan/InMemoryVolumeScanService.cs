@@ -298,7 +298,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT drive_letter, total_capacity_bytes, total_used_bytes, free_bytes,
-                   deduped_mft_allocated_bytes, system_reserved_bytes, quarantine_pending_bytes,
+                   deduped_mft_allocated_bytes, system_reserved_bytes,
                    hardlink_inflation_saved_bytes, cloud_placeholder_logical_bytes
             FROM volumes WHERE vol_serial = $serial;
             """;
@@ -307,7 +307,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return null;
         return new VolumeReconciliation(volumeSerial, reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2),
             reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
-            reader.GetInt64(7), reader.GetInt64(8));
+            reader.GetInt64(7));
     }
 
     private async Task SaveVolumeSummaryAsync(VolumeReconciliation reconciliation, string fsType, DateTimeOffset scannedAt, CancellationToken ct)
@@ -318,15 +318,15 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         cmd.CommandText = """
             INSERT INTO volumes (
                 vol_serial, drive_letter, fs_type, total_capacity_bytes, total_used_bytes, free_bytes,
-                deduped_mft_allocated_bytes, system_reserved_bytes, quarantine_pending_bytes, unindexed_gap_bytes,
+                deduped_mft_allocated_bytes, system_reserved_bytes, unindexed_gap_bytes,
                 hardlink_inflation_saved_bytes, cloud_placeholder_logical_bytes, usn_journal_id, last_usn, scanned_at_utc)
-            VALUES ($serial, $drive, $fs, $capacity, $used, $free, $deduped, $reserved, $quarantine, $gap,
+            VALUES ($serial, $drive, $fs, $capacity, $used, $free, $deduped, $reserved, $gap,
                     $hardlink, $cloud, 0, 0, $scanned)
             ON CONFLICT(vol_serial) DO UPDATE SET
                 drive_letter=excluded.drive_letter, fs_type=excluded.fs_type,
                 total_capacity_bytes=excluded.total_capacity_bytes, total_used_bytes=excluded.total_used_bytes,
                 free_bytes=excluded.free_bytes, deduped_mft_allocated_bytes=excluded.deduped_mft_allocated_bytes,
-                system_reserved_bytes=excluded.system_reserved_bytes, quarantine_pending_bytes=excluded.quarantine_pending_bytes,
+                system_reserved_bytes=excluded.system_reserved_bytes,
                 unindexed_gap_bytes=excluded.unindexed_gap_bytes, hardlink_inflation_saved_bytes=excluded.hardlink_inflation_saved_bytes,
                 cloud_placeholder_logical_bytes=excluded.cloud_placeholder_logical_bytes,
                 usn_journal_id=0, last_usn=0, scanned_at_utc=excluded.scanned_at_utc;
@@ -339,7 +339,6 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
         cmd.Parameters.AddWithValue("$free", reconciliation.FreeBytes);
         cmd.Parameters.AddWithValue("$deduped", reconciliation.DedupedMftAllocatedBytes);
         cmd.Parameters.AddWithValue("$reserved", reconciliation.SystemReservedBytes);
-        cmd.Parameters.AddWithValue("$quarantine", reconciliation.QuarantinePendingBytes);
         cmd.Parameters.AddWithValue("$gap", reconciliation.UnindexedGapBytes);
         cmd.Parameters.AddWithValue("$hardlink", reconciliation.HardlinkInflationSavedBytes);
         cmd.Parameters.AddWithValue("$cloud", reconciliation.CloudPlaceholderLogicalBytes);

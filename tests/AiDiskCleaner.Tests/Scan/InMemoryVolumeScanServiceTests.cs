@@ -24,7 +24,7 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
     }
 
     [Fact]
-    public void InitializeSchemaCreatesOnlyFourTablesAndSetsVersionFour()
+    public void InitializeSchemaCreatesOnlyThreeTablesAndSetsVersionFour()
     {
         var store = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
         store.InitializeSchema();
@@ -35,7 +35,7 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
         using var reader = tables.ExecuteReader();
         var actual = new List<string>();
         while (reader.Read()) actual.Add(reader.GetString(0));
-        Assert.Equal(new[] { "audit_log", "quarantine_ledger", "user_decisions", "volumes" }, actual.OrderBy(x => x));
+        Assert.Equal(new[] { "audit_log", "user_decisions", "volumes" }, actual.OrderBy(x => x));
 
         using var version = conn.CreateCommand();
         version.CommandText = "PRAGMA user_version;";
@@ -203,7 +203,6 @@ public sealed class InMemoryVolumeScanServiceTests : IDisposable
                 $"BlockedSubtreesCount={result.Snapshot.BlockedSubtrees.Count}; TotalUsedGB={reconciliation.TotalUsedBytes / (double)MiB / 1024:F3}; " +
                 $"DedupedMftGB={reconciliation.DedupedMftAllocatedBytes / (double)MiB / 1024:F3}; " +
                 $"SystemReservedGB={reconciliation.SystemReservedBytes / (double)MiB / 1024:F3}; " +
-                $"QuarantinePendingGB={reconciliation.QuarantinePendingBytes / (double)MiB / 1024:F3}; " +
                 $"UnindexedGapGB={reconciliation.UnindexedGapBytes / (double)MiB / 1024:F3}; GapRatioPct={reconciliation.GapRatio * 100:F2}");
 
             Assert.Equal(ScanTierMode.MftPrivileged, result.Snapshot.TierMode);

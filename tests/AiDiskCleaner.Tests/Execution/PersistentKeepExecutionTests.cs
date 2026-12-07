@@ -10,13 +10,11 @@ public sealed class PersistentKeepExecutionTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("AiDiskCleaner_Keep_").FullName;
     private readonly SqliteCatalogStore _store;
-    private readonly QuarantineVaultService _vault;
 
     public PersistentKeepExecutionTests()
     {
         _store = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
         _store.InitializeSchema();
-        _vault = new QuarantineVaultService(_store, vaultRootOverride: Path.Combine(_root, "Vault"));
     }
 
     public void Dispose()
@@ -27,15 +25,15 @@ public sealed class PersistentKeepExecutionTests : IDisposable
 
     [Theory]
     [InlineData(ExecutorAction.DirectDelete, "cache", "cache/item.tmp")]
-    [InlineData(ExecutorAction.QuarantineVault, "cache/item.tmp", "cache")]
+    [InlineData(ExecutorAction.RecycleBin, "cache/item.tmp", "cache")]
     [InlineData(ExecutorAction.DirectDelete, "cache/item.tmp", "cache/item.tmp")]
     public async Task PersistedKeepOverridesEarlierApprovalAcrossExecutors(ExecutorAction action, string kept, string selected)
     {
         var item = CreateItem();
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var executor = new V4CleanupExecutor(_store);
         var approved = Order(action, Path.GetFullPath(selected, _root));
         var otherStore = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
-        var other = new V4CleanupExecutor(otherStore, _vault);
+        var other = new V4CleanupExecutor(otherStore);
         var keep = Order(ExecutorAction.SkipAndRememberKeep, Path.GetFullPath(kept, _root));
         var saved = await other.ExecuteOrdersAsync([keep], false, null, CancellationToken.None);
         Assert.Equal(CleanupDisposition.Executed, Assert.Single(saved.ItemOutcomes).Disposition);
@@ -56,7 +54,7 @@ public sealed class PersistentKeepExecutionTests : IDisposable
         var item = CreateItem();
         var delete = Order(ExecutorAction.DirectDelete, Path.GetDirectoryName(item)!);
         var keep = Order(ExecutorAction.SkipAndRememberKeep, item);
-        var executor = new V4CleanupExecutor(_store, _vault);
+        var executor = new V4CleanupExecutor(_store);
 
         var result = await executor.ExecuteOrdersAsync([delete, keep], dryRun, null, CancellationToken.None);
 
@@ -80,7 +78,6 @@ public sealed class PersistentKeepExecutionTests : IDisposable
     private static SignedCleanupOrder Order(ExecutorAction action, string path)
     {
         var options = action == ExecutorAction.SkipAndRememberKeep ? "{}" : ReviewTargetIdentity.CaptureOptions([path]);
-        return new(action.ToString(), "keep_scan", "card", action, [path], [path], null, options,
-            ReviewSignatureCodec.Compute("keep_scan", action, [path], actionOptionsJson: options), 1);
+        return new(action.ToString(), "keep_scan", "card", action, [path], [path], options, 1);
     }
 }

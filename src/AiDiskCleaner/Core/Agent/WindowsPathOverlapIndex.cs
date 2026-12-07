@@ -35,5 +35,5 @@ internal sealed class WindowsPathOverlapIndex
     }
 
     // Including the separator makes every subtree contiguous in sort order, even beside similarly named siblings.
-    private static string Key(string path) => ReviewSignatureCodec.NormalizeCanonicalPath(path).TrimEnd(System.IO.Path.DirectorySeparatorChar) + System.IO.Path.DirectorySeparatorChar;
+    private static string Key(string path) => ReviewTargetIdentity.NormalizeCanonicalPath(path).TrimEnd(System.IO.Path.DirectorySeparatorChar) + System.IO.Path.DirectorySeparatorChar;
 }

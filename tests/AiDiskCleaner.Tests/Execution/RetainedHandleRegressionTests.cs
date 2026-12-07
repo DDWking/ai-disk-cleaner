@@ -16,6 +16,31 @@ public sealed class RetainedHandleRegressionTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void AncestorOnlyPinBlocksRenamesButAllowsLeafRemoval(bool directory)
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(_root, "parent")).FullName;
+        var path = Path.Combine(parent, "leaf");
+        if (directory) Directory.CreateDirectory(path); else File.WriteAllText(path, "cache");
+        using (RetainedPathHandle.OpenAncestors(path))
+        {
+            Assert.ThrowsAny<IOException>(() => Directory.Move(parent, parent + ".swapped"));
+            Assert.ThrowsAny<IOException>(() => Directory.Move(_root, _root + ".swapped"));
+            if (directory) Directory.Delete(path); else File.Delete(path);
+            Assert.False(Path.Exists(path));
+        }
+        Directory.Move(parent, parent + ".released");
+    }
+
+    [Fact]
+    public void AncestorOnlyPinRejectsDriveRoot()
+    {
+        var ex = Assert.Throws<IOException>(() => RetainedPathHandle.OpenAncestors(Path.GetPathRoot(_root)!));
+        Assert.Equal("Cannot mutate a drive root.", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ApprovedObjectAndAncestorsRemainPinnedThroughDeletion(bool directory)
     {
         var parent = Directory.CreateDirectory(Path.Combine(_root, "parent")).FullName;
@@ -84,7 +109,7 @@ public sealed class RetainedHandleRegressionTests : IDisposable
         var physical = Directory.CreateDirectory(Path.Combine(_root, "physical")).FullName;
         File.WriteAllText(Path.Combine(physical, "payload.dat"), "retain");
         var link = Path.Combine(_root, "junction");
-        QuarantineVaultTests.CreateJunction(link, physical);
+        CreateJunction(link, physical);
         Assert.Throws<IOException>(() => RetainedPathHandle.Open(Path.Combine(link, "payload.dat"), deleteAccess: true));
         Assert.Throws<IOException>(() => RetainedPathHandle.Open(Path.Combine(link, "created"), directoryOnly: true, createDirectories: true));
         Assert.False(Directory.Exists(Path.Combine(physical, "created")));
@@ -108,6 +133,12 @@ public sealed class RetainedHandleRegressionTests : IDisposable
         }
         Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
         Assert.Equal("retain", File.ReadAllText(sourcePath));
+    }
+
+    internal static void CreateJunction(string directory, string target)
+    {
+        Directory.CreateDirectory(directory);
+        SetJunction(directory, target);
     }
 
     private static void SetJunction(string directory, string target)

@@ -88,7 +88,7 @@ public sealed class ScanArena
     // Volume-level reconciliation aggregates computed in ComputeRollups()
     public long DedupedMftAllocatedBytes { get; private set; }
     public long SystemMetaAllocatedBytes { get; private set; }
-    public long QuarantinePendingBytes { get; private set; }
+    public long LegacyVaultAllocatedBytes { get; private set; }
     public long HardlinkInflationSavedBytes { get; private set; }
     public long CloudPlaceholderLogicalBytes { get; private set; }
 
@@ -303,7 +303,7 @@ public sealed class ScanArena
         byte nFlags = 0;
         if (parentNodeIdx < 0)
         {
-            if (IsPathInsideQuarantineVault(RootCanonicalPath))
+            if (IsPathInsideLegacyVault(RootCanonicalPath))
             {
                 nFlags |= NodeFlagQuarantine;
             }
@@ -434,7 +434,7 @@ public sealed class ScanArena
         {
             DedupedMftAllocatedBytes = 0;
             SystemMetaAllocatedBytes = 0;
-            QuarantinePendingBytes = 0;
+            LegacyVaultAllocatedBytes = 0;
             HardlinkInflationSavedBytes = 0;
             CloudPlaceholderLogicalBytes = 0;
             _rollupsComputed = true;
@@ -746,7 +746,7 @@ public sealed class ScanArena
         }
 
         DedupedMftAllocatedBytes = dedupedNormalAlloc;
-        QuarantinePendingBytes = quarantineAlloc;
+        LegacyVaultAllocatedBytes = quarantineAlloc;
         SystemMetaAllocatedBytes = systemMetaAlloc;
         HardlinkInflationSavedBytes = Math.Max(0L, rawNormalAllocSum - dedupedNormalAlloc);
         CloudPlaceholderLogicalBytes = cloudLogicalTotal;
@@ -888,7 +888,7 @@ public sealed class ScanArena
         uint ReparseTag,
         int LinkCount);
 
-    public static bool IsPathInsideQuarantineVault(string normalizedPath)
+    public static bool IsPathInsideLegacyVault(string normalizedPath)
     {
         if (string.IsNullOrWhiteSpace(normalizedPath))
         {
@@ -1013,8 +1013,7 @@ public sealed class ScanArena
             TotalUsedBytes: Math.Max(0L, totalUsedBytes),
             FreeBytes: Math.Max(0L, freeBytes),
             DedupedMftAllocatedBytes: DedupedMftAllocatedBytes,
-            SystemReservedBytes: Math.Max(0L, SystemMetaAllocatedBytes + extraSystemReservedBytes),
-            QuarantinePendingBytes: QuarantinePendingBytes,
+            SystemReservedBytes: Math.Max(0L, SystemMetaAllocatedBytes + LegacyVaultAllocatedBytes + extraSystemReservedBytes),
             HardlinkInflationSavedBytes: HardlinkInflationSavedBytes,
             CloudPlaceholderLogicalBytes: CloudPlaceholderLogicalBytes);
     }

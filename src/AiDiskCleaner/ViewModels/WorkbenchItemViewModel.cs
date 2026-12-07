@@ -23,10 +23,10 @@ public sealed class WorkbenchItemViewModel : ObservableObject
     public bool HasUncertaintyNote => !string.IsNullOrWhiteSpace(UncertaintyNote);
     public string? ReviewerNote => Card.RedTeamVerdictNote;
     public bool HasReviewerNote => !string.IsNullOrWhiteSpace(ReviewerNote);
-    public bool IsSafeDirectDelete => Card.Tier == RiskTier.T1SafeRegenerable && Card.RecommendedAction == ExecutorAction.DirectDelete;
-    public bool IsQuarantineReview => !IsSafeDirectDelete;
+    public bool IsSafeClean => Card.Tier == RiskTier.T1SafeRegenerable;
+    public bool IsReviewConfirm => !IsSafeClean;
     public bool IsOfflineRule => Card.IsDeterministicOfflineRule;
-    public string ActionBadgeText => IsSafeDirectDelete ? "安全清理" : "同卷隔离 7 天";
+    public string ActionBadgeText => IsSafeClean ? "安全清理" : "待确认";
     public string SourceBadgeText => IsOfflineRule ? "本地规则" : "AI 复核";
     public string ShortPathPreview => Card.TargetPaths.Count switch
     {

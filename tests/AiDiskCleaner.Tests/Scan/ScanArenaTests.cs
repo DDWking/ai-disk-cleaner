@@ -129,7 +129,7 @@ public sealed class ScanArenaTests
             V4ScanNative.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, V4ScanNative.IO_REPARSE_TAG_CLOUD, 1, true, true, false, false);
         arena.AddTreeLink(root, cloudSlot, "onedrive.mp4");
 
-        // Quarantine subtree: 20 MiB -> must go into QuarantinePendingBytes, NOT DedupedMftAllocatedBytes!
+        // Quarantine subtree: 20 MiB -> must go into LegacyVaultAllocatedBytes, NOT DedupedMftAllocatedBytes!
         int qDirSlot = arena.GetOrAddFileSlot(200, 0, true, true, 0, 0, 0, 0, 0, V4ScanNative.FILE_ATTRIBUTE_DIRECTORY, 0, 1, true, false, false, false);
         int qDir = arena.AddTreeLink(root, qDirSlot, ScanArena.QuarantineDirectoryName);
         int qFileSlot = arena.GetOrAddFileSlot(201, 0, true, false, 20 * mib, 20 * mib, 0, 0, 0, 0, 0, 1, true, false, false, false);
@@ -147,8 +147,8 @@ public sealed class ScanArenaTests
             extraSystemReservedBytes: 0L);
 
         Assert.Equal(100 * mib, recon.DedupedMftAllocatedBytes);
-        Assert.Equal(10 * mib, recon.SystemReservedBytes);
-        Assert.Equal(20 * mib, recon.QuarantinePendingBytes);
+        Assert.Equal(30 * mib, recon.SystemReservedBytes);
+        Assert.Equal(20 * mib, arena.LegacyVaultAllocatedBytes);
         Assert.Equal(130 * mib, recon.AccountedBytes);
         Assert.Equal(1 * mib, recon.UnindexedGapBytes);
         Assert.Equal(500 * mib, recon.CloudPlaceholderLogicalBytes);
@@ -171,7 +171,7 @@ public sealed class ScanArenaTests
         arena.ComputeRollups();
 
         Assert.Equal(0L, arena.DedupedMftAllocatedBytes);
-        Assert.Equal(8192L, arena.QuarantinePendingBytes);
+        Assert.Equal(8192L, arena.LegacyVaultAllocatedBytes);
         Assert.True(arena.IsQuarantineNode(root));
     }
 }

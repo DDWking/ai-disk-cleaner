@@ -24,7 +24,7 @@ public sealed record PathGuardVerdict(
     string Reason,
     bool CanPenetrateChildren,
     bool CanDirectDelete,
-    bool CanQuarantine);
+    bool CanRecycle);
 
 /// <summary>
 /// Single source of truth for path safety across scanning, graph rules, AI tools, and execution.
@@ -124,7 +124,6 @@ public sealed record DecisionCardActionOption(
     bool IsRecommendedDefault,
     long ReclaimableNowBytes,
     long ReclaimableAfterPurgeBytes,
-    string? NativeCommandPreview,
     string ImpactNote);
 
 /// <summary>
@@ -155,10 +154,13 @@ public sealed record DecisionCardV2(
     bool IsSelectedInBasket,
     bool IsDeterministicOfflineRule,
     string? SourceRuleId,
-    string? ReviewSignature,
     bool PassedRedTeamReview,
     string? RedTeamVerdictNote = null,
-    string ActionOptionsJson = "{}");
+    string ActionOptionsJson = "{}")
+{
+    private readonly IReadOnlyList<string> _targets = Array.AsReadOnly(TargetPaths.ToArray());
+    public IReadOnlyList<string> TargetPaths { get => _targets; init => _targets = Array.AsReadOnly(value.ToArray()); }
+}
 
 /// <summary>
 /// Item explicitly protected and surfaced in the "Kept Trust List" (避坑保留榜) to prove safety restraint.

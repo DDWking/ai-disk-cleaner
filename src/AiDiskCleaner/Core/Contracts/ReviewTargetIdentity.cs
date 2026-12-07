@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,10 +10,49 @@ namespace AiDiskCleaner.Core.Contracts;
 
 public static class ReviewTargetIdentity
 {
+    public static string NormalizeCanonicalPath(string rawPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rawPath);
+        var path = rawPath.Trim().Replace('/', '\\');
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
+        if (!Path.IsPathFullyQualified(path) || path.Split('\\').Any(segment => segment == ".."))
+            throw new ArgumentException("An absolute path without traversal is required.", nameof(rawPath));
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? string.Empty;
+        if (full.Length > root.Length) full = full.TrimEnd('\\');
+        return full.Length >= 2 && full[1] == ':' ? char.ToUpperInvariant(full[0]) + full[1..] : full;
+    }
+
+    public static IReadOnlyList<string> NormalizeAndSortPaths(IEnumerable<string> paths) =>
+        Array.AsReadOnly(paths.Select(NormalizeCanonicalPath).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray());
+
+    public static bool IsStrictOrEqualPathSubset(IEnumerable<string> candidateSubsetPaths, IEnumerable<string> approvedPaths)
+    {
+        var approved = NormalizeAndSortPaths(approvedPaths);
+        var selected = NormalizeAndSortPaths(candidateSubsetPaths);
+        return approved.Count > 0 && selected.Count > 0 && selected.All(path => approved.Any(root =>
+            path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static bool ValidateSelection(string scanId, IReadOnlyList<string> approved, IReadOnlyList<string> selected)
+    {
+        try
+        {
+            return !string.IsNullOrWhiteSpace(scanId) && selected.Count > 0 &&
+                selected.All(path => string.Equals(path, NormalizeCanonicalPath(path), StringComparison.OrdinalIgnoreCase)) &&
+                approved.All(path => string.Equals(path, NormalizeCanonicalPath(path), StringComparison.OrdinalIgnoreCase)) &&
+                IsStrictOrEqualPathSubset(selected, approved);
+        }
+        catch (ArgumentException) { return false; }
+        catch (NotSupportedException) { return false; }
+    }
+
     public static string CaptureOptions(IEnumerable<string> paths)
     {
         var reviewedTargets = new Dictionary<string, string>();
-        foreach (var path in ReviewSignatureCodec.NormalizeAndSortPaths(paths))
+        foreach (var path in ReviewTargetIdentity.NormalizeAndSortPaths(paths))
         {
             if (ReadIdentity(path) is { } id)
             {

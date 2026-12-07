@@ -45,18 +45,17 @@ public sealed record AgentUiEvent(
     string? ActivityToolName = null);
 
 /// <summary>
-/// Output of DP6 IsolatedLlmPlanReviewer (zero-history 4D Delete Regret Simulator + SHA-256 signature).
+/// Output of the isolated plan reviewer.
 /// </summary>
 public sealed record PlanReviewVerdict(
     bool Approved,
-    string? ReviewSignature,
     string VerdictReason,
     ExecutorAction VerifiedAction,
     IReadOnlyList<string> VerifiedCanonicalPaths,
     RiskTier FinalTier);
 
 /// <summary>
-/// DP6 red-team plan reviewer and deterministic SHA-256 signature verifier.
+/// DP6 red-team plan reviewer.
 /// </summary>
 public interface IV4PlanReviewer : IPlanReviewer
 {
@@ -66,13 +65,6 @@ public interface IV4PlanReviewer : IPlanReviewer
         LogicalEntityRecord? entityContext,
         CancellationToken ct);
 
-    bool VerifyReviewSignature(
-        string expectedSignature,
-        string scanId,
-        ExecutorAction action,
-        IReadOnlyList<string> canonicalPaths,
-        string? canonicalCommand,
-        string actionOptionsJson);
 }
 
 /// <summary>
