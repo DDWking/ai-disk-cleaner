@@ -133,7 +133,7 @@ public sealed class ScanSafetyRegressionTests
         var sibling = root.CreateSubdirectory("readable");
         using var identity = WindowsIdentity.GetCurrent();
         using var restrictedToken = WindowsAclTestToken.Create(identity);
-        var original = child.GetAccessControl();
+        var denyList = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
         var restricted = child.GetAccessControl();
         try
         {
@@ -141,7 +141,7 @@ public sealed class ScanSafetyRegressionTests
             File.WriteAllText(Path.Combine(root.FullName, "root-task"), taskXml);
             File.WriteAllText(Path.Combine(child.FullName, "hidden-task"), taskXml);
             File.WriteAllText(Path.Combine(sibling.FullName, "readable-task"), taskXml);
-            restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny));
+            restricted.AddAccessRule(denyList);
             if (!revokeAfterOpen) child.SetAccessControl(restricted);
 
             var visited = new List<string>();
@@ -174,7 +174,8 @@ public sealed class ScanSafetyRegressionTests
         }
         finally
         {
-            child.SetAccessControl(original);
+            restricted.RemoveAccessRuleSpecific(denyList);
+            child.SetAccessControl(restricted);
             root.Delete(recursive: true);
         }
     }
