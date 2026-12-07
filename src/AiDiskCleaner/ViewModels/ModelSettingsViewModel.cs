@@ -8,10 +8,9 @@ public sealed class ModelSettingsViewModel : ObservableObject
 {
     private static readonly IReadOnlyList<ModelProtocolOption> ProtocolOptionsValue = Array.AsReadOnly<ModelProtocolOption>(
     [
-        new(LlmWireProtocol.AutoDetect, "自动识别"),
-        new(LlmWireProtocol.OpenAiCompletions, "OpenAI 兼容"),
+        new(LlmWireProtocol.OpenAiCompletions, "OpenAI Chat Completions"),
         new(LlmWireProtocol.OpenAiResponses, "OpenAI Responses"),
-        new(LlmWireProtocol.AnthropicMessages, "Anthropic"),
+        new(LlmWireProtocol.AnthropicMessages, "Anthropic Messages"),
         new(LlmWireProtocol.GeminiGenerateContent, "Gemini"),
     ]);
 
@@ -22,6 +21,7 @@ public sealed class ModelSettingsViewModel : ObservableObject
     private readonly Action<bool>? _applyTheme;
     private SingleModelConfig _loadedConfig = new(string.Empty, string.Empty, string.Empty);
     private CancellationTokenSource? _testCts;
+    private int _testGeneration;
     private string _baseUrl = string.Empty;
     private string _apiKey = string.Empty;
     private string _modelId = string.Empty;
@@ -40,8 +40,9 @@ public sealed class ModelSettingsViewModel : ObservableObject
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _getIsDarkTheme = getIsDarkTheme;
         _applyTheme = applyTheme;
-        TestConnectionCommand = new AsyncRelayCommand(TestConnectionAsync, () => !IsTesting);
+        TestConnectionCommand = new AsyncRelayCommand(TestConnectionAsync, () => !IsTesting, allowConcurrentExecution: true);
         SaveCommand = new RelayCommand(Save);
+        ApplyPresetCommand = new RelayCommand<string>(ApplyPreset);
         ReloadFromStore();
     }
 
@@ -78,10 +79,29 @@ public sealed class ModelSettingsViewModel : ObservableObject
 
     public ICommand TestConnectionCommand { get; }
     public ICommand SaveCommand { get; }
+    public ICommand ApplyPresetCommand { get; }
     public event Action? SavedSuccessfully;
+
+    private void ApplyPreset(string? name)
+    {
+        CancelPendingTest();
+        var preset = name switch
+        {
+            "DeepSeek" => ("https://api.deepseek.com/v1", LlmWireProtocol.OpenAiCompletions, "deepseek-chat"),
+            "OpenAI" => ("https://api.openai.com/v1", LlmWireProtocol.OpenAiResponses, "gpt-4o-mini"),
+            "Anthropic" => ("https://api.anthropic.com/v1", LlmWireProtocol.AnthropicMessages, "claude-sonnet-4-5"),
+            "Gemini" => ("https://generativelanguage.googleapis.com/v1beta", LlmWireProtocol.GeminiGenerateContent, "gemini-2.5-flash"),
+            "Ollama 本地" => ("http://localhost:11434/v1", LlmWireProtocol.OpenAiCompletions, "qwen2.5:7b"),
+            _ => (BaseUrl, PreferredProtocol, ModelId),
+        };
+        (BaseUrl, PreferredProtocol, ModelId) = preset;
+        TestStatusText = null;
+        LastTestSucceeded = null;
+    }
 
     public void ReloadFromStore()
     {
+        CancelPendingTest();
         var config = _store.Load();
         _loadedConfig = config;
         _baseUrl = config.BaseUrl;
@@ -100,13 +120,19 @@ public sealed class ModelSettingsViewModel : ObservableObject
 
     public void CancelPendingTest()
     {
-        _testCts?.Cancel();
-        _testCts?.Dispose();
+        _testGeneration++;
+        var pending = _testCts;
         _testCts = null;
+        IsTesting = false;
+        TestStatusText = null;
+        LastTestSucceeded = null;
+        pending?.Cancel();
     }
 
     private async Task TestConnectionAsync()
     {
+        CancelPendingTest();
+        int generation = _testGeneration;
         if (!IsConfigured)
         {
             LastTestSucceeded = false;
@@ -114,7 +140,6 @@ public sealed class ModelSettingsViewModel : ObservableObject
             return;
         }
 
-        CancelPendingTest();
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         _testCts = cts;
         IsTesting = true;
@@ -122,21 +147,24 @@ public sealed class ModelSettingsViewModel : ObservableObject
         try
         {
             var result = await _llmClient.ProbeSingleModelAsync(BuildConfig(), cts.Token);
+            if (generation != _testGeneration) return;
             LastTestSucceeded = result.Success;
             string elapsed = result.LatencyMs < 1000
                 ? $"{result.LatencyMs} ms"
                 : FormattableString.Invariant($"{result.LatencyMs / 1000.0:0.0} s");
             TestStatusText = result.Success
-                ? $"连接成功 · 已识别 {ProtocolLabel(result.ResolvedProtocol)} · 耗时 {elapsed}"
+                ? $"连接成功 · {ProtocolLabel(result.ResolvedProtocol)} · {elapsed}"
                 : "连接失败，请检查服务地址、模型名称和密钥。";
         }
         catch (OperationCanceledException)
         {
+            if (generation != _testGeneration) return;
             LastTestSucceeded = false;
             TestStatusText = "连接测试已取消或超时。";
         }
         catch
         {
+            if (generation != _testGeneration) return;
             LastTestSucceeded = false;
             TestStatusText = "连接失败，请检查网络和模型配置。";
         }
@@ -144,7 +172,7 @@ public sealed class ModelSettingsViewModel : ObservableObject
         {
             if (ReferenceEquals(_testCts, cts)) _testCts = null;
             cts.Dispose();
-            IsTesting = false;
+            if (generation == _testGeneration) IsTesting = false;
         }
     }
 
@@ -169,5 +197,5 @@ public sealed class ModelSettingsViewModel : ObservableObject
         ModelId = ModelId.Trim(),
         PreferredProtocol = PreferredProtocol,
     };
-    private string ProtocolLabel(LlmWireProtocol protocol) => ProtocolOptions.FirstOrDefault(option => option.Value == protocol)?.LabelZh ?? "自动识别";
+    private string ProtocolLabel(LlmWireProtocol protocol) => ProtocolOptions.FirstOrDefault(option => option.Value == protocol)?.LabelZh ?? "未知协议";
 }

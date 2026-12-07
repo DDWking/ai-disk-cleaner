@@ -138,6 +138,84 @@ public sealed class UiSafetyAndLifecycleTests
     }
 
 
+    [Theory]
+    [InlineData("DeepSeek", "https://api.deepseek.com/v1", LlmWireProtocol.OpenAiCompletions, "deepseek-chat")]
+    [InlineData("OpenAI", "https://api.openai.com/v1", LlmWireProtocol.OpenAiResponses, "gpt-4o-mini")]
+    [InlineData("Anthropic", "https://api.anthropic.com/v1", LlmWireProtocol.AnthropicMessages, "claude-sonnet-4-5")]
+    [InlineData("Gemini", "https://generativelanguage.googleapis.com/v1beta", LlmWireProtocol.GeminiGenerateContent, "gemini-2.5-flash")]
+    [InlineData("Ollama 本地", "http://localhost:11434/v1", LlmWireProtocol.OpenAiCompletions, "qwen2.5:7b")]
+    [InlineData("自定义", "https://custom.example/v1", LlmWireProtocol.AnthropicMessages, "custom-model")]
+    public void ProviderPresetsPreserveExistingKeyAndLeaveCustomFieldsEditable(string preset, string url, LlmWireProtocol protocol, string model)
+    {
+        using var dir = new TempDir();
+        var store = new V4ModelConfigStore(dir.Path);
+        var config = new SingleModelConfig("https://custom.example/v1", "existing-credential", "custom-model", LlmWireProtocol.AnthropicMessages);
+        Assert.True(store.Save(config, out _));
+        var settings = new ModelSettingsViewModel(store,
+            new BlockingProbeLlm(_ => throw new InvalidOperationException("Presets must not make requests")), new ImmediateDispatcher());
+        settings.ApplyPresetCommand.Execute(preset);
+        Assert.Equal(url, settings.BaseUrl);
+        Assert.Equal(protocol, settings.PreferredProtocol);
+        Assert.Equal(model, settings.ModelId);
+        Assert.Equal(config.ApiKey, settings.ApiKey);
+        Assert.Equal(4, settings.ProtocolOptions.Count);
+        settings.SaveCommand.Execute(null);
+        Assert.Equal(config with { BaseUrl = url, PreferredProtocol = protocol, ModelId = model }, store.Load());
+        settings.BaseUrl = config.BaseUrl;
+        settings.PreferredProtocol = config.PreferredProtocol;
+        settings.ModelId = config.ModelId;
+        Assert.Equal(config.BaseUrl, settings.BaseUrl);
+    }
+
+    [Theory]
+    [InlineData("success", false)]
+    [InlineData("cancel", false)]
+    [InlineData("error", false)]
+    [InlineData("success", true)]
+    [InlineData("cancel", true)]
+    [InlineData("error", true)]
+    public async Task PresetSwitchInvalidatesLateProbeAndDoesNotClearNewProbeState(string completion, bool startNewTest)
+    {
+        using var dir = new TempDir();
+        var first = new TaskCompletionSource<GatewayProbeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<GatewayProbeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken firstToken = default;
+        int calls = 0;
+        var settings = new ModelSettingsViewModel(new V4ModelConfigStore(dir.Path), new BlockingProbeLlm(ct =>
+        {
+            if (++calls == 1) { firstToken = ct; return first.Task; }
+            return second.Task;
+        }), new ImmediateDispatcher());
+        Task StartTest() => (Task)typeof(ModelSettingsViewModel).GetMethod("TestConnectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(settings, null)!;
+        settings.ApplyPresetCommand.Execute("DeepSeek");
+        Task oldTest = StartTest();
+        Assert.True(settings.IsTesting);
+        settings.ApplyPresetCommand.Execute("OpenAI");
+        Assert.True(firstToken.IsCancellationRequested);
+        Assert.Null(settings.TestStatusText);
+        Assert.Null(settings.LastTestSucceeded);
+        Assert.False(settings.IsTesting);
+        Assert.True(settings.TestConnectionCommand.CanExecute(null));
+        Task? newTest = startNewTest ? StartTest() : null;
+        string? currentStatus = settings.TestStatusText;
+        if (completion == "success") first.SetResult(new(true, LlmWireProtocol.OpenAiCompletions, false, false, 1, ""));
+        else if (completion == "cancel") first.SetCanceled();
+        else first.SetException(new IOException("late failure"));
+        await oldTest.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(startNewTest, settings.IsTesting);
+        Assert.Equal(currentStatus, settings.TestStatusText);
+        Assert.Null(settings.LastTestSucceeded);
+        Assert.Equal("gpt-4o-mini", settings.ModelId);
+        if (newTest is not null)
+        {
+            second.SetResult(new(true, LlmWireProtocol.OpenAiResponses, false, false, 2, ""));
+            await newTest.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(settings.IsTesting);
+            Assert.True(settings.LastTestSucceeded);
+            Assert.Contains("OpenAI Responses", settings.TestStatusText);
+        }
+    }
+
     [Fact]
     public async Task ModelSettings_Save_preserves_hidden_fields_and_CancelPendingTest_cancels_probe()
     {
@@ -165,7 +243,7 @@ public sealed class UiSafetyAndLifecycleTests
                 observedCancel = true;
                 throw;
             }
-            return new GatewayProbeResult(false, LlmWireProtocol.AutoDetect, false, false, 0, "");
+            return new GatewayProbeResult(false, LlmWireProtocol.OpenAiCompletions, false, false, 0, "");
         });
 
         var settings = new ModelSettingsViewModel(store, llm, new ImmediateDispatcher());
@@ -388,7 +466,7 @@ public sealed class UiSafetyAndLifecycleTests
                 _ => { },
                 _ => new RevealResult(RevealKind.OpenedDirectory, "", ""),
                 () => false,
-                _ => { });
+                _ => { }, isElevatedProvider: () => true, exitApplication: () => { });
         }
 
         public MainWorkbenchViewModel ViewModel { get; }

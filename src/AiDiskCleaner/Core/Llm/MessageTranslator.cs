@@ -26,7 +26,7 @@ public static class MessageTranslator
 
     public static TranslatedHistory Translate(
         IReadOnlyList<UnifiedChatMessage> history,
-        LlmWireProtocol targetProtocol = LlmWireProtocol.AutoDetect,
+        LlmWireProtocol targetProtocol = LlmWireProtocol.OpenAiCompletions,
         string? targetModelId = null)
     {
         ArgumentNullException.ThrowIfNull(history);

@@ -5,7 +5,6 @@ namespace AiDiskCleaner.Core.Contracts;
 /// </summary>
 public enum LlmWireProtocol
 {
-    AutoDetect = 0,
     OpenAiCompletions = 1,
     OpenAiResponses = 2,
     AnthropicMessages = 3,
@@ -19,14 +18,14 @@ public sealed record SingleModelConfig(
     string BaseUrl,
     string ApiKey,
     string ModelId,
-    LlmWireProtocol PreferredProtocol = LlmWireProtocol.AutoDetect,
+    LlmWireProtocol PreferredProtocol = LlmWireProtocol.OpenAiCompletions,
     int ContextWindowTokens = 128_000,
     int MaxOutputTokens = 8_192,
     bool EnableThinking = true,
     string? ReasoningEffort = null);
 
 /// <summary>
-/// Result of the low-cost GatewayProtocolProbe (MaxOutputTokens=64 + __dsh_probe_invalid__ sentinel check).
+/// Result of a single connectivity request using the configured protocol.
 /// </summary>
 public sealed record GatewayProbeResult(
     bool Success,
@@ -120,7 +119,7 @@ public sealed record UnifiedLlmResponse(
     LlmWireProtocol WireProtocol);
 
 /// <summary>
-/// DP3 + DP4 unified transport & protocol auto-probing client contract implemented by Track 3.
+/// Unified transport with explicit protocol selection.
 /// </summary>
 public interface IUnifiedLlmClient : IModelTransport
 {

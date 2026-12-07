@@ -89,18 +89,16 @@ public sealed class StreamCLlmRegressionTests
     [InlineData("headers")]
     [InlineData("success-body")]
     [InlineData("error-body")]
-    [InlineData("sentinel-headers")]
-    [InlineData("sentinel-body")]
-    public async Task ProbeDeadlineCoversHeadersBodiesAndSentinelAndReleasesLease(string phase)
+    public async Task ConnectionTestDeadlineCoversHeadersAndBodies(string phase)
     {
         var hanging = new KeepOpenStream("");
         int calls = 0;
         using var handler = new Handler(async (_, ct) =>
         {
-            int call = ++calls;
-            if (phase == "headers" || phase == "sentinel-headers" && call == 2)
+            calls++;
+            if (phase == "headers")
                 await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-            if (phase == "success-body" || phase == "error-body" || phase == "sentinel-body" && call == 2)
+            if (phase == "success-body" || phase == "error-body")
             {
                 var response = new HttpResponseMessage(phase == "success-body" ? HttpStatusCode.OK : HttpStatusCode.BadRequest)
                     { Content = new StreamContent(hanging) };
@@ -109,50 +107,34 @@ public sealed class StreamCLlmRegressionTests
             }
             return Json("""{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}""");
         });
-        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var gate = new LlmRateGate(maxConcurrency: 1, maxRetries: 0);
-        var probe = new GatewayProtocolProbe(http, gate,
-            new Dictionary<LlmWireProtocol, IUnifiedProtocolAdapter> { [Config.PreferredProtocol] = new OpenAiCompletionsAdapter() },
-            probeTimeout: TimeSpan.FromMilliseconds(200));
+        var client = new UnifiedLlmClient(handler, streamReadTimeout: TimeSpan.FromMilliseconds(200));
 
-        var result = await probe.ProbeAsync(Config, default).WaitAsync(TestTimeout);
+        var result = await client.ProbeSingleModelAsync(Config, default).WaitAsync(TestTimeout);
 
         Assert.False(result.Success);
         Assert.Contains("timed out", result.DiagnosticMessage);
-        Assert.Equal(phase.StartsWith("sentinel", StringComparison.Ordinal) ? 2 : 1, calls);
+        Assert.Equal(1, calls);
         if (phase.EndsWith("body", StringComparison.Ordinal)) Assert.True(hanging.WasDisposed);
-        // A fresh lease proves neither the initial body nor the sentinel retained capacity.
-        using var lease = await gate.SendAndLeaseWithRetryAsync(
-            _ => Task.FromResult(new HttpRequestMessage(HttpMethod.Get, "https://offline.example/")),
-            (_, _) => Task.FromResult(Json("{}"))).WaitAsync(TestTimeout);
     }
 
     [Fact]
-    public async Task ProbeUsesTheSameDeadlineTokenForReplyAndReasoningSentinel()
+    public async Task ConnectionTestReadsReplyWithACancelableDeadline()
     {
         var tokens = new List<CancellationToken>();
-        int calls = 0;
         using var handler = new Handler((_, _) =>
         {
-            bool sentinel = ++calls == 2;
-            return Task.FromResult(new HttpResponseMessage(sentinel ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new RecordingJsonContent(sentinel
-                    ? """{"error":{"message":"expected one of: low, medium, high"}}"""
-                    : """{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}""", tokens),
+                Content = new RecordingJsonContent("""{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}""", tokens),
             });
         });
-        using var http = new HttpClient(handler);
-        var probe = new GatewayProtocolProbe(http, new LlmRateGate(maxRetries: 0),
-            new Dictionary<LlmWireProtocol, IUnifiedProtocolAdapter> { [Config.PreferredProtocol] = new OpenAiCompletionsAdapter() });
+        var client = new UnifiedLlmClient(handler);
 
-        var result = await probe.ProbeAsync(Config, default);
+        var result = await client.ProbeSingleModelAsync(Config, default);
 
         Assert.True(result.Success);
-        Assert.True(result.SupportsReasoningEffort);
-        Assert.Equal(2, tokens.Count);
-        Assert.True(tokens[0].CanBeCanceled);
-        Assert.Equal(tokens[0], tokens[1]);
+        Assert.False(result.SupportsReasoningEffort);
+        Assert.True(Assert.Single(tokens).CanBeCanceled);
     }
 
     [Fact]

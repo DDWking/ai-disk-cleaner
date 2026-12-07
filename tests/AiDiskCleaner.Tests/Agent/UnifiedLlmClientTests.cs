@@ -383,6 +383,19 @@ public sealed class UnifiedLlmClientTests
         Assert.Equal("call_fn_02", input[4].GetProperty("call_id").GetString());
     }
 
+    [Theory]
+    [InlineData("{\"choices\":[]}")]
+    [InlineData("{\"choices\":[{\"message\":{\"content\":\"   \"}}]}")]
+    public async Task ConnectionTestRejectsEmptyHttp200WithOneRequest(string body)
+    {
+        var handler = new ScriptedHttpMessageHandler((_, _) => JsonResponse(body));
+        var client = new UnifiedLlmClient(handler, InstantRateGate());
+        var result = await client.ProbeSingleModelAsync(new SingleModelConfig("https://offline.example/v1", "", "model"), default);
+        Assert.False(result.Success);
+        Assert.Equal("模型返回空响应，请检查模型名称与协议。", result.DiagnosticMessage);
+        Assert.Single(handler.Calls);
+    }
+
     [Fact]
     public async Task Responses_ExplicitEffortIsSentAndCannotBeDowngraded()
     {
@@ -768,56 +781,46 @@ public sealed class UnifiedLlmClientTests
         Assert.Equal(TimeSpan.FromSeconds(7), httpDateDelay);
     }
 
-    [Fact]
-    public async Task GatewayProtocolProbe_DetectsProtocol_SupportsThinkingOnlyProbe_AndInvalidEffortSentinel()
+    [Theory]
+    [InlineData(LlmWireProtocol.OpenAiCompletions, "/v1/chat/completions", "{\"choices\":[{\"message\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}")]
+    [InlineData(LlmWireProtocol.OpenAiResponses, "/v1/responses", "{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"thinking ok\"}]}]}")]
+    [InlineData(LlmWireProtocol.AnthropicMessages, "/v1/messages", "{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"end_turn\"}")]
+    [InlineData(LlmWireProtocol.GeminiGenerateContent, "/v1beta/models/test-model:generateContent", "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}")]
+    public async Task ConnectionTestSendsExactlyOnceToSelectedProtocol(LlmWireProtocol protocol, string path, string reply)
     {
         var handler = new ScriptedHttpMessageHandler((call, _) =>
         {
-            using var doc = JsonDocument.Parse(call.Body);
-            var root = doc.RootElement;
-
-            if (call.RequestUri.AbsolutePath.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
-            {
-                // Minimal connectivity probe: MaxOutputTokens == 64, no reasoning sentinel
-                if (root.TryGetProperty("reasoning", out var reasoning) &&
-                    reasoning.TryGetProperty("effort", out var effort) &&
-                    effort.GetString() == GatewayProtocolProbe.InvalidEffortSentinel)
-                {
-                    return JsonResponse(
-                        "{\"error\":{\"message\":\"Invalid reasoning.effort: expected one of \\\"low\\\"|\\\"medium\\\"|\\\"high\\\"\"}}",
-                        HttpStatusCode.BadRequest);
-                }
-
-                Assert.Equal(64, root.GetProperty("max_output_tokens").GetInt32());
-                // Thinking-only response (empty output text, non-empty reasoning summary) must still count as reachable
-                return JsonResponse(
-                    "{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_probe\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"thinking ok\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":10}}");
-            }
-
-            return JsonResponse("{\"error\":{\"message\":\"not supported on this endpoint\"}}", HttpStatusCode.NotFound);
+            Assert.Equal(path, call.RequestUri.AbsolutePath);
+            Assert.DoesNotContain("__dsh_probe_invalid__", call.Body);
+            return JsonResponse(reply);
         });
-
         var client = new UnifiedLlmClient(handler, InstantRateGate());
-        var config = new SingleModelConfig("https://gateway.example.test/v1", SyntheticApiKey, "gpt-5.1", LlmWireProtocol.AutoDetect);
-
+        string baseUrl = protocol == LlmWireProtocol.GeminiGenerateContent ? "https://gateway.example.test/v1beta" : "https://gateway.example.test/v1";
+        var config = new SingleModelConfig(baseUrl, SyntheticApiKey, "test-model", protocol);
         var probe = await client.ProbeSingleModelAsync(config, CancellationToken.None);
-
-        Assert.True(probe.Success);
-        Assert.Equal(LlmWireProtocol.OpenAiResponses, probe.ResolvedProtocol);
-        Assert.True(probe.SupportsTools);
-        Assert.True(probe.SupportsReasoningEffort);
-
-        Assert.True(client.TryGetCachedProtocol("https://gateway.example.test/v1", "gpt-5.1", out var cached));
-        Assert.Equal(LlmWireProtocol.OpenAiResponses, cached);
+        Assert.True(probe.Success, probe.DiagnosticMessage);
+        Assert.Equal(protocol, probe.ResolvedProtocol);
+        Assert.Single(handler.Calls);
+        Assert.False(probe.SupportsReasoningEffort);
         Assert.Equal(4, client.Adapters.Count);
-        Assert.Contains(LlmWireProtocol.OpenAiCompletions, client.Adapters.Keys);
-        Assert.Contains(LlmWireProtocol.OpenAiResponses, client.Adapters.Keys);
-        Assert.Contains(LlmWireProtocol.AnthropicMessages, client.Adapters.Keys);
-        Assert.Contains(LlmWireProtocol.GeminiGenerateContent, client.Adapters.Keys);
-
-        // Verify default constructor (httpHandler: null -> DoH no-redirect client) instantiates cleanly
         var defaultClient = new UnifiedLlmClient();
         Assert.False(await defaultClient.ProbeConnectivityAsync(CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(404)]
+    [InlineData(429)]
+    [InlineData(503)]
+    public async Task FailedConnectionTestNeverRetriesOrFallsBack(int status)
+    {
+        var handler = new ScriptedHttpMessageHandler((_, _) =>
+            JsonResponse("{\"error\":{\"message\":\"unsupported reasoning parameter\"}}", (HttpStatusCode)status));
+        var client = new UnifiedLlmClient(handler, InstantRateGate());
+        var config = new SingleModelConfig("https://offline.example/v1", "", "model", LlmWireProtocol.OpenAiResponses);
+        Assert.False((await client.ProbeSingleModelAsync(config, default)).Success);
+        var call = Assert.Single(handler.Calls);
+        Assert.EndsWith("/responses", call.RequestUri.AbsolutePath);
     }
 
     [Fact]

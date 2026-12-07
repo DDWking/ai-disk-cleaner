@@ -5,9 +5,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Xml;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Native;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
 
@@ -267,7 +267,6 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     private const int ErrorMoreData = 234;
     private const int MaxTaskXmlFiles = 250;
     private const int MaxShortcutFiles = 300;
-    private const int MaxPackageJsonBytes = 64 * 1024;
     private const int MaxTaskXmlBytes = 256 * 1024;
     private const int DefaultCollectionDeadlineMs = 180;
 
@@ -1213,24 +1212,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         continue;
                     }
 
-                    try
-                    {
-                        using var appChain = ScanPathSafety.OpenDirectory(appDir);
-                        string? version = TryReadScoopVersion(appDir);
-                        results.Add(new LiveAnchorRecord(
-                            AnchorId: string.Empty,
-                            Kind: AnchorKind.PackageManager,
-                            DisplayName: appName,
-                            Publisher: "Scoop",
-                            Version: version,
-                            InstallPath: LiveAnchorMap.NormalizePath(appDir),
-                            ExecutablePath: null,
-                            SourceKeyOrPath: $"scoop:{appDir}"));
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        // Skip this cloud/reparse/inaccessible package and keep collecting its siblings.
-                    }
+                    AddPackageDirectoryAnchor(appDir, appName, "Scoop", "scoop", results);
                 }
             }
             catch
@@ -1270,6 +1252,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
             try
             {
+                using var libChain = ScanPathSafety.OpenDirectory(libDir);
                 foreach (string pkgDir in Directory.EnumerateDirectories(libDir))
                 {
                     if (ct.IsCancellationRequested)
@@ -1283,16 +1266,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         continue;
                     }
 
-                    var (id, version, authors) = TryReadNuspecMetadata(pkgDir);
-                    results.Add(new LiveAnchorRecord(
-                        AnchorId: string.Empty,
-                        Kind: AnchorKind.PackageManager,
-                        DisplayName: string.IsNullOrWhiteSpace(id) ? dirName : id,
-                        Publisher: string.IsNullOrWhiteSpace(authors) ? "Chocolatey" : authors,
-                        Version: version,
-                        InstallPath: LiveAnchorMap.NormalizePath(pkgDir),
-                        ExecutablePath: null,
-                        SourceKeyOrPath: $"choco:{pkgDir}"));
+                    AddPackageDirectoryAnchor(pkgDir, dirName, "Chocolatey", "choco", results);
                 }
             }
             catch
@@ -1318,6 +1292,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
         try
         {
+            using var modulesChain = ScanPathSafety.OpenDirectory(nodeModulesDir);
             foreach (string entry in Directory.EnumerateDirectories(nodeModulesDir))
             {
                 if (ct.IsCancellationRequested)
@@ -1335,6 +1310,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 {
                     try
                     {
+                        using var scopeChain = ScanPathSafety.OpenDirectory(entry);
                         foreach (string scopedPkgDir in Directory.EnumerateDirectories(entry))
                         {
                             if (ct.IsCancellationRequested)
@@ -1348,10 +1324,10 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                                 continue;
                             }
 
-                            AddNpmPackageAnchor(
+                            AddPackageDirectoryAnchor(
                                 scopedPkgDir,
                                 $"{folderName}/{scopedPkgName}",
-                                results);
+                                "npm", "npm", results);
                         }
                     }
                     catch
@@ -1361,7 +1337,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 }
                 else
                 {
-                    AddNpmPackageAnchor(entry, folderName, results);
+                    AddPackageDirectoryAnchor(entry, folderName, "npm", "npm", results);
                 }
             }
         }
@@ -1371,22 +1347,19 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
     }
 
-    private static void AddNpmPackageAnchor(
-        string packageDir,
-        string fallbackName,
-        List<LiveAnchorRecord> results)
+    internal static void AddPackageDirectoryAnchor(string packageDir, string fallbackName,
+        string publisher, string source, List<LiveAnchorRecord> results)
     {
-        string packageJsonPath = Path.Combine(packageDir, "package.json");
-        var (pkgName, version, author) = TryReadPackageJsonMetadata(packageJsonPath);
-        results.Add(new LiveAnchorRecord(
-            AnchorId: string.Empty,
-            Kind: AnchorKind.PackageManager,
-            DisplayName: string.IsNullOrWhiteSpace(pkgName) ? fallbackName : pkgName,
-            Publisher: string.IsNullOrWhiteSpace(author) ? "npm" : author,
-            Version: version,
-            InstallPath: LiveAnchorMap.NormalizePath(packageDir),
-            ExecutablePath: null,
-            SourceKeyOrPath: $"npm:{packageDir}"));
+        try
+        {
+            using var chain = ScanPathSafety.OpenDirectory(packageDir);
+            results.Add(new LiveAnchorRecord(string.Empty, AnchorKind.PackageManager, fallbackName,
+                publisher, null, LiveAnchorMap.NormalizePath(packageDir), null, SourceKeyOrPath: $"{source}:{packageDir}"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Skip unsafe packages without losing their safe siblings.
+        }
     }
 
     // =========================================================================
@@ -1787,6 +1760,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
             try
             {
+                using var directoryChain = ScanPathSafety.OpenDirectory(currentDir);
                 foreach (string file in Directory.EnumerateFiles(currentDir))
                 {
                     if (processed >= MaxTaskXmlFiles || ct.IsCancellationRequested)
@@ -1800,14 +1774,11 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         continue;
                     }
 
-                    string? command = TryExtractTaskXmlCommand(file);
-                    string? exePath = ExtractExecutablePath(command);
-                    if (string.IsNullOrWhiteSpace(exePath))
-                    {
-                        continue;
-                    }
-
+                    string? exePath = ExtractExecutablePath(TryExtractTaskXmlCommand(file));
+                    if (string.IsNullOrWhiteSpace(exePath)) continue;
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
+                    if (normExe.Length == 0 || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
+
                     string relName = Path.GetRelativePath(tasksRoot, file);
                     results.Add(new LiveAnchorRecord(
                         AnchorId: string.Empty,
@@ -1840,15 +1811,20 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
     }
 
-    private static string? TryExtractTaskXmlCommand(string xmlPath)
+    internal static string? TryExtractTaskXmlCommand(string xmlPath)
     {
         try
         {
-            var info = new FileInfo(xmlPath);
-            if (!info.Exists || info.Length <= 0 || info.Length > MaxTaskXmlBytes)
-            {
-                return null;
-            }
+            string? parent = Path.GetDirectoryName(xmlPath);
+            if (string.IsNullOrEmpty(parent)) return null;
+            using var chain = ScanPathSafety.OpenDirectory(parent);
+            using var handle = ScanPathSafety.OpenPinned(xmlPath, V4ScanNative.GENERIC_READ);
+            ScanPathSafety.ValidateEntry(xmlPath, ScanPathSafety.InspectHandle(handle), chain.VolumeSerial, isDirectory: false);
+            using var stream = new FileStream(handle, FileAccess.Read);
+            long length = stream.Length;
+            if (length <= 0 || length > MaxTaskXmlBytes) return null;
+            byte[] buffer = new byte[(int)length];
+            stream.ReadExactly(buffer);
 
             var settings = new XmlReaderSettings
             {
@@ -1857,33 +1833,24 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 IgnoreComments = true,
                 IgnoreWhitespace = true,
             };
-
-            using var stream = new FileStream(
-                xmlPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            using var reader = XmlReader.Create(stream, settings);
-
+            using var boundedStream = new MemoryStream(buffer, writable: false);
+            using var reader = XmlReader.Create(boundedStream, settings);
             while (reader.Read())
             {
                 if (reader.NodeType == XmlNodeType.Element &&
                     string.Equals(reader.LocalName, "Command", StringComparison.OrdinalIgnoreCase))
                 {
-                    string cmd = reader.ReadElementContentAsString();
-                    if (!string.IsNullOrWhiteSpace(cmd))
-                    {
-                        return cmd.Trim();
-                    }
+                    string command = reader.ReadElementContentAsString();
+                    if (!string.IsNullOrWhiteSpace(command)) return command.Trim();
                 }
             }
-
-            return null;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or XmlException)
         {
-            return null;
+            // Ignore unsafe, inaccessible, or malformed task definitions.
         }
+
+        return null;
     }
 
     // =========================================================================
@@ -1916,6 +1883,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 string currentDir = stack.Pop();
                 try
                 {
+                    using var directoryChain = ScanPathSafety.OpenDirectory(currentDir);
                     foreach (string lnkPath in Directory.EnumerateFiles(currentDir, "*.lnk"))
                     {
                         if (processed >= MaxShortcutFiles || ct.IsCancellationRequested)
@@ -1930,45 +1898,26 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         }
 
                         if (!BinaryShellLinkParser.TryParseFile(lnkPath, out ParsedShellLink? parsed) ||
-                            parsed.IsNetworkTarget ||
-                            string.IsNullOrWhiteSpace(parsed.TargetPath))
-                        {
-                            continue;
-                        }
+                            parsed.IsNetworkTarget || string.IsNullOrWhiteSpace(parsed.TargetPath)) continue;
 
                         string normTarget = LiveAnchorMap.NormalizePath(parsed.TargetPath);
-                        if (normTarget.Length == 0 || normTarget.StartsWith(@"\\", StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
+                        if (normTarget.Length == 0 || normTarget.StartsWith(@"\\", StringComparison.Ordinal)) continue;
 
-                        string? installPath;
-                        string? executablePath;
-                        string ext = Path.GetExtension(normTarget);
-                        bool isDirTarget = Directory.Exists(normTarget);
-                        if (isDirTarget)
+                        string? installPath = null;
+                        string? executablePath = null;
+                        if (Directory.Exists(normTarget))
                         {
-                            // Directory shortcut owns the target directory itself (filtered against shared dirs), NOT its parent!
+                            // A directory shortcut owns the directory itself, not its parent.
                             installPath = NormalizeNonSharedDir(normTarget);
-                            executablePath = null;
                         }
-                        else if (ExecutableShortcutExtensions.Contains(ext))
+                        else if (ExecutableShortcutExtensions.Contains(Path.GetExtension(normTarget)))
                         {
                             executablePath = normTarget;
                             installPath = NormalizeNonSharedDir(Path.GetDirectoryName(normTarget));
                         }
-                        else
-                        {
-                            // Document/non-executable shortcut must not claim unrelated app directories
-                            executablePath = null;
-                            installPath = null;
-                        }
 
                         string displayName = Path.GetFileNameWithoutExtension(lnkPath);
-                        if (string.IsNullOrWhiteSpace(displayName))
-                        {
-                            displayName = Path.GetFileName(normTarget);
-                        }
+                        if (string.IsNullOrWhiteSpace(displayName)) displayName = Path.GetFileName(normTarget);
 
                         results.Add(new LiveAnchorRecord(
                             AnchorId: string.Empty,
@@ -2335,160 +2284,6 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
         return !displayName.StartsWith("@{", StringComparison.Ordinal) &&
                !displayName.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? TryReadScoopVersion(string appDir)
-    {
-        string manifestPath = Path.Combine(appDir, "current", "manifest.json");
-
-        try
-        {
-            byte[]? bytes = ScanPathSafety.TryReadMetadata(manifestPath, MaxPackageJsonBytes);
-            if (bytes is null) return null;
-            using var doc = JsonDocument.Parse(bytes);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("version", out JsonElement verEl) &&
-                verEl.ValueKind == JsonValueKind.String)
-            {
-                string? ver = verEl.GetString();
-                return string.IsNullOrWhiteSpace(ver) ? null : ver.Trim();
-            }
-        }
-        catch
-        {
-            // Ignore malformed manifest.json.
-        }
-
-        return null;
-    }
-
-    private static (string? Id, string? Version, string? Authors) TryReadNuspecMetadata(string pkgDir)
-    {
-        try
-        {
-            using var packageChain = ScanPathSafety.OpenDirectory(pkgDir);
-            string? nuspec = Directory.EnumerateFiles(pkgDir, "*.nuspec").FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(nuspec))
-            {
-                return (null, null, null);
-            }
-
-            byte[]? bytes = ScanPathSafety.TryReadMetadata(nuspec, MaxPackageJsonBytes);
-            if (bytes is null)
-            {
-                return (null, null, null);
-            }
-
-            var settings = new XmlReaderSettings
-            {
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null,
-                IgnoreComments = true,
-                IgnoreWhitespace = true,
-            };
-
-            string? id = null;
-            string? version = null;
-            string? authors = null;
-
-            using var stream = new MemoryStream(bytes, writable: false);
-            using var reader = XmlReader.Create(stream, settings);
-            bool hasNode = reader.Read();
-            while (hasNode)
-            {
-                if (reader.NodeType == XmlNodeType.Element)
-                {
-                    if (id == null && string.Equals(reader.LocalName, "id", StringComparison.OrdinalIgnoreCase))
-                    {
-                        id = reader.ReadElementContentAsString().Trim();
-                        // ReadElementContentAsString already advanced reader to the next sibling node!
-                        hasNode = !reader.EOF;
-                        continue;
-                    }
-
-                    if (version == null && string.Equals(reader.LocalName, "version", StringComparison.OrdinalIgnoreCase))
-                    {
-                        version = reader.ReadElementContentAsString().Trim();
-                        hasNode = !reader.EOF;
-                        continue;
-                    }
-
-                    if (authors == null && string.Equals(reader.LocalName, "authors", StringComparison.OrdinalIgnoreCase))
-                    {
-                        authors = reader.ReadElementContentAsString().Trim();
-                        hasNode = !reader.EOF;
-                        continue;
-                    }
-                }
-
-                hasNode = reader.Read();
-            }
-
-            return (
-                string.IsNullOrWhiteSpace(id) ? null : id,
-                string.IsNullOrWhiteSpace(version) ? null : version,
-                string.IsNullOrWhiteSpace(authors) ? null : authors);
-        }
-        catch
-        {
-            return (null, null, null);
-        }
-    }
-
-    private static (string? Name, string? Version, string? Author) TryReadPackageJsonMetadata(string packageJsonPath)
-    {
-        try
-        {
-            byte[]? bytes = ScanPathSafety.TryReadMetadata(packageJsonPath, MaxPackageJsonBytes);
-            if (bytes is null)
-            {
-                return (null, null, null);
-            }
-
-            using var doc = JsonDocument.Parse(bytes);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return (null, null, null);
-            }
-
-            string? name = null;
-            if (doc.RootElement.TryGetProperty("name", out JsonElement nameEl) &&
-                nameEl.ValueKind == JsonValueKind.String)
-            {
-                name = nameEl.GetString()?.Trim();
-            }
-
-            string? version = null;
-            if (doc.RootElement.TryGetProperty("version", out JsonElement verEl) &&
-                verEl.ValueKind == JsonValueKind.String)
-            {
-                version = verEl.GetString()?.Trim();
-            }
-
-            string? author = null;
-            if (doc.RootElement.TryGetProperty("author", out JsonElement authorEl))
-            {
-                if (authorEl.ValueKind == JsonValueKind.String)
-                {
-                    author = authorEl.GetString()?.Trim();
-                }
-                else if (authorEl.ValueKind == JsonValueKind.Object &&
-                         authorEl.TryGetProperty("name", out JsonElement authorNameEl) &&
-                         authorNameEl.ValueKind == JsonValueKind.String)
-                {
-                    author = authorNameEl.GetString()?.Trim();
-                }
-            }
-
-            return (
-                string.IsNullOrWhiteSpace(name) ? null : name,
-                string.IsNullOrWhiteSpace(version) ? null : version,
-                string.IsNullOrWhiteSpace(author) ? null : author);
-        }
-        catch
-        {
-            return (null, null, null);
-        }
     }
 
     private static void AddSpecialFolderIfExists(HashSet<string> roots, Environment.SpecialFolder folder)

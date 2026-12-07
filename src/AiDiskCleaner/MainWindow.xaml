@@ -11,7 +11,6 @@
         Background="{DynamicResource Bg}"
         Foreground="{DynamicResource Text}"
         FontFamily="{DynamicResource AppFont}"
-        Loaded="Window_Loaded"
         PreviewKeyDown="Window_PreviewKeyDown">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0"
@@ -732,17 +731,6 @@
             </StackPanel>
           </Border>
 
-          <!-- Restricted Mode Click-to-Elevate Chip -->
-          <Button Style="{StaticResource ChipButton}" Height="24" Padding="9,0" VerticalAlignment="Center"
-                  BorderBrush="#D97706" Background="{DynamicResource ToneYellowBg}"
-                  Command="{Binding OpenElevationPromptCommand}" ToolTip="{Binding PrivilegeDetailText}"
-                  AutomationProperties.Name="提权为管理员"
-                  Visibility="{Binding IsElevated, Converter={StaticResource InvertBoolToVis}}">
-            <StackPanel Orientation="Horizontal">
-              <Ellipse Width="6" Height="6" Fill="#D97706" Margin="0,0,5,0" VerticalAlignment="Center"/>
-              <TextBlock Text="{Binding PrivilegeBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="#D97706" VerticalAlignment="Center"/>
-            </StackPanel>
-          </Button>
         </StackPanel>
 
         <!-- Right Status Controls + Vertical Divider + Window Caption Buttons -->
@@ -772,7 +760,7 @@
           </Button>
 
 
-          <Button x:Name="ThemeToggleBtn" Style="{StaticResource IconButton}" Click="ThemeToggle_Click"
+          <Button x:Name="ThemeToggleBtn" IsEnabled="{Binding IsElevated}" Style="{StaticResource IconButton}" Click="ThemeToggle_Click"
                   ToolTip="切换深浅主题" AutomationProperties.Name="切换主题" Margin="0,0,2,0">
             <Path x:Name="ThemeToggleIcon" Data="{StaticResource IconMoon}"
                   Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
@@ -795,7 +783,7 @@
     </Border>
 
     <!-- Row 1: Main Body + All Modal/Drawer Overlays -->
-    <Grid Grid.Row="1">
+    <Grid Grid.Row="1" IsEnabled="{Binding IsElevated}">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="124"/>
         <ColumnDefinition Width="*"/>
@@ -2096,7 +2084,7 @@
       </Grid>
 
       <!-- Overlay 3: Dedicated AI Model Configuration Modal (No Theme Setting Mixed In) -->
-      <Grid Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsAiConfigDialogOpen, Converter={StaticResource BoolToVis}}">
+      <Grid x:Name="AiConfigOverlay" Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsAiConfigDialogOpen, Converter={StaticResource BoolToVis}}">
         <Border Background="{DynamicResource Overlay}"/>
         <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
                 CornerRadius="12" Width="540" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -2112,6 +2100,14 @@
               </Button>
             </Grid>
 
+            <UniformGrid Columns="3" Margin="0,0,0,8">
+              <Button Content="DeepSeek" Command="{Binding ApplyPresetCommand}" CommandParameter="DeepSeek" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+              <Button Content="OpenAI" Command="{Binding ApplyPresetCommand}" CommandParameter="OpenAI" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+              <Button Content="Anthropic" Command="{Binding ApplyPresetCommand}" CommandParameter="Anthropic" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+              <Button Content="Gemini" Command="{Binding ApplyPresetCommand}" CommandParameter="Gemini" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+              <Button Content="Ollama 本地" Command="{Binding ApplyPresetCommand}" CommandParameter="Ollama 本地" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+              <Button Content="自定义" Command="{Binding ApplyPresetCommand}" CommandParameter="自定义" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+            </UniformGrid>
             <TextBlock Text="接口地址" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
             <TextBox Style="{StaticResource MinimalTextBox}" Tag="https://api.example.com/v1"
                      Text="{Binding BaseUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10"
@@ -2152,7 +2148,7 @@
                   </Style.Triggers>
                 </Style>
               </Border.Style>
-              <StackPanel Orientation="Horizontal">
+              <DockPanel>
                 <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
                   <Ellipse.Style>
                     <Style TargetType="Ellipse">
@@ -2185,7 +2181,7 @@
                     </Style>
                   </TextBlock.Style>
                 </TextBlock>
-              </StackPanel>
+              </DockPanel>
             </Border>
             <TextBlock Text="{Binding SaveErrorText}" FontSize="11.5" Foreground="{DynamicResource DangerBg}"
                        TextWrapping="Wrap" Margin="0,0,0,6"
@@ -2279,16 +2275,6 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{Binding PrivilegeDetailText}" FontSize="12"
                            Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" Margin="0,0,10,0"/>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                  <Button Content="以管理员重启" Style="{StaticResource OrangePillButton}"
-                          Padding="12,5" FontSize="11.5"
-                          Command="{Binding RestartAsAdminCommand}"
-                          Visibility="{Binding CanRequestInAppElevation, Converter={StaticResource BoolToVis}}"/>
-                  <Button Content="定位程序位置" Style="{StaticResource GhostButton}"
-                          Padding="12,5" FontSize="11.5"
-                          Command="{Binding RevealExecutableCommand}"
-                          Visibility="{Binding NeedManualRunAsHint, Converter={StaticResource BoolToVis}}"/>
-                </StackPanel>
               </Grid>
             </Border>
 
@@ -2334,43 +2320,6 @@
         </Border>
       </Grid>
 
-      <!-- Overlay 5: Non-Admin Elevation Prompt Modal -->
-      <Grid Grid.Column="0" Grid.ColumnSpan="2" Visibility="{Binding IsElevationPromptOpen, Converter={StaticResource BoolToVis}}">
-        <Border Background="{DynamicResource Overlay}"/>
-        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
-                CornerRadius="12" Width="460" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
-                KeyboardNavigation.TabNavigation="Cycle">
-          <StackPanel>
-            <Grid Margin="0,0,0,10">
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Path Data="{StaticResource IconShieldOutline}" Width="20" Height="20" Stretch="Uniform"
-                      Fill="{DynamicResource BrandAccent}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                <TextBlock Text="建议以管理员身份运行" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
-              </StackPanel>
-              <Button Style="{StaticResource IconButton}" Width="28" Height="28" HorizontalAlignment="Right"
-                      Command="{Binding DismissElevationPromptCommand}" ToolTip="关闭" AutomationProperties.Name="关闭提权提示">
-                <Path Data="{StaticResource IconClose}" Width="11" Height="11" Stretch="Uniform"
-                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-              </Button>
-            </Grid>
-            <TextBlock Text="大扫货需要管理员权限才能直接读取 NTFS $MFT 主文件表，从而在数秒内完成整盘极速扫描与精确空间统计。"
-                       FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-            <TextBlock Text="{Binding ElevationPromptDetailText}"
-                       FontSize="12" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" Margin="0,0,0,16"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-              <Button Content="以受限模式继续" Style="{StaticResource GhostButton}" Height="32" Padding="14,0" Margin="0,0,8,0"
-                      Command="{Binding DismissElevationPromptCommand}" AutomationProperties.Name="以受限模式继续"/>
-              <Button Content="定位程序位置" Style="{StaticResource OrangePillButton}" Height="32" Padding="16,0"
-                      Command="{Binding RevealExecutableCommand}" AutomationProperties.Name="定位程序位置"
-                      Visibility="{Binding NeedManualRunAsHint, Converter={StaticResource BoolToVis}}"/>
-              <Button Content="以管理员身份重新启动" Style="{StaticResource OrangePillButton}" Height="32" Padding="16,0"
-                      Command="{Binding RestartAsAdminCommand}" AutomationProperties.Name="以管理员身份重新启动"
-                      Visibility="{Binding CanRequestInAppElevation, Converter={StaticResource BoolToVis}}"/>
-            </StackPanel>
-          </StackPanel>
-        </Border>
-      </Grid>
-
       <!-- Overlay 6: Alert & Uninstall Confirm Modal -->
       <Grid Grid.Column="0" Grid.ColumnSpan="2" x:Name="ModalAlertOverlay" Visibility="Collapsed">
         <Border Background="{DynamicResource Overlay}"/>
@@ -2397,6 +2346,31 @@
           </StackPanel>
         </Border>
       </Grid>
+    </Grid>
+    <!-- Admin gate stays enabled while the workbench underneath is blocked. -->
+    <Grid x:Name="AdminRequiredOverlay" Grid.Row="1" Visibility="{Binding IsElevationPromptOpen, Converter={StaticResource BoolToVis}}">
+      <Border Background="{DynamicResource Overlay}"/>
+      <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
+              CornerRadius="12" Width="460" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
+              KeyboardNavigation.TabNavigation="Cycle">
+        <StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+            <Path Data="{StaticResource IconShieldOutline}" Width="20" Height="20" Stretch="Uniform"
+                  Fill="{DynamicResource BrandAccent}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+            <TextBlock Text="需要管理员权限运行" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Text}"/>
+          </StackPanel>
+          <TextBlock Text="磁盘索引分析需要管理员权限。请以管理员身份重新启动后进行扫描和 AI 分析。"
+                     FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+          <TextBlock Text="{Binding ElevationErrorText}" Visibility="{Binding ElevationErrorText, Converter={StaticResource NullToCollapsed}}"
+                     FontSize="12" Foreground="{DynamicResource DangerBg}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="退出程序" Style="{StaticResource GhostButton}" Height="32" Padding="14,0" Margin="0,0,8,0"
+                    Command="{Binding ExitApplicationCommand}" AutomationProperties.Name="退出程序"/>
+            <Button Content="以管理员身份重新启动" Style="{StaticResource OrangePillButton}" Height="32" Padding="16,0"
+                    Command="{Binding RestartAsAdminCommand}" AutomationProperties.Name="以管理员身份重新启动"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
     </Grid>
   </Grid>
 </Window>

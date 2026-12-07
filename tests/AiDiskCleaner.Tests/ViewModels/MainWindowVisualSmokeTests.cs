@@ -381,6 +381,90 @@ public sealed class MainWindowVisualSmokeTests
         });
     }
 
+    [Theory]
+    [InlineData(AppTheme.Light)]
+    [InlineData(AppTheme.Dark)]
+    public void ModelPresetsAndFooterFitMinimumWindow(AppTheme theme)
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            using var harness = new VisualHarness(dispatcher);
+            var window = new MainWindow(harness.ViewModel)
+            {
+                Width = 960, Height = 620, Left = -10000, Top = -10000,
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            try
+            {
+                ThemeService.Apply(theme);
+                window.Show();
+                harness.ViewModel.OpenAiConfigCommand.Execute(null);
+                var settings = harness.ViewModel.ModelSettings;
+                settings.ApiKey = "prefilled-key";
+                settings.ApplyPresetCommand.Execute("OpenAI");
+                settings.TestConnectionCommand.Execute(null);
+                PumpUntil(dispatcher, () => !settings.IsTesting, TimeSpan.FromSeconds(5));
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var overlay = FindDescendant<Grid>(window, "AiConfigOverlay")!;
+                var buttons = Descendants(overlay).OfType<Button>().Where(b => b.IsVisible).ToArray();
+                Assert.Equal(6, buttons.Count(b => b.Command == settings.ApplyPresetCommand));
+                Assert.Contains(buttons, b => b.Command == settings.SaveCommand);
+                Assert.Contains(buttons, b => b.Command == settings.TestConnectionCommand);
+                foreach (var button in buttons)
+                {
+                    var bounds = button.TransformToAncestor(overlay).TransformBounds(new Rect(button.RenderSize));
+                    Assert.True(bounds.Top >= 0 && bounds.Bottom <= overlay.ActualHeight, $"Clipped button: {button.Content}, {bounds}");
+                    Assert.True(bounds.Left >= 0 && bounds.Right <= overlay.ActualWidth);
+                }
+                Assert.Equal("prefilled-key", settings.ApiKey);
+            }
+            finally { window.Close(); ThemeService.Apply(AppTheme.Light); }
+        });
+    }
+
+    [Fact]
+    public void NonAdminModalHasOnlyRestartAndExitAndEscapeCannotDismissIt()
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            using var harness = new VisualHarness(dispatcher, elevated: false);
+            var window = new MainWindow(harness.ViewModel) { Width = 960, Height = 620, Left = -10000, Top = -10000, ShowActivated = false, ShowInTaskbar = false };
+            try
+            {
+                window.Show();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var overlay = FindDescendant<Grid>(window, "AdminRequiredOverlay")!;
+                Assert.True(overlay.IsVisible);
+                var buttons = Descendants(overlay).OfType<Button>().ToArray();
+                Assert.Equal(2, buttons.Length);
+                Assert.All(buttons, b => Assert.True(b.IsEnabled));
+                Assert.False(FindDescendant<Grid>(window, "AiConfigOverlay")!.IsEnabled);
+                Assert.False(harness.ViewModel.OpenAiConfigCommand.CanExecute(null));
+                Assert.False(harness.ViewModel.OpenAppSettingsCommand.CanExecute(null));
+                Assert.Contains(buttons, b => b.Command == harness.ViewModel.RestartAsAdminCommand);
+                Assert.Contains(buttons, b => b.Command == harness.ViewModel.ExitApplicationCommand);
+                var escape = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                    PresentationSource.FromVisual(window), 0, System.Windows.Input.Key.Escape)
+                    { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+                window.RaiseEvent(escape);
+                Assert.True(escape.Handled);
+                Assert.True(harness.ViewModel.IsElevationPromptOpen);
+                Assert.False(harness.ViewModel.StartScanCommand.CanExecute(null));
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
     private static T? FindDescendant<T>(DependencyObject root, string? name = null) where T : FrameworkElement
     {
         int count = VisualTreeHelper.GetChildrenCount(root);
@@ -574,7 +658,7 @@ public sealed class MainWindowVisualSmokeTests
         private readonly FastAiAnalysisResult _analysis;
         private MainWindow? _window;
 
-        public VisualHarness(Dispatcher dispatcher)
+        public VisualHarness(Dispatcher dispatcher, bool elevated = true)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -643,7 +727,7 @@ public sealed class MainWindowVisualSmokeTests
                 {
                     ThemeService.Apply(dark ? AppTheme.Dark : AppTheme.Light);
                     _window?.ApplyThemeRefresh();
-                });
+                }, isElevatedProvider: () => elevated, exitApplication: () => { });
         }
 
         public MainWorkbenchViewModel ViewModel { get; }

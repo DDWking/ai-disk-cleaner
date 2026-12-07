@@ -13,6 +13,23 @@ public sealed class StreamCModelConfigConcurrencyTests : IDisposable
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(15);
     private static readonly SingleModelConfig Config = new("https://offline.example/same-endpoint", "key-a", "model-a");
 
+    [Theory]
+    [InlineData("\"Auto\"")]
+    [InlineData("\"AutoDetect\"")]
+    [InlineData("0")]
+    public void LoadMapsLegacyAutoToCompletionsWithoutLosingConfigOrKey(string legacyProtocol)
+    {
+        var store = new V4ModelConfigStore(_directory.FullName);
+        Assert.True(store.Save(Config, out var error), error);
+        string json = File.ReadAllText(store.ConfigFilePath).Replace("\"OpenAiCompletions\"", legacyProtocol, StringComparison.Ordinal);
+        File.WriteAllText(store.ConfigFilePath, json);
+        var loaded = store.Load();
+        Assert.Equal(LlmWireProtocol.OpenAiCompletions, loaded.PreferredProtocol);
+        Assert.Equal(Config, loaded);
+        Assert.True(store.Save(loaded, out error), error);
+        Assert.DoesNotContain("Auto", File.ReadAllText(store.ConfigFilePath));
+    }
+
     [Fact]
     public void MutexIdentityUsesNormalizedDirectoryNotEndpointOrInstance()
     {

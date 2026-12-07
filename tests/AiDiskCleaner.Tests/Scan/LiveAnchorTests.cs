@@ -4,6 +4,8 @@ using System.IO;
 using System.Text;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Scan;
+using AiDiskCleaner.Native;
+using AiDiskCleaner.Tests.Execution;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -32,6 +34,32 @@ public sealed class LiveAnchorTests : IDisposable
     // =========================================================================
     // BinaryShellLinkParser Tests
     // =========================================================================
+
+    [Theory]
+    [InlineData("Scoop", "scoop", "fixture-app", "current/manifest.json", "{\"version\":\"must-not-read\"}")]
+    [InlineData("Chocolatey", "choco", "fixture-package", "fixture.nuspec", "<package><metadata><id>must-not-read</id><version>99</version><authors>secret</authors></metadata></package>")]
+    [InlineData("npm", "npm", "@fixture/package", "package.json", "{\"name\":\"must-not-read\",\"version\":\"99\",\"author\":\"secret\"}")]
+    public void PackageAnchorsUseOnlySafeDirectoryMetadata(string publisher, string source, string name, string manifest, string content)
+    {
+        string packageDir = Path.Combine(_tempDir, "package");
+        string file = Path.Combine(packageDir, manifest);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, content);
+        var anchors = new List<LiveAnchorRecord>();
+        LiveAnchorCollector.AddPackageDirectoryAnchor(packageDir, name, publisher, source, anchors);
+        var unlocked = Assert.Single(anchors);
+        Assert.Equal(name, unlocked.DisplayName);
+        Assert.Equal(publisher, unlocked.Publisher);
+        Assert.Null(unlocked.Version);
+        Assert.Equal(LiveAnchorMap.NormalizePath(packageDir), unlocked.InstallPath);
+        anchors.Clear();
+        using (var exclusive = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            LiveAnchorCollector.AddPackageDirectoryAnchor(packageDir, name, publisher, source, anchors);
+        Assert.Equal(unlocked, Assert.Single(anchors));
+        anchors.Clear();
+        LiveAnchorCollector.AddPackageDirectoryAnchor(Path.Combine(_tempDir, "missing"), name, publisher, source, anchors);
+        Assert.Empty(anchors);
+    }
 
     [Fact]
     public void BinaryShellLinkParser_ParsesValidAnsiLinkInfoAndStringData()
@@ -165,7 +193,7 @@ public sealed class LiveAnchorTests : IDisposable
     }
 
     [Fact]
-    public void BinaryShellLinkParser_TryParseFile_ResolvesRelativePathWhenTargetMissing()
+    public void BinaryShellLinkParser_ResolvesRelativePathFromMemoryWithoutOpeningFile()
     {
         string lnkSubDir = Path.Combine(_tempDir, "shortcuts");
         Directory.CreateDirectory(lnkSubDir);
@@ -185,14 +213,87 @@ public sealed class LiveAnchorTests : IDisposable
             iconLocation: null,
             envVariableTarget: null);
 
-        File.WriteAllBytes(lnkFile, lnkBytes);
-
-        bool ok = BinaryShellLinkParser.TryParseFile(lnkFile, out ParsedShellLink? parsed);
+        Assert.False(File.Exists(lnkFile));
+        bool ok = BinaryShellLinkParser.TryParse(lnkBytes, lnkFile, out ParsedShellLink? parsed);
 
         Assert.True(ok);
         Assert.NotNull(parsed);
         string expected = Path.GetFullPath(Path.Combine(_tempDir, "bin", "tool.exe"));
         Assert.Equal(expected, parsed.TargetPath);
+    }
+
+    [Fact]
+    public void BinaryShellLinkParser_TryParseFile_ResolvesRelativePathWhenTargetMissing()
+    {
+        string lnkSubDir = Path.Combine(_tempDir, "shortcuts");
+        Directory.CreateDirectory(lnkSubDir);
+        string lnkFile = Path.Combine(lnkSubDir, "demo.lnk");
+        byte[] lnkBytes = BuildSyntheticLnk(
+            unicodeLinkInfo: false, unicodeStrings: true, includeIdList: false,
+            localBasePath: null, commonPathSuffix: null, networkShareName: null,
+            description: null, relativePath: @"..\bin\tool.exe", workingDirectory: null,
+            arguments: null, iconLocation: null, envVariableTarget: null);
+        File.WriteAllBytes(lnkFile, lnkBytes);
+
+        Assert.True(BinaryShellLinkParser.TryParseFile(lnkFile, out ParsedShellLink? parsed));
+        string expected = Path.Combine(_tempDir, "bin", "tool.exe");
+        Assert.False(File.Exists(expected));
+        Assert.Equal(expected, parsed!.TargetPath);
+    }
+
+    [Fact]
+    public void LocalAnchorReaders_RejectReparseAncestorsAndUseNoRecallFlags()
+    {
+        uint required = V4ScanNative.FILE_FLAG_OPEN_NO_RECALL | V4ScanNative.FILE_FLAG_OPEN_REPARSE_POINT;
+        Assert.Equal(required, V4ScanNative.SAFE_METADATA_OPEN_FLAGS & required);
+        string physical = Path.Combine(_tempDir, "physical");
+        string junction = Path.Combine(_tempDir, "junction");
+        Directory.CreateDirectory(physical);
+        File.WriteAllBytes(Path.Combine(physical, "demo.lnk"), BuildMinimalValidHeader(0u));
+        File.WriteAllText(Path.Combine(physical, "task"), @"<Task><Actions><Exec><Command>C:\Tools\app.exe</Command></Exec></Actions></Task>");
+        Assert.True(BinaryShellLinkParser.TryParseFile(Path.Combine(physical, "demo.lnk"), out _));
+        Assert.Equal(@"C:\Tools\app.exe", LiveAnchorCollector.TryExtractTaskXmlCommand(Path.Combine(physical, "task")));
+        RetainedHandleRegressionTests.CreateJunction(junction, physical);
+        try
+        {
+            Assert.False(BinaryShellLinkParser.TryParseFile(Path.Combine(junction, "demo.lnk"), out var parsed));
+            Assert.Null(parsed);
+            Assert.Null(LiveAnchorCollector.TryExtractTaskXmlCommand(Path.Combine(junction, "task")));
+        }
+        finally
+        {
+            Directory.Delete(junction);
+        }
+    }
+
+    [Theory]
+    [InlineData(@"<Task xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task""><Actions><Exec><Command> C:\Tools\app.exe </Command></Exec></Actions></Task>", @"C:\Tools\app.exe")]
+    [InlineData(@"<!DOCTYPE Task [<!ENTITY cmd 'C:\Tools\app.exe'>]><Task><Command>&cmd;</Command></Task>", null)]
+    [InlineData(@"<!DOCTYPE Task SYSTEM 'file:///nonexistent-task.dtd'><Task><Command>C:\Tools\app.exe</Command></Task>", null)]
+    [InlineData(@"<!DOCTYPE Task [<!ENTITY cmd SYSTEM 'file:///nonexistent-command.txt'>]><Task><Command>&cmd;</Command></Task>", null)]
+    [InlineData("<Task><Command>", null)]
+    [InlineData("", null)]
+    public void ScheduledTaskXml_UsesSafeBoundedReaderWithoutDtdResolution(string xml, string? expected)
+    {
+        string taskFile = Path.Combine(_tempDir, "task");
+        File.WriteAllText(taskFile, xml);
+        Assert.Equal(expected, LiveAnchorCollector.TryExtractTaskXmlCommand(taskFile));
+        if (expected != null)
+            Assert.Equal(expected, LiveAnchorCollector.ExtractExecutablePath(expected));
+    }
+
+    [Fact]
+    public void LocalAnchorReaders_RejectMissingOversizedAndParentlessFiles()
+    {
+        Assert.False(BinaryShellLinkParser.TryParseFile(Path.Combine(_tempDir, "missing.lnk"), out _));
+        Assert.False(BinaryShellLinkParser.TryParseFile("demo.lnk", out _));
+        Assert.Null(LiveAnchorCollector.TryExtractTaskXmlCommand(Path.Combine(_tempDir, "missing-task")));
+        Assert.Null(LiveAnchorCollector.TryExtractTaskXmlCommand("task"));
+        string hugeFile = Path.Combine(_tempDir, "oversized.lnk");
+        using (var stream = new FileStream(hugeFile, FileMode.Create, FileAccess.Write))
+            stream.SetLength(BinaryShellLinkParser.MaxLnkFileBytes + 1024);
+        Assert.False(BinaryShellLinkParser.TryParseFile(hugeFile, out _));
+        Assert.Null(LiveAnchorCollector.TryExtractTaskXmlCommand(hugeFile));
     }
 
     [Fact]
@@ -225,15 +326,7 @@ public sealed class LiveAnchorTests : IDisposable
         BinaryPrimitives.WriteUInt16LittleEndian(truncatedStrPayload.AsSpan(76, 2), 100);
         Assert.False(BinaryShellLinkParser.TryParse(truncatedStrPayload, out _));
 
-        // Missing file and oversized file
-        Assert.False(BinaryShellLinkParser.TryParseFile(Path.Combine(_tempDir, "missing.lnk"), out _));
-        string hugeFile = Path.Combine(_tempDir, "oversized.lnk");
-        using (var fs = new FileStream(hugeFile, FileMode.Create, FileAccess.Write))
-        {
-            fs.SetLength(BinaryShellLinkParser.MaxLnkFileBytes + 1024);
-        }
-
-        Assert.False(BinaryShellLinkParser.TryParseFile(hugeFile, out _));
+        Assert.False(BinaryShellLinkParser.TryParse(new byte[BinaryShellLinkParser.MaxLnkFileBytes + 1024], out _));
     }
 
     // =========================================================================

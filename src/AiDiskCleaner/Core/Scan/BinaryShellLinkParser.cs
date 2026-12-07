@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using AiDiskCleaner.Native;
 
 namespace AiDiskCleaner.Core.Scan;
 
@@ -67,55 +68,39 @@ public static class BinaryShellLinkParser
         => TryParseCore(data, lnkFilePath: null, out result);
 
     /// <summary>
-    /// Reads and parses a .lnk file from disk using a bounded read (max <see cref="MaxLnkFileBytes"/>).
+    /// Parses already available bytes, using the supplied path only to resolve relative targets.
     /// </summary>
+    public static bool TryParse(ReadOnlySpan<byte> data, string lnkPath, [NotNullWhen(true)] out ParsedShellLink? result)
+        => TryParseCore(data, lnkPath, out result);
+
+    /// <summary>Reads a bounded local shortcut without recalling cloud data or following reparse points.</summary>
     public static bool TryParseFile(string lnkPath, [NotNullWhen(true)] out ParsedShellLink? result)
     {
         result = null;
-        if (string.IsNullOrWhiteSpace(lnkPath))
-        {
-            return false;
-        }
-
         try
         {
-            using var stream = new FileStream(
-                lnkPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: 4096,
-                FileOptions.SequentialScan);
-
+            string? parent = Path.GetDirectoryName(lnkPath);
+            if (string.IsNullOrEmpty(parent)) return false;
+            using var chain = ScanPathSafety.OpenDirectory(parent);
+            using var handle = ScanPathSafety.OpenPinned(lnkPath, V4ScanNative.GENERIC_READ);
+            ScanPathSafety.ValidateEntry(lnkPath, ScanPathSafety.InspectHandle(handle), chain.VolumeSerial, isDirectory: false);
+            using var stream = new FileStream(handle, FileAccess.Read);
             long length = stream.Length;
-            if (length < ShellLinkHeaderSize || length > MaxLnkFileBytes)
-            {
-                return false;
-            }
+            if (length < ShellLinkHeaderSize || length > MaxLnkFileBytes) return false;
 
             byte[] buffer = new byte[(int)length];
             int totalRead = 0;
             while (totalRead < buffer.Length)
             {
                 int read = stream.Read(buffer, totalRead, buffer.Length - totalRead);
-                if (read == 0)
-                {
-                    break;
-                }
-
+                if (read == 0) return false;
                 totalRead += read;
-            }
-
-            if (totalRead < ShellLinkHeaderSize)
-            {
-                return false;
             }
 
             return TryParseCore(buffer.AsSpan(0, totalRead), lnkPath, out result);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            result = null;
             return false;
         }
     }
@@ -127,7 +112,7 @@ public static class BinaryShellLinkParser
     {
         result = null;
 
-        if (data.Length < ShellLinkHeaderSize)
+        if (data.Length < ShellLinkHeaderSize || data.Length > MaxLnkFileBytes)
         {
             return false;
         }

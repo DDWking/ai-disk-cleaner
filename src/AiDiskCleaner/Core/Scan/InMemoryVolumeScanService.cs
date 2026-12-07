@@ -89,8 +89,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                         catch (OperationCanceledException) { throw; }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
                         {
-                            AppLog.Warn("Scan", $"MFT scan fallback for {drive}: {ex.GetType().Name}");
-                            progress?.Report("高速索引暂不可用，正在切换目录扫描…");
+                            throw new IOException("无法读取 NTFS 磁盘索引，请确认管理员权限后重试。", ex);
                         }
 
                         if (arena is not null)
@@ -121,6 +120,9 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                         }
                     }
                 }
+
+                if (fullDrive && isNtfs)
+                    throw new IOException("无法打开 NTFS 磁盘索引，请确认管理员权限后重试。");
 
                 progress?.Report($"正在扫描 {root} 目录结构…");
                 Tier2ScanResult tier2 = _tier2Scanner.Scan(root, volumeSerial, drive, _tier2Options, progress, ct, bytesPerCluster, isNtfs);

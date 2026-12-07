@@ -33,7 +33,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private readonly Func<string, RevealResult> _revealPath;
     private readonly Func<bool> _getIsDarkTheme;
     private readonly Action<bool> _applyTheme;
-    private readonly Func<ElevationMode> _elevationModeProvider;
+    private readonly Action _exitApplication;
     private readonly Func<(bool Ok, string? Error)> _restartAsAdmin;
     private readonly Action<string> _openFolder;
     private readonly Action? _evictCachedArenas;
@@ -138,9 +138,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         Action<string>? openFolder = null,
         string? dataDirectoryPath = null,
         string? logDirectoryPath = null,
-        Func<ElevationMode>? elevationModeProvider = null,
         Action? evictCachedArenas = null,
-        Action? openRecycleBin = null)
+        Action? openRecycleBin = null,
+        Action? exitApplication = null)
     {
         _scanAsync = scanAsync ?? throw new ArgumentNullException(nameof(scanAsync));
         _collectAnchorsAsync = collectAnchorsAsync ?? throw new ArgumentNullException(nameof(collectAnchorsAsync));
@@ -155,16 +155,14 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _revealPath = revealPath ?? ShellReveal.Reveal;
         _getIsDarkTheme = getIsDarkTheme ?? (() => ThemeService.CurrentTheme == AppTheme.Dark);
         _applyTheme = applyTheme ?? (dark => App.SaveTheme(dark ? AppTheme.Dark : AppTheme.Light));
-        _elevationModeProvider = elevationModeProvider ?? (isElevatedProvider is not null
-            ? () => isElevatedProvider() ? ElevationMode.Elevated : ElevationMode.CanRequestUac
-            : ElevationHelper.GetCurrentElevationMode);
+        _exitApplication = exitApplication ?? (() => Application.Current?.Shutdown());
         _restartAsAdmin = restartAsAdmin ?? DefaultRestartAsAdmin;
         _openFolder = openFolder ?? (path => ShellReveal.Reveal(path));
         _evictCachedArenas = evictCachedArenas;
         _dataDirectoryPath = string.IsNullOrWhiteSpace(dataDirectoryPath) ? AppPaths.ConfigDirectory : dataDirectoryPath;
         _logDirectoryPath = string.IsNullOrWhiteSpace(logDirectoryPath) ? AppLog.DirectoryPath : logDirectoryPath;
-        CurrentElevationMode = _elevationModeProvider();
-        IsElevated = CurrentElevationMode == ElevationMode.Elevated;
+        IsElevated = (isElevatedProvider ?? ElevationHelper.IsAdministrator)();
+        IsElevationPromptOpen = !IsElevated;
 
         DirectoryBrowser = new DirectoryBrowserViewModel();
         ModelSettings = new ModelSettingsViewModel(_modelConfigStore, llmClient, _dispatcher, _getIsDarkTheme, _applyTheme);
@@ -178,7 +176,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             RaiseCommands();
         };
 
-        StartScanCommand = new AsyncRelayCommand(StartScanAsync, () => SelectedDrive is not null && !IsBusy, allowConcurrentExecution: true);
+        StartScanCommand = new AsyncRelayCommand(StartScanAsync, () => IsElevated && SelectedDrive is not null && !IsBusy, allowConcurrentExecution: true);
         CancelScanCommand = new RelayCommand(CancelScan, () => IsScanning || IsAiAnalyzing);
         StartAiAnalysisCommand = new AsyncRelayCommand(StartAiAnalysisAsync, () => CanStartAiAnalysis, allowConcurrentExecution: true);
         CancelAiAnalysisCommand = new RelayCommand(CancelAiAnalysis, () => IsAiAnalyzing);
@@ -207,19 +205,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         SetTreeModeCommand = new RelayCommand(() => RightMode = RightInspectorMode.DirectoryTree);
         ShowDirectoryTreeForSelectedCommand = new RelayCommand(ShowDirectoryTreeForSelected, () => SelectedItem is not null);
         ShowDirectoryTreeForKeptCommand = new RelayCommand(ShowDirectoryTreeForKept, () => SelectedKeptItem is not null);
-        OpenAiConfigCommand = new RelayCommand(OpenAiConfigDialog);
+        OpenAiConfigCommand = new RelayCommand(OpenAiConfigDialog, () => IsElevated);
         CloseAiConfigCommand = new RelayCommand(() => { ModelSettings.CancelPendingTest(); IsAiConfigDialogOpen = false; });
-        OpenAppSettingsCommand = new RelayCommand(OpenAppSettingsDialog);
+        OpenAppSettingsCommand = new RelayCommand(OpenAppSettingsDialog, () => IsElevated);
         CloseAppSettingsCommand = new RelayCommand(() => IsAppSettingsDialogOpen = false);
-        OpenElevationPromptCommand = new RelayCommand(() => IsElevationPromptOpen = true, () => !IsElevated);
-        DismissElevationPromptCommand = new RelayCommand(() => IsElevationPromptOpen = false);
-        RestartAsAdminCommand = new RelayCommand(ExecuteRestartAsAdmin, () => CanRequestInAppElevation);
-        RevealExecutableCommand = new RelayCommand(() =>
-        {
-            string target = Environment.ProcessPath ?? AppContext.BaseDirectory;
-            _revealPath(target);
-            StatusHeadline = "已打开程序所在目录，请关闭本窗口后右键「以管理员身份运行」。";
-        });
+        ExitApplicationCommand = new RelayCommand(_exitApplication);
+        RestartAsAdminCommand = new RelayCommand(ExecuteRestartAsAdmin, () => !IsElevated);
         OpenDataDirectoryCommand = new RelayCommand(() => _openFolder(_dataDirectoryPath));
         OpenLogDirectoryCommand = new RelayCommand(() => _openFolder(_logDirectoryPath));
         RevealPathCommand = new RelayCommand<string>(RevealPath);
@@ -397,7 +388,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public bool IsAiAnalyzing { get => _isAiAnalyzing; private set { if (SetProperty(ref _isAiAnalyzing, value)) NotifyBusyState(); } }
     public bool IsExecutingCleanup { get => _isExecutingCleanup; private set { if (SetProperty(ref _isExecutingCleanup, value)) NotifyBusyState(); } }
     public bool IsBusy => IsScanning || IsAiAnalyzing || IsExecutingCleanup;
-    public bool CanStartAiAnalysis => !IsScanning && !IsAiAnalyzing && !IsExecutingCleanup && _lastAggregation is not null && _lastArena is not null;
+    public bool CanStartAiAnalysis => IsElevated && !IsScanning && !IsAiAnalyzing && !IsExecutingCleanup && _lastAggregation is not null && _lastArena is not null;
 
     public int AllCount => _items.Count;
     public int SafeCount => _items.Count(static item => item.IsSafeClean);
@@ -512,20 +503,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                     ? FormattableString.Invariant($"使用 AI 模型深度分析 {cov.DirectUnitCount} 个重点候选单元（覆盖 {Math.Clamp(cov.DirectCoverageRatio * 100.0, 0.0, 100.0):F1}% 未知占用）")
                     : $"使用 AI 模型深度分析 {_lastAggregation.AiUnits.Count} 个候选项目";
 
-    public ElevationMode CurrentElevationMode { get; }
     public bool IsElevated { get; }
-    public bool IsRestrictedByParentLauncher => CurrentElevationMode == ElevationMode.RestrictedByParent;
-    public bool CanRequestInAppElevation => CurrentElevationMode == ElevationMode.CanRequestUac && !ElevationHelper.WasElevationRetryRequested();
-    public bool NeedManualRunAsHint => !IsElevated && !CanRequestInAppElevation;
-    public string PrivilegeBadgeText => IsElevated ? "管理员" : "受限模式 · 查看提权";
     public string PrivilegeDetailText => IsElevated
         ? "当前已以管理员身份运行，支持 $MFT 高速索引与完整系统路径检测。"
-        : CanRequestInAppElevation
-            ? "当前未以管理员身份运行，无法读取 $MFT 高速索引。可点击「以管理员重启」，或右键程序选择「以管理员身份运行」。"
-            : "当前窗口由受限启动器拉起（已剥离管理员令牌），程序内「提权重启」无法生效。请点击「定位程序位置」，关闭后右键 AiDiskCleaner.exe 选择「以管理员身份运行」。";
-    public string ElevationPromptDetailText => CanRequestInAppElevation
-        ? "若以普通用户继续，软件将回退到受限目录遍历模式（部分系统保护目录不可见）。你也可以点击下方提权重启，或关闭后右键程序选择「以管理员身份运行」。"
-        : "当前窗口由受限启动器拉起（系统已剥离管理员权限令牌），直接重启仍会保持受限状态。请点击「定位程序位置」，关闭本窗口后右键 AiDiskCleaner.exe 选择「以管理员身份运行」。";
+        : "磁盘索引分析需要管理员权限，请以管理员身份重新启动。";
+    private string? _elevationErrorText;
+    public string? ElevationErrorText { get => _elevationErrorText; private set => SetProperty(ref _elevationErrorText, value); }
 
     public bool IsDarkTheme
     {
@@ -582,17 +565,13 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public ICommand CloseAiConfigCommand { get; }
     public ICommand OpenAppSettingsCommand { get; }
     public ICommand CloseAppSettingsCommand { get; }
-    public ICommand OpenElevationPromptCommand { get; }
-    public ICommand DismissElevationPromptCommand { get; }
+    public ICommand ExitApplicationCommand { get; }
     public ICommand RestartAsAdminCommand { get; }
-    public ICommand RevealExecutableCommand { get; }
     public ICommand OpenDataDirectoryCommand { get; }
     public ICommand OpenLogDirectoryCommand { get; }
     public ICommand RevealPathCommand { get; }
     public ICommand CopyPathCommand { get; }
     public ICommand RefreshDrivesCommand { get; }
-
-    public event Action? ElevationRestartSucceeded;
 
     public void SwitchPrimaryTab(PrimaryViewTab tab) => ActivePrimaryTab = tab;
 
@@ -600,14 +579,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(IsDarkTheme));
         OnPropertyChanged(nameof(IsLightTheme));
-    }
-
-    internal void ShowStartupElevationPromptIfNeeded()
-    {
-        if (!IsElevated && !ElevationHelper.ShouldSuppressElevationPrompt())
-        {
-            IsElevationPromptOpen = true;
-        }
     }
 
     private void OpenAiConfigDialog()
@@ -629,23 +600,17 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         var (ok, error) = _restartAsAdmin();
         if (ok)
         {
-            IsElevationPromptOpen = false;
-            ElevationRestartSucceeded?.Invoke();
+            _exitApplication();
             return;
         }
 
-        IsElevationPromptOpen = false;
-        if (!string.IsNullOrWhiteSpace(error))
-        {
-            WarningBannerText = error;
-            StatusHeadline = error;
-        }
+        ElevationErrorText = error ?? "无法以管理员身份重新启动。请重试或退出程序。";
     }
 
     private async Task StartScanAsync()
     {
         var drive = SelectedDrive;
-        if (drive is null) return;
+        if (!IsElevated || drive is null) return;
         _scanCts?.Cancel();
         _aiCts?.Cancel();
         long generation = Interlocked.Increment(ref _scanGeneration);
@@ -1809,7 +1774,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private static (bool Ok, string? Error) DefaultRestartAsAdmin()
     {
-        bool ok = ElevationHelper.TryRestartElevated(out string? err);
+        bool ok = ElevationHelper.TryRestartAsAdministrator(out string? err);
         return (ok, err);
     }
 

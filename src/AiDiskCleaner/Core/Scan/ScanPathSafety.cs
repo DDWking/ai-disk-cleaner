@@ -87,28 +87,6 @@ internal sealed class ScanPathSafety : IDisposable
         return new Metadata(attrs, reparseTag, info.VolumeSerialNumber, new string(buffer, 0, (int)length));
     }
 
-    internal static byte[]? TryReadMetadata(string path, int maxBytes)
-    {
-        try
-        {
-            string? parent = Path.GetDirectoryName(path);
-            if (parent is null) return null;
-            using var chain = OpenDirectory(parent);
-            using var handle = OpenPinned(path, V4ScanNative.GENERIC_READ);
-            ValidateEntry(path, InspectHandle(handle), chain.VolumeSerial, isDirectory: false);
-            using var stream = new FileStream(handle, FileAccess.Read);
-            long length = stream.Length;
-            if (length < 0 || length > maxBytes) return null;
-            var bytes = new byte[(int)length];
-            stream.ReadExactly(bytes);
-            return stream.ReadByte() == -1 ? bytes : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
-        }
-    }
-
     public void Dispose()
     {
         for (int i = _handles.Count - 1; i >= 0; i--) _handles[i].Dispose();

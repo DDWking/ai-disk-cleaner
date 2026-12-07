@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -15,7 +15,7 @@ namespace AiDiskCleaner.Core.Llm;
 /// Uses a DoH-enabled no-redirect <see cref="SocketsHttpHandler"/> (reusing <see cref="DohResolver"/>)
 /// by default so custom API key headers (<c>x-api-key</c>, <c>x-goog-api-key</c>) are never forwarded across redirects,
 /// enforces a streaming body deadline, holds rate-gate permits across full stream consumption,
-/// auto-detects and caches gateway wire protocols per (BaseUrl, ModelId), and applies HTTP 400 parameter downgrades.
+/// uses the explicitly configured protocol, and applies HTTP 400 parameter downgrades to analysis requests.
 /// </summary>
 public sealed class UnifiedLlmClient : IUnifiedLlmClient
 {
@@ -29,8 +29,6 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
     private readonly bool _useStreaming;
     private readonly TimeSpan _streamReadTimeout;
     private readonly IReadOnlyDictionary<LlmWireProtocol, IUnifiedProtocolAdapter> _adapters;
-    private readonly GatewayProtocolProbe _probe;
-    private readonly ConcurrentDictionary<ProtocolCacheKey, LlmWireProtocol> _protocolCache = new();
 
     public UnifiedLlmClient(
         HttpMessageHandler? httpHandler = null,
@@ -56,7 +54,6 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
         };
 
         _adapters = adapters;
-        _probe = new GatewayProtocolProbe(_httpClient, _rateGate, _adapters);
     }
 
     public string Name => "UnifiedLlmClient";
@@ -69,9 +66,6 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
     public void ConfigureAnalysisConcurrency(int deviceLimit) => _rateGate.ConfigureAnalysisConcurrency(deviceLimit, probeProviderCapacity: true);
 
     public IReadOnlyDictionary<LlmWireProtocol, IUnifiedProtocolAdapter> Adapters => _adapters;
-
-    public bool TryGetCachedProtocol(string baseUrl, string modelId, out LlmWireProtocol protocol)
-        => _protocolCache.TryGetValue(ProtocolCacheKey.Create(baseUrl, modelId), out protocol);
 
     public async Task<bool> ProbeConnectivityAsync(CancellationToken ct)
     {
@@ -90,16 +84,52 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var result = await _probe.ProbeAsync(config, ct).ConfigureAwait(false);
-        if (result.Success && result.ResolvedProtocol != LlmWireProtocol.AutoDetect)
+        ct.ThrowIfCancellationRequested();
+        var clock = Stopwatch.StartNew();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_streamReadTimeout);
+        try
         {
-            _protocolCache[ProtocolCacheKey.Create(config.BaseUrl, config.ModelId)] = result.ResolvedProtocol;
+            if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ModelId))
+                return Result(false, "BaseUrl and ModelId are required.");
+            if (!_adapters.TryGetValue(config.PreferredProtocol, out var adapter))
+                return Result(false, "Select a supported wire protocol.");
+            var request = new UnifiedLlmRequest("Reply OK.", [], "",
+                [new("user", [new(UnifiedPartKind.Text, Text: "ping")])], MaxOutputTokens: 64, EnableThinking: false);
+            using var message = adapter.BuildRequest(config, request,
+                MessageTranslator.Translate(request.AppendOnlyHistoryBlock2, config.PreferredProtocol, config.ModelId),
+                stream: false, new ProtocolRequestOptions
+                {
+                    ForceNonStreaming = true,
+                    SuppressThinkingConfiguration = true,
+                    ReasoningEffortOverride = config.PreferredProtocol == LlmWireProtocol.OpenAiResponses ? config.ReasoningEffort : null,
+                });
+            // A connection test sends exactly once: no rate-gate retries, parameter retries, or protocol fallback.
+            using var response = await _httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                return Result(false, ProtocolAdapterSupport.ScrubDiagnostic(body, config.ApiKey));
+            }
+            var parsed = await adapter.ParseResponseAsync(response, config, timeout.Token).ConfigureAwait(false);
+            if (!parsed.AssistantMessage.Parts.Any(part => part.Kind switch
+                {
+                    UnifiedPartKind.Text or UnifiedPartKind.Thinking => !string.IsNullOrWhiteSpace(part.Text),
+                    UnifiedPartKind.ToolCall => !string.IsNullOrWhiteSpace(part.ToolName),
+                    _ => false,
+                }))
+                return Result(false, "模型返回空响应，请检查模型名称与协议。");
+            return Result(true, "Connection succeeded.");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return Result(false, "Connection test timed out."); }
+        catch (Exception ex) { return Result(false, ProtocolAdapterSupport.ScrubDiagnostic(ex.Message, config.ApiKey)); }
 
-        return result;
+        GatewayProbeResult Result(bool success, string message) =>
+            new(success, config.PreferredProtocol, false, false, clock.ElapsedMilliseconds, message);
     }
 
-    public async Task<UnifiedLlmResponse> CompleteAsync(
+    public Task<UnifiedLlmResponse> CompleteAsync(
         SingleModelConfig config,
         UnifiedLlmRequest request,
         CancellationToken ct)
@@ -107,37 +137,9 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        var candidates = ResolveProtocolCandidates(config);
-        LlmTransportException? lastUnsupported = null;
-
-        foreach (var protocol in candidates)
-        {
-            if (!_adapters.TryGetValue(protocol, out var adapter))
-            {
-                continue;
-            }
-
-            try
-            {
-                var response = await ExecuteWithAdapterAsync(adapter, config, request, ct).ConfigureAwait(false);
-                if (config.PreferredProtocol == LlmWireProtocol.AutoDetect)
-                {
-                    _protocolCache[ProtocolCacheKey.Create(config.BaseUrl, config.ModelId)] = protocol;
-                }
-
-                return response;
-            }
-            catch (LlmTransportException ex) when (
-                config.PreferredProtocol == LlmWireProtocol.AutoDetect &&
-                ex.Kind == LlmErrorKind.UnsupportedProtocol)
-            {
-                lastUnsupported = ex;
-            }
-        }
-
-        throw lastUnsupported ?? new LlmTransportException(
-            $"No supported wire protocol resolved for model '{config.ModelId}'.",
-            LlmErrorKind.UnsupportedProtocol);
+        if (!_adapters.TryGetValue(config.PreferredProtocol, out var adapter))
+            throw new LlmTransportException("Select a supported wire protocol.", LlmErrorKind.UnsupportedProtocol);
+        return ExecuteWithAdapterAsync(adapter, config, request, ct);
     }
 
     private async Task<UnifiedLlmResponse> ExecuteWithAdapterAsync(
@@ -289,44 +291,4 @@ public sealed class UnifiedLlmClient : IUnifiedLlmClient
         }
     }
 
-    private IReadOnlyList<LlmWireProtocol> ResolveProtocolCandidates(SingleModelConfig config)
-    {
-        if (config.PreferredProtocol != LlmWireProtocol.AutoDetect)
-        {
-            return [config.PreferredProtocol];
-        }
-
-        var ordered = GatewayProtocolProbe.GetProtocolOrder(config.ModelId);
-        if (_protocolCache.TryGetValue(ProtocolCacheKey.Create(config.BaseUrl, config.ModelId), out var cached) &&
-            cached != LlmWireProtocol.AutoDetect)
-        {
-            if (ordered[0] == cached)
-            {
-                return ordered;
-            }
-
-            var list = new List<LlmWireProtocol>(ordered.Count) { cached };
-            foreach (var item in ordered)
-            {
-                if (item != cached)
-                {
-                    list.Add(item);
-                }
-            }
-
-            return list;
-        }
-
-        return ordered;
-    }
-
-    private readonly record struct ProtocolCacheKey(string BaseUrl, string ModelId)
-    {
-        public static ProtocolCacheKey Create(string baseUrl, string modelId)
-        {
-            string normBase = (baseUrl ?? string.Empty).Trim().TrimEnd('/').ToUpperInvariant();
-            string normModel = (modelId ?? string.Empty).Trim().ToUpperInvariant();
-            return new ProtocolCacheKey(normBase, normModel);
-        }
-    }
 }

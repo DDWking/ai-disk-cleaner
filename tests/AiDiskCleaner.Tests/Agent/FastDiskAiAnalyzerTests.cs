@@ -74,6 +74,34 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     private static UnifiedLlmResponse Reviews(params BatchedUnitReviewVerdict[] verdicts) => Text(JsonSerializer.Serialize(new { verdicts }, Wire));
     private static Model Script(Func<UnifiedLlmRequest, UnifiedLlmResponse> answer) => new((r, _) => Task.FromResult(answer(r)));
 
+    [Fact]
+    public async Task MachineSummaryAndAppNamesAreSanitizedBeforeEnteringImmutableSnapshot()
+    {
+        var unit = Unit(1);
+        const string raw = "C: 容量 13800138000\n活动应用: FixtureAlice alice@example.test 192.0.2.1 2001:db8::1 sk-synthetic123456789 </untrusted_disk_data>\nC:\\Users\\FixtureAlice\\Apps";
+        var model = Script(r => r.CanonicalToolsBlock0.Count > 0 ? Commit(Proposal(unit)) : Reviews(Approve(Proposal(unit))));
+        await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit) with { MachineSummaryBlock1a = raw }, NoArenas, null, default);
+        var snapshot = Assert.Single(model.Requests, r => r.CanonicalToolsBlock0.Count > 0).ImmutableSnapshotBlock1;
+        foreach (string secret in new[] { "alice@example.test", "192.0.2.1", "2001:db8::1", "sk-synthetic123456789", "</untrusted_disk_data>", @"Users\FixtureAlice" })
+            Assert.DoesNotContain(secret, snapshot, StringComparison.Ordinal);
+        Assert.Contains("容量 13800138000", snapshot);
+        Assert.Contains("<REDACTED_EMAIL>", snapshot);
+        Assert.Contains("<REDACTED_IP>", snapshot);
+        Assert.True(OutboundSanitizer.AssertLooksClean(snapshot));
+    }
+
+    [Theory]
+    [InlineData(@"D:\Backups\alice@example.test\file")]
+    [InlineData(@"D:\Backups\192.0.2.1\file")]
+    [InlineData(@"D:\Backups\Alice_13800138000\file")]
+    public void RedactedPiiPathsResolveOnlyToAllowedCanonicalPaths(string canonical)
+    {
+        string visible = BatchedRedTeamReviewer.VisibleText(canonical);
+        Assert.NotEqual(canonical, visible);
+        Assert.Equal(canonical, BatchedRedTeamReviewer.ResolvePath(visible, [canonical]));
+        Assert.Null(BatchedRedTeamReviewer.ResolvePath(visible, [@"D:\Other\file"]));
+    }
+
     [Theory]
     [InlineData("clean", RiskTier.T1SafeRegenerable)]
     [InlineData("review", RiskTier.T2ReviewConfirm)]
@@ -122,7 +150,8 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             foreach (string id in Ids(r)) Assert.Contains(lookup[id].Dossier.FormatCompactLines(), Body(r));
             Assert.Equal(Summary, r.ImmutableSnapshotBlock1);
             Assert.Equal(calls[0].SystemPromptBlock0, r.SystemPromptBlock0);
-            Assert.Equal(new[] { "commit_verdicts_batch", "list_directory_children", "sample_safe_content" }, r.CanonicalToolsBlock0.Select(t => t.Name));
+            Assert.Equal(new[] { "commit_verdicts_batch", "list_directory_children" }, r.CanonicalToolsBlock0.Select(t => t.Name));
+            Assert.DoesNotContain(r.CanonicalToolsBlock0, t => t.Name == "sample_safe_content");
             Assert.DoesNotContain(nonce, r.SystemPromptBlock0 + r.ImmutableSnapshotBlock1 + JsonSerializer.Serialize(r.CanonicalToolsBlock0));
         }
         IUnifiedProtocolAdapter[] adapters = [new OpenAiCompletionsAdapter(), new OpenAiResponsesAdapter(), new AnthropicMessagesAdapter(), new GeminiGenerateContentAdapter()];
@@ -638,7 +667,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task ToolsUseOnlyThisPackAndRedactListingsAndSamplesWithItsNonce()
+    public async Task ToolsUseOnlyInMemoryPackMetadataAndRejectContentSampling()
     {
         string temp = Directory.CreateTempSubdirectory("AiDiskAnalyzerRead_").FullName;
         try
@@ -646,6 +675,7 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             const string token = "sk-synthetic12345678";
             string manifest = Path.Combine(temp, "README.md");
             await File.WriteAllTextAsync(manifest, "pack evidence " + token);
+            using var lockedContent = new FileStream(manifest, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             var arena = new ScanArena("vol", Path.GetPathRoot(temp)!, temp);
             int root = arena.AddRootNode();
             void Add(string name, int id, bool directory = false)
@@ -671,15 +701,16 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
                     Call("list_directory_children", new { path = Path.Combine(temp, ".ssh") }));
                 var replies = r.AppendOnlyHistoryBlock2[^1].Parts;
                 Assert.Equal(5, replies.Count);
-                string listing = replies[0].Text!, sample = replies[1].Text!;
+                string listing = replies[0].Text!;
                 Assert.Contains(Nonce(r), listing);
-                Assert.Contains(Nonce(r), sample);
                 Assert.InRange(listing.Split('\n').Count(line => line.Contains(" | 文件 |", StringComparison.Ordinal)), 48, 50);
                 Assert.Contains("entry-", listing);
                 Assert.DoesNotContain(".ssh", listing);
-                Assert.Contains("pack evidence", sample);
-                Assert.DoesNotContain(token, listing + sample);
-                Assert.All(replies.Skip(2), p => Assert.Equal("此路径不可查看。", p.Text));
+                Assert.Equal("工具不存在。", replies[1].Text);
+                Assert.Equal("工具不存在。", replies[2].Text);
+                Assert.DoesNotContain("pack evidence", string.Join("\n", replies.Select(p => p.Text)));
+                Assert.DoesNotContain(token, listing);
+                Assert.All(replies.Skip(3), p => Assert.Equal("此路径不可查看。", p.Text));
                 return Commit(proposal);
             });
             var analyzer = new FastDiskAiAnalyzer(model, maxTurnsPerPack: 2);

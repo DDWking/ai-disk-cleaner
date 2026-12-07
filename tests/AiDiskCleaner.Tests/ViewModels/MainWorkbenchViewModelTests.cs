@@ -513,18 +513,9 @@ public sealed class MainWorkbenchViewModelTests
     }
 
     [Fact]
-    public async Task Separate_modals_elevation_prompt_and_drive_session_caching_work_independently()
+    public async Task Separate_modals_and_drive_session_caching_work_independently()
     {
-        bool restarted = false;
-        using var harness = new Harness(configured: false, isElevated: false, restartAsAdmin: () => (false, "cancelled"));
-        Assert.False(harness.ViewModel.IsElevated);
-        harness.ViewModel.OpenElevationPromptCommand.Execute(null);
-        Assert.True(harness.ViewModel.IsElevationPromptOpen);
-
-        harness.ViewModel.RestartAsAdminCommand.Execute(null);
-        Assert.False(restarted);
-        Assert.False(harness.ViewModel.IsElevationPromptOpen);
-        Assert.Equal("cancelled", harness.ViewModel.WarningBannerText);
+        using var harness = new Harness(configured: false);
 
         harness.ViewModel.OpenAiConfigCommand.Execute(null);
         Assert.True(harness.ViewModel.IsAiConfigDialogOpen);
@@ -577,24 +568,46 @@ public sealed class MainWorkbenchViewModelTests
     }
 
     [Theory]
-    [InlineData(ElevationMode.Elevated, true, false, false, false)]
-    [InlineData(ElevationMode.CanRequestUac, false, true, false, false)]
-    [InlineData(ElevationMode.RestrictedByParent, false, false, true, true)]
-    public void ElevationMode_drives_honest_restart_and_manual_runas_guidance(
-        ElevationMode mode, bool expectedElevated, bool expectedCanRestart, bool expectedRestrictedByParent, bool expectedManualHint)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StartupRequiresAdminBeforeScanning(bool elevated)
     {
-        using var harness = new Harness(configured: false, elevationMode: mode);
+        using var harness = new Harness(configured: true, isElevated: elevated);
         var vm = harness.ViewModel;
-        Assert.Equal(expectedElevated, vm.IsElevated);
-        Assert.Equal(expectedCanRestart, vm.CanRequestInAppElevation);
-        Assert.Equal(expectedRestrictedByParent, vm.IsRestrictedByParentLauncher);
-        Assert.Equal(expectedManualHint, vm.NeedManualRunAsHint);
-        Assert.Equal(expectedCanRestart, vm.RestartAsAdminCommand.CanExecute(null));
-        Assert.True(vm.RevealExecutableCommand.CanExecute(null));
-        if (expectedRestrictedByParent)
+        Assert.Equal(elevated, vm.IsElevated);
+        Assert.Equal(!elevated, vm.IsElevationPromptOpen);
+        Assert.Equal(elevated, vm.StartScanCommand.CanExecute(null));
+        Assert.Equal(!elevated, vm.RestartAsAdminCommand.CanExecute(null));
+        if (!elevated)
         {
-            Assert.Contains("受限启动器", vm.ElevationPromptDetailText);
+            Assert.False(vm.StartAiAnalysisCommand.CanExecute(null));
+            vm.StartScanCommand.Execute(null);
+            vm.StartAiAnalysisCommand.Execute(null);
+            Assert.Equal(0, harness.ScanCalls);
+            Assert.True(vm.IsElevationPromptOpen);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AdminRestartExitsOnlyOnSuccessAndExitAlwaysWorks(bool succeeds)
+    {
+        int restarts = 0, exits = 0;
+        using var harness = new Harness(configured: false, isElevated: false,
+            restartAsAdmin: () => { restarts++; return (succeeds, "cancelled"); },
+            exitApplication: () => exits++);
+        var vm = harness.ViewModel;
+        vm.RestartAsAdminCommand.Execute(null);
+        Assert.Equal(1, restarts);
+        Assert.Equal(succeeds ? 1 : 0, exits);
+        Assert.True(vm.IsElevationPromptOpen);
+        Assert.False(vm.StartScanCommand.CanExecute(null));
+        Assert.False(vm.StartAiAnalysisCommand.CanExecute(null));
+        Assert.Null(vm.WarningBannerText);
+        Assert.Equal(succeeds ? null : "cancelled", vm.ElevationErrorText);
+        vm.ExitApplicationCommand.Execute(null);
+        Assert.Equal(succeeds ? 2 : 1, exits);
     }
 
     private sealed class Harness : IDisposable
@@ -609,9 +622,9 @@ public sealed class MainWorkbenchViewModelTests
 
         public Harness(bool configured, IReadOnlyList<DecisionCardV2>? cards = null, FakeAnalyzer? analyzer = null,
             SemanticAggregationResult? aggregation = null, bool blockScan = false, bool isElevated = true,
-            Func<(bool Ok, string? Error)>? restartAsAdmin = null, ElevationMode? elevationMode = null,
+            Func<(bool Ok, string? Error)>? restartAsAdmin = null,
             Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>>? scanOverride = null,
-            Action? openRecycleBin = null)
+            Action? openRecycleBin = null, Action? exitApplication = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -633,8 +646,7 @@ public sealed class MainWorkbenchViewModelTests
                 ],
                 _ => { }, _ => new RevealResult(RevealKind.OpenedDirectory, "", ""), () => false, _ => { },
                 () => isElevated, restartAsAdmin,
-                elevationModeProvider: elevationMode is { } m ? () => m : null,
-                openRecycleBin: openRecycleBin ?? (() => { }));
+                openRecycleBin: openRecycleBin ?? (() => { }), exitApplication: exitApplication ?? (() => { }));
         }
 
         public MainWorkbenchViewModel ViewModel { get; }

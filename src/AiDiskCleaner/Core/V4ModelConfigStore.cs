@@ -21,7 +21,7 @@ public sealed class V4ModelConfigStore
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter() },
+        Converters = { new StoredProtocolConverter() },
     };
 
     private readonly string? _configDirectoryOverride;
@@ -74,7 +74,7 @@ public sealed class V4ModelConfigStore
                     BaseUrl: string.Empty,
                     ApiKey: apiKey,
                     ModelId: string.Empty,
-                    PreferredProtocol: LlmWireProtocol.AutoDetect,
+                    PreferredProtocol: LlmWireProtocol.OpenAiCompletions,
                     ContextWindowTokens: 128_000,
                     MaxOutputTokens: 8_192,
                     EnableThinking: true);
@@ -327,7 +327,7 @@ public sealed class V4ModelConfigStore
                 BaseUrl: provider.BaseUrl.Trim(),
                 ApiKey: apiKey,
                 ModelId: modelId.Trim(),
-                PreferredProtocol: LlmWireProtocol.AutoDetect,
+                PreferredProtocol: LlmWireProtocol.OpenAiCompletions,
                 ContextWindowTokens: 128_000,
                 MaxOutputTokens: 8_192,
                 EnableThinking: true);
@@ -457,11 +457,32 @@ public sealed class V4ModelConfigStore
         }
     }
 
+    private sealed class StoredProtocolConverter : JsonConverter<LlmWireProtocol>
+    {
+        public override LlmWireProtocol Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String)
+            {
+                string? value = reader.GetString();
+                if (value is "Auto" or "AutoDetect") return LlmWireProtocol.OpenAiCompletions;
+                if (Enum.TryParse<LlmWireProtocol>(value, true, out var protocol) && Enum.IsDefined(protocol)) return protocol;
+            }
+            else if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int value))
+            {
+                if (Enum.IsDefined((LlmWireProtocol)value)) return (LlmWireProtocol)value;
+            }
+            return LlmWireProtocol.OpenAiCompletions;
+        }
+
+        public override void Write(Utf8JsonWriter writer, LlmWireProtocol value, JsonSerializerOptions options)
+            => writer.WriteStringValue(value.ToString());
+    }
+
     private sealed class PersistedModelDto
     {
         public string BaseUrl { get; set; } = string.Empty;
         public string ModelId { get; set; } = string.Empty;
-        public LlmWireProtocol PreferredProtocol { get; set; } = LlmWireProtocol.AutoDetect;
+        public LlmWireProtocol PreferredProtocol { get; set; } = LlmWireProtocol.OpenAiCompletions;
         public int ContextWindowTokens { get; set; } = 128_000;
         public int MaxOutputTokens { get; set; } = 8_192;
         public bool EnableThinking { get; set; } = true;

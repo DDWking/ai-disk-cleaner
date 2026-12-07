@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -15,6 +17,9 @@ internal static class OutboundSanitizer
     private const string RedactedSecret = "<REDACTED_SECRET>";
     private const string RedactedToken = "<REDACTED_TOKEN>";
     private const string RedactedPem = "[REDACTED_PEM_PRIVATE_KEY]";
+    private const string RedactedEmail = "<REDACTED_EMAIL>";
+    private const string RedactedIp = "<REDACTED_IP>";
+    private const string RedactedPhone = "<REDACTED_PHONE>";
     private const string UserToken = "<USER>";
     private const string UserProfileToken = "<USER_PROFILE>";
     private const string MachineToken = "<PC>";
@@ -95,6 +100,24 @@ internal static class OutboundSanitizer
         RegexTimeout);
 
     // Stage 1: PII scrubbing
+    private static readonly Regex EmailRegex = new(
+        @"(?<![A-Z0-9.!#$%&'*+=?^_`{|}~-])[A-Z0-9.!#$%&'*+=?^_`{|}~-]+@(?:[A-Z0-9]+(?:-[A-Z0-9]+)*\.)+[A-Z]{2,}(?![A-Z0-9.-])",
+        CompiledCI, RegexTimeout);
+    private const string Ipv4Octet = @"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])";
+    private static readonly Regex Ipv4Regex = new(
+        @"(?<![A-Z0-9.])" + Ipv4Octet + @"(?:\." + Ipv4Octet + @"){3}(?![0-9]|\.[0-9])", CompiledCI, RegexTimeout);
+    private static readonly Regex Ipv6Regex = new(
+        @"(?<![A-Z0-9:])(?:[0-9A-F]{0,4}:){2,7}(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-F]{1,4})?(?:%[A-Z0-9]+)?(?![A-Z0-9:])",
+        CompiledCI, RegexTimeout);
+    private static readonly Regex PhoneRegex = new(
+        @"(?<![0-9])(?:\+[1-9][0-9]{0,2}(?:[ ()-]*[0-9]){6,14}|\([0-9]{3}\)[ -]?[0-9]{3}-[0-9]{4}|[0-9]{3}-[0-9]{3}-[0-9]{4}|1[3-9][0-9]-[0-9]{4}-[0-9]{4}|(?<![A-Za-z])1[3-9][0-9]{9}(?![A-Za-z]))(?![0-9])",
+        CompiledCS, RegexTimeout);
+    private static readonly Regex UnitIdPrefixRegex = new(@"\bunit_[A-Za-z0-9_-]*$", CompiledCI, RegexTimeout);
+    private static readonly Regex SizePrefixRegex = new(
+        @"(?:容量|已用|可用|占用|净可省|文件|子目录|系统保护|规则与活动应用|待分析目录|零散文件|[A-Z_]*Bytes|size)[ \t]*[:：=]?[ \t]*$", CompiledCI, RegexTimeout);
+    private static readonly Regex SizeSuffixRegex = new(
+        @"\A[ \t]*(?:字节|bytes?\b|[KMGTPE]?i?B\b)", CompiledCI, RegexTimeout);
+
     private static readonly Regex UsersPathRegex = new(
         @"(?<keep>(?:[\\\/""']|^)Users[\\\/])[^\\/:*?""<>|\r\n,;()\[\]]+",
         CompiledCI,
@@ -130,35 +153,17 @@ internal static class OutboundSanitizer
         CompiledCI,
         RegexTimeout);
 
-    private static readonly string[] ProfilePrefixes = BuildProfilePrefixes();
+    private static readonly Regex[] ProfilePrefixes = BuildProfilePrefixes()
+        .SelectMany(p => new[] { p, p.Replace('\\', '/') }).Distinct(StringComparer.OrdinalIgnoreCase)
+        .Select(p => new Regex(Regex.Escape(p), CompiledCI, RegexTimeout)).ToArray();
     private static readonly Regex? CurrentUserRegex = BuildWholeWordRegex(SafeGetUserName(), skipGenericUserWord: true);
     private static readonly Regex? CurrentMachineRegex = BuildWholeWordRegex(SafeGetMachineName(), skipGenericUserWord: false);
 
     public static string SanitizeNonce(string? sessionNonce)
     {
-        if (!string.IsNullOrEmpty(sessionNonce))
-        {
-            var sb = new StringBuilder(Math.Min(sessionNonce.Length, 64));
-            foreach (char c in sessionNonce)
-            {
-                if (sb.Length >= 64)
-                {
-                    break;
-                }
-
-                if (c is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-')
-                {
-                    sb.Append(c);
-                }
-            }
-
-            if (sb.Length > 0)
-            {
-                return sb.ToString();
-            }
-        }
-
-        return Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        string nonce = new((sessionNonce ?? string.Empty)
+            .Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-').Take(64).ToArray());
+        return nonce.Length > 0 ? nonce : Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
     }
 
     public static string SanitizeOutbound(string? rawText, string? sessionNonce, out int redactedCount)
@@ -188,64 +193,42 @@ internal static class OutboundSanitizer
     public static string SanitizeInner(string rawText, out int redactedCount)
     {
         redactedCount = 0;
-        if (string.IsNullOrEmpty(rawText))
-        {
-            return string.Empty;
-        }
+        if (string.IsNullOrEmpty(rawText)) return string.Empty;
 
         int total = 0;
 
         // 1. Strip Unicode zero-width, bidi override, and dangerous C0/DEL control chars FIRST
         //    so obfuscated tokens or tags collapse into their canonical form before matching.
         string s = StripInvisibleAndControlChars(rawText, out int invisibleStripped);
-        if (invisibleStripped > 0)
-        {
-            total += invisibleStripped;
-        }
+        total += invisibleStripped;
 
-        // 2. Neutralize prompt-injection envelope breakouts & chat template delimiters
         s = ReplaceFixed(s, CloseEnvelopeTagRegex, "[STRIPPED_TAG_CLOSE]", ref total);
         s = ReplaceFixed(s, OpenEnvelopeTagRegex, "[STRIPPED_TAG_OPEN]", ref total);
         s = ReplaceFixed(s, ImStartRegex, "[STRIPPED_IM_START]", ref total);
         s = ReplaceFixed(s, ImEndRegex, "[STRIPPED_IM_END]", ref total);
         s = ReplaceFixed(s, InstTagRegex, "[STRIPPED_INST]", ref total);
 
-        // 3. Redact PEM private keys (full or truncated) before line-level rules
         s = ReplaceFixed(s, PemPrivateKeyRegex, RedactedPem, ref total);
 
-        // 4. Redact URL user:password@host
         s = ReplaceKeep(s, UrlCredentialsRegex, RedactedSecret, ref total);
 
-        // 5. Redact well-known key/token prefixes & JWTs
         s = ReplaceFixed(s, WellKnownTokenRegex, RedactedToken, ref total);
 
-        // 6. Redact Authorization: Bearer/Basic ... & standalone Bearer ...
         s = ReplaceKeep(s, AuthorizationBearerRegex, RedactedToken, ref total);
         s = ReplaceKeep(s, BearerTokenRegex, RedactedToken, ref total);
 
-        // 7. Consume complete multiline values before the narrower line-level rules.
         s = ReplaceKeep(s, SecretKeyValueRegex, RedactedSecret, ref total);
 
-        // 8. Redact connection string & query string secrets
         s = ReplaceKeep(s, ConnectionStringSecretRegex, RedactedSecret, ref total);
         s = ReplaceKeep(s, QueryStringSecretRegex, RedactedSecret, ref total);
 
-        // 9. Redact env assignments
         s = ReplaceKeep(s, EnvSecretAssignmentRegex, RedactedSecret, ref total);
 
-        // 10. Scrub PII: \Users\<name>, UserProfile, username, machine name, WeChat, QQ, SID, Steam
         s = ReplaceKeep(s, UsersPathRegex, UserToken, ref total);
         s = ScrubCurrentUserProfilePrefixes(s, ref total);
 
-        if (CurrentUserRegex is not null)
-        {
-            s = ReplaceFixed(s, CurrentUserRegex, UserToken, ref total);
-        }
-
-        if (CurrentMachineRegex is not null)
-        {
-            s = ReplaceFixed(s, CurrentMachineRegex, MachineToken, ref total);
-        }
+        if (CurrentUserRegex is not null) s = ReplaceFixed(s, CurrentUserRegex, UserToken, ref total);
+        if (CurrentMachineRegex is not null) s = ReplaceFixed(s, CurrentMachineRegex, MachineToken, ref total);
 
         s = ReplaceKeep(s, WeChatFolderAccountRegex, WxidToken, ref total);
         s = ReplaceFixed(s, WxidLiteralRegex, WxidToken, ref total);
@@ -253,6 +236,24 @@ internal static class OutboundSanitizer
         s = ReplaceKeep(s, QqUinRegex, QqToken, ref total);
         s = ReplaceFixed(s, WindowsSidRegex, SidToken, ref total);
         s = ReplaceKeep(s, SteamUserDataRegex, SteamToken, ref total);
+        s = ReplaceFixed(s, EmailRegex, RedactedEmail, ref total);
+        s = Ipv6Regex.Replace(s, m =>
+        {
+            if (m.Value == "::" || !IPAddress.TryParse(m.Value, out var ip) || ip.AddressFamily != AddressFamily.InterNetworkV6) return m.Value;
+            total++;
+            return RedactedIp;
+        });
+        s = ReplaceFixed(s, Ipv4Regex, RedactedIp, ref total);
+        string metadata = s;
+        s = PhoneRegex.Replace(metadata, m =>
+        {
+            // Bare mobile-shaped integers are also legitimate scan byte counts or generated unit IDs.
+            string prefix = metadata[..m.Index];
+            if (UnitIdPrefixRegex.IsMatch(prefix) || SizePrefixRegex.IsMatch(prefix) || SizeSuffixRegex.IsMatch(metadata[(m.Index + m.Length)..]))
+                return m.Value;
+            total++;
+            return RedactedPhone;
+        });
 
         redactedCount = total;
         return s;
@@ -260,68 +261,14 @@ internal static class OutboundSanitizer
 
     public static bool AssertLooksClean(string? text)
     {
-        if (text is null)
-        {
-            return false;
-        }
-
-        if (text.Length == 0)
-        {
-            return true;
-        }
+        if (text is null) return false;
 
         try
         {
             // Unwrap AT MOST ONE outer <untrusted_disk_data nonce="...">...</untrusted_disk_data> envelope.
-            string inner = text;
             var outerMatch = OuterEnvelopeRegex.Match(text);
-            if (outerMatch.Success)
-            {
-                inner = outerMatch.Groups[2].Value;
-            }
-
-            if (ContainsInvisibleOrControlChars(inner))
-            {
-                return false;
-            }
-
-            if (CloseEnvelopeTagRegex.IsMatch(inner) ||
-                OpenEnvelopeTagRegex.IsMatch(inner) ||
-                ImStartRegex.IsMatch(inner) ||
-                ImEndRegex.IsMatch(inner) ||
-                InstTagRegex.IsMatch(inner))
-            {
-                return false;
-            }
-
-            if (PemPrivateKeyRegex.IsMatch(inner) ||
-                UrlCredentialsRegex.IsMatch(inner) ||
-                WellKnownTokenRegex.IsMatch(inner) ||
-                AuthorizationBearerRegex.IsMatch(inner) ||
-                BearerTokenRegex.IsMatch(inner) ||
-                ConnectionStringSecretRegex.IsMatch(inner) ||
-                QueryStringSecretRegex.IsMatch(inner) ||
-                SecretKeyValueRegex.IsMatch(inner) ||
-                EnvSecretAssignmentRegex.IsMatch(inner))
-            {
-                return false;
-            }
-
-            if (UsersPathRegex.IsMatch(inner) ||
-                ContainsAnyProfilePrefix(inner) ||
-                (CurrentUserRegex?.IsMatch(inner) ?? false) ||
-                (CurrentMachineRegex?.IsMatch(inner) ?? false) ||
-                WeChatFolderAccountRegex.IsMatch(inner) ||
-                WxidLiteralRegex.IsMatch(inner) ||
-                QqFolderRegex.IsMatch(inner) ||
-                QqUinRegex.IsMatch(inner) ||
-                WindowsSidRegex.IsMatch(inner) ||
-                SteamUserDataRegex.IsMatch(inner))
-            {
-                return false;
-            }
-
-            // Verify idempotence of the inner sanitizer
+            string inner = outerMatch.Success ? outerMatch.Groups[2].Value : text;
+            // A second pass covers every rule without maintaining a duplicate detection list.
             var resanitized = SanitizeInner(inner, out int reRedactedCount);
             return reRedactedCount == 0 && string.Equals(inner, resanitized, StringComparison.Ordinal);
         }
@@ -355,19 +302,6 @@ internal static class OutboundSanitizer
         return sb is null ? input : sb.ToString();
     }
 
-    private static bool ContainsInvisibleOrControlChars(string input)
-    {
-        for (int i = 0; i < input.Length; i++)
-        {
-            if (IsForbiddenInvisibleOrControl(input, i))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static bool IsForbiddenInvisibleOrControl(string input, int index)
     {
         // Inspect code points, including supplementary-plane format characters.
@@ -377,29 +311,10 @@ internal static class OutboundSanitizer
     }
 
     private static string ReplaceFixed(string input, Regex regex, string replacement, ref int total)
-    {
-        if (!regex.IsMatch(input))
-        {
-            return input;
-        }
-
-        int hits = 0;
-        string result = regex.Replace(input, _ =>
-        {
-            hits++;
-            return replacement;
-        });
-        total += hits;
-        return result;
-    }
+        => ReplaceKeep(input, regex, replacement, ref total);
 
     private static string ReplaceKeep(string input, Regex regex, string replacement, ref int total)
     {
-        if (!regex.IsMatch(input))
-        {
-            return input;
-        }
-
         int hits = 0;
         string result = regex.Replace(input, m =>
         {
@@ -416,63 +331,10 @@ internal static class OutboundSanitizer
         string result = input;
         foreach (var prefix in ProfilePrefixes)
         {
-            if (string.IsNullOrEmpty(prefix) || prefix.Length < 4)
-            {
-                continue;
-            }
-
-            result = ReplacePrefixInsensitive(result, prefix, UserProfileToken, ref total);
-
-            var slashPrefix = prefix.Replace('\\', '/');
-            if (!string.Equals(slashPrefix, prefix, StringComparison.Ordinal))
-            {
-                result = ReplacePrefixInsensitive(result, slashPrefix, UserProfileToken, ref total);
-            }
+            result = ReplaceFixed(result, prefix, UserProfileToken, ref total);
         }
 
         return result;
-    }
-
-    private static bool ContainsAnyProfilePrefix(string input)
-    {
-        foreach (var prefix in ProfilePrefixes)
-        {
-            if (string.IsNullOrEmpty(prefix) || prefix.Length < 4)
-            {
-                continue;
-            }
-
-            if (input.Contains(prefix, StringComparison.OrdinalIgnoreCase) ||
-                input.Contains(prefix.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static string ReplacePrefixInsensitive(string input, string needle, string replacement, ref int total)
-    {
-        int idx = input.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0)
-        {
-            return input;
-        }
-
-        var sb = new StringBuilder(input.Length);
-        int pos = 0;
-        while (idx >= 0)
-        {
-            sb.Append(input, pos, idx - pos);
-            sb.Append(replacement);
-            total++;
-            pos = idx + needle.Length;
-            idx = input.IndexOf(needle, pos, StringComparison.OrdinalIgnoreCase);
-        }
-
-        sb.Append(input, pos, input.Length - pos);
-        return sb.ToString();
     }
 
     private static string[] BuildProfilePrefixes()
@@ -483,10 +345,7 @@ internal static class OutboundSanitizer
             try
             {
                 var p = Environment.GetFolderPath(folder);
-                if (!string.IsNullOrWhiteSpace(p))
-                {
-                    list.Add(p.TrimEnd('\\', '/'));
-                }
+                if (!string.IsNullOrWhiteSpace(p) && p.Length >= 4) list.Add(p.TrimEnd('\\', '/'));
             }
             catch
             {
@@ -506,20 +365,9 @@ internal static class OutboundSanitizer
 
     private static Regex? BuildWholeWordRegex(string value, bool skipGenericUserWord)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length < 3)
-        {
-            return null;
-        }
-
-        if (skipGenericUserWord && string.Equals(value, "USER", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        if (!skipGenericUserWord && value.Length <= 3)
-        {
-            return null;
-        }
+        if (string.IsNullOrWhiteSpace(value) || value.Length < 3 ||
+            skipGenericUserWord && string.Equals(value, "USER", StringComparison.OrdinalIgnoreCase) ||
+            !skipGenericUserWord && value.Length <= 3) return null;
 
         return new Regex(
             @"(?<![<A-Za-z0-9_])" + Regex.Escape(value) + @"(?![>A-Za-z0-9_])",
@@ -529,25 +377,13 @@ internal static class OutboundSanitizer
 
     private static string SafeGetUserName()
     {
-        try
-        {
-            return Environment.UserName ?? string.Empty;
-        }
-        catch
-        {
-            return string.Empty;
-        }
+        try { return Environment.UserName ?? string.Empty; }
+        catch { return string.Empty; }
     }
 
     private static string SafeGetMachineName()
     {
-        try
-        {
-            return Environment.MachineName ?? string.Empty;
-        }
-        catch
-        {
-            return string.Empty;
-        }
+        try { return Environment.MachineName ?? string.Empty; }
+        catch { return string.Empty; }
     }
 }

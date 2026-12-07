@@ -89,20 +89,18 @@ public sealed class FilterTabEqualsConverter : IValueConverter
 public partial class MainWindow : Window
 {
     private readonly MainWorkbenchViewModel _vm;
-    private readonly bool _showStartupElevationPrompt;
     private Action? _modalConfirmAction;
     private HwndSource? _hwndSource;
     private bool _syncingApiKey;
     private bool _apiKeyRevealed;
 
-    public MainWindow() : this(new MainWorkbenchViewModel(), showStartupElevationPrompt: true)
+    public MainWindow() : this(new MainWorkbenchViewModel())
     {
     }
 
-    public MainWindow(MainWorkbenchViewModel viewModel, bool showStartupElevationPrompt = false)
+    public MainWindow(MainWorkbenchViewModel viewModel)
     {
         _vm = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
-        _showStartupElevationPrompt = showStartupElevationPrompt;
         InitializeComponent();
         DataContext = _vm;
 
@@ -113,15 +111,6 @@ public partial class MainWindow : Window
                 SyncApiKeyToInputs();
             }
         };
-        _vm.ElevationRestartSucceeded += () =>
-        {
-            Dispatcher.BeginInvoke(() =>
-            {
-                Close();
-                Application.Current?.Shutdown();
-            });
-        };
-
         SourceInitialized += (_, _) =>
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
@@ -156,14 +145,6 @@ public partial class MainWindow : Window
 
     public MainWorkbenchViewModel ViewModel => _vm;
 
-    private void Window_Loaded(object sender, RoutedEventArgs e)
-    {
-        if (_showStartupElevationPrompt)
-        {
-            _vm.ShowStartupElevationPromptIfNeeded();
-        }
-    }
-
     public void ShowCrash(string text)
         => ShowAlert("大扫货", LogRedactor.ScrubAll(text ?? string.Empty));
 
@@ -193,9 +174,8 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (_vm.IsElevationPromptOpen && _vm.DismissElevationPromptCommand.CanExecute(null))
+        if (_vm.IsElevationPromptOpen)
         {
-            _vm.DismissElevationPromptCommand.Execute(null);
             e.Handled = true;
             return;
         }

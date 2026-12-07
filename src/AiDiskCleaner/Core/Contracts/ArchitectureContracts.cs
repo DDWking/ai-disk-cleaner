@@ -124,15 +124,6 @@ public interface IEntityGraphEngine : INamed
 }
 
 /// <summary>
-/// DP2: 5-tier content policy gate, charset normalization, PII redaction, and prompt-injection firewall.
-/// </summary>
-public interface IContentFirewall : INamed
-{
-    ContentInspectionTier ClassifyPath(string fullPath);
-    string SanitizeOutbound(string rawText, string sessionNonce);
-}
-
-/// <summary>
 /// DP3: Stateless single-protocol wire codec (OpenAI Completions, OpenAI Responses, Anthropic Messages, Gemini).
 /// </summary>
 public interface IProtocolAdapter : INamed
