@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using AiDiskCleaner.Core.Firewall;
 using AiDiskCleaner.Core.Graph;
 
 namespace AiDiskCleaner.Core.Contracts;
@@ -83,17 +84,17 @@ public sealed record FolderDossier(
     {
         var lines = new List<string>(8)
         {
-            $"路径: {PrimaryPath}",
+            $"路径: {OutboundSanitizer.SanitizeUntrustedSegment(PrimaryPath)}",
             $"占用: {FormatBytes(AllocatedBytes)} (净可省: {(ExclusiveFreeableBytes.HasValue ? FormatBytes(ExclusiveFreeableBytes.Value) : "未知")}) | 文件: {FileCount:N0} | 子目录: {DirCount:N0}",
-            $"时间跨度: {FormatDate(OldestMtimeUtcTicks)} ~ {FormatDate(NewestMtimeUtcTicks)} | 锚点状态: {AnchorStatusSummary}",
+            $"时间跨度: {FormatDate(OldestMtimeUtcTicks)} ~ {FormatDate(NewestMtimeUtcTicks)} | 锚点状态: {OutboundSanitizer.SanitizeUntrustedSegment(AnchorStatusSummary)}",
         };
         if (TopExtensions.Count > 0)
         {
-            lines.Add("主要扩展名: " + string.Join(", ", TopExtensions.Select(e => $"{e.Extension}({e.ByteShare * 100:F0}%)")));
+            lines.Add("主要扩展名: " + string.Join(", ", TopExtensions.Select(e => $"{OutboundSanitizer.SanitizeUntrustedSegment(e.Extension)}({e.ByteShare * 100:F0}%)")));
         }
         if (DependencySummaries.Count > 0)
         {
-            lines.Add("关联依赖: " + string.Join("; ", DependencySummaries.Take(4)));
+            lines.Add("关联依赖: " + string.Join("; ", DependencySummaries.Take(4).Select(OutboundSanitizer.SanitizeUntrustedSegment)));
         }
         if (TopLargeFiles.Count > 0 || SpecialExtensionFiles.Count > 0 || OmittedLargeFileCount > 0)
         {
@@ -103,9 +104,9 @@ public sealed record FolderDossier(
                 .Select(g => g.First())
                 .OrderByDescending(f => f.AllocatedBytes)
                 .Take(8)
-                .Select(f => $"{f.FileName}({FormatBytes(f.AllocatedBytes)}{(f.IsSpecialExtension ? ",特殊大文件" : string.Empty)})");
+                .Select(f => $"{OutboundSanitizer.SanitizeUntrustedSegment(f.FileName)}({FormatBytes(f.AllocatedBytes)}{(f.IsSpecialExtension ? ",特殊大文件" : string.Empty)})");
             string suffix = OmittedLargeFileCount > 0
-                ? $" | 其余大文件: +{OmittedLargeFileCount}个 ({FormatBytes(OmittedLargeFileBytes)}{(string.IsNullOrWhiteSpace(OmittedLargeFileByExtSummary) ? string.Empty : " " + OmittedLargeFileByExtSummary)})"
+                ? $" | 其余大文件: +{OmittedLargeFileCount}个 ({FormatBytes(OmittedLargeFileBytes)}{(string.IsNullOrWhiteSpace(OmittedLargeFileByExtSummary) ? string.Empty : " " + OutboundSanitizer.SanitizeUntrustedSegment(OmittedLargeFileByExtSummary))})"
                 : string.Empty;
             lines.Add("显著文件: " + string.Join(", ", merged) + suffix);
         }

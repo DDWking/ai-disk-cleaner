@@ -803,6 +803,18 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.False(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable\unrelated.tmp", anchors));
     }
 
+    [Fact]
+    public void IndependentTreeProtectionHonorsCallerCancellation()
+    {
+        var tree = new Tree();
+        tree.File(@"work\cache\safe.tmp", 100);
+        tree.Arena.ComputeRollups();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() => SemanticDiskAggregator.HasIndependentTreeProtection(
+            tree.Arena, @"D:\work\cache", [], ct: cts.Token));
+    }
+
     [Theory]
     [InlineData("cloud")]
     [InlineData("metadata")]

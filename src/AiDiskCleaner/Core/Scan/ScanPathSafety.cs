@@ -21,7 +21,7 @@ internal sealed class ScanPathSafety : IDisposable
         {
             chain.VolumeSerial = ValidateDirectoryChain(path, current =>
             {
-                var handle = OpenPinned(current, V4ScanNative.FILE_READ_ATTRIBUTES);
+                var handle = OpenPinned(current, V4ScanNative.FILE_LIST_DIRECTORY | V4ScanNative.FILE_READ_ATTRIBUTES);
                 chain._handles.Add(handle);
                 return InspectHandle(handle);
             });
@@ -50,6 +50,60 @@ internal sealed class ScanPathSafety : IDisposable
         return serial!.Value;
     }
 
+    internal static void WalkDirectories(string root, bool strict, CancellationToken ct,
+        Func<string, bool> visit)
+    {
+        var stack = new Stack<(string Path, ScanPathSafety Chain, IEnumerator<string> Children)>();
+        try
+        {
+            if (!Enter(root, null)) return;
+            while (stack.TryPeek(out var current))
+            {
+                ct.ThrowIfCancellationRequested();
+                bool next;
+                try { next = current.Children.MoveNext(); }
+                catch (Exception ex) when (!strict || (ex is UnauthorizedAccessException && current.Path != root))
+                { Leave(); continue; }
+                if (!next) { Leave(); continue; }
+                if (!Enter(current.Children.Current, current.Chain)) return;
+            }
+        }
+        finally { while (stack.Count > 0) Leave(); }
+
+        bool Enter(string path, ScanPathSafety? parent)
+        {
+            ScanPathSafety? chain = null;
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                if (parent is null) chain = OpenDirectory(path);
+                else
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return true;
+                    // The DFS stack keeps every ancestor pinned until its descendants have finished.
+                    chain = new ScanPathSafety { VolumeSerial = parent.VolumeSerial };
+                    var handle = OpenPinned(path, V4ScanNative.FILE_LIST_DIRECTORY | V4ScanNative.FILE_READ_ATTRIBUTES);
+                    chain._handles.Add(handle);
+                    ValidateEntry(path, InspectHandle(handle), parent.VolumeSerial, isDirectory: true);
+                }
+                if (!visit(path)) return false;
+                stack.Push((path, chain, Directory.EnumerateDirectories(path).GetEnumerator()));
+                chain = null;
+                return true;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (!strict || (parent is not null && ex is UnauthorizedAccessException)) { return true; }
+            finally { chain?.Dispose(); }
+        }
+
+        void Leave()
+        {
+            var current = stack.Pop();
+            current.Children.Dispose();
+            current.Chain.Dispose();
+        }
+    }
+
     internal static void ValidateEntry(string path, Metadata metadata, uint? expectedSerial, bool isDirectory)
     {
         if ((metadata.Attributes & (V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT | V4ScanNative.FILE_ATTRIBUTE_OFFLINE
@@ -72,7 +126,9 @@ internal sealed class ScanPathSafety : IDisposable
             V4ScanNative.FILE_SHARE_READ | V4ScanNative.FILE_SHARE_WRITE, IntPtr.Zero,
             V4ScanNative.OPEN_EXISTING, V4ScanNative.SAFE_METADATA_OPEN_FLAGS, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
+        int error = Marshal.GetLastWin32Error();
         handle.Dispose();
+        if (error == 5) throw new UnauthorizedAccessException("Access denied opening scan path.");
         throw new IOException("Cannot open scan path without recall or reparse traversal.");
     }
 

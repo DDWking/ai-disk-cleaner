@@ -158,8 +158,9 @@ public sealed class SemanticDiskAggregator
 
     // Manual Keep can mask discovery; deletion authorization must inspect the original index without that override.
     internal static bool HasIndependentTreeProtection(ScanArena arena, string path, IReadOnlyList<LiveAnchorRecord> anchors,
-        RulePackEvaluator? effectiveRules = null)
+        RulePackEvaluator? effectiveRules = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var target = InMemoryVolumeScanService.ResolveNodeByPath(arena, path);
         if (target is null) return true;
         var live = LiveAnchorMap.Build(anchors.Where(a => !a.IsGhostRegistry).ToArray());
@@ -170,13 +171,21 @@ public sealed class SemanticDiskAggregator
         int selected = checked((int)target.NodeId);
         // An ancestor's entity-only rule permits safe children; a subtree rule or hard boundary does not.
         for (int parent = arena.GetParentNodeIdx(selected); parent >= 0; parent = arena.GetParentNodeIdx(parent))
+        {
+            ct.ThrowIfCancellationRequested();
             if (Blocked(parent, ancestor: true)) return true;
+        }
         var pending = new Stack<int>();
         pending.Push(selected);
         while (pending.TryPop(out int node))
         {
+            ct.ThrowIfCancellationRequested();
             if (Blocked(node, ancestor: false)) return true;
-            for (int child = arena.GetFirstChild(node); child >= 0; child = arena.GetNextSibling(child)) pending.Push(child);
+            for (int child = arena.GetFirstChild(node); child >= 0; child = arena.GetNextSibling(child))
+            {
+                ct.ThrowIfCancellationRequested();
+                pending.Push(child);
+            }
         }
         return false;
 
@@ -200,7 +209,11 @@ public sealed class SemanticDiskAggregator
             if (parent < 0) return null;
             if (namesByParent.TryGetValue(parent, out var cached)) return cached;
             var names = new HashSet<string>(Paths);
-            for (int child = arena.GetFirstChild(parent); child >= 0; child = arena.GetNextSibling(child)) names.Add(arena.GetNodeName(child));
+            for (int child = arena.GetFirstChild(parent); child >= 0; child = arena.GetNextSibling(child))
+            {
+                ct.ThrowIfCancellationRequested();
+                names.Add(arena.GetNodeName(child));
+            }
             namesByParent.Add(parent, names);
             return names;
         }

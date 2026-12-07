@@ -5,6 +5,7 @@ using System.Text;
 using AiDiskCleaner.Core.Agent;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Execution;
+using AiDiskCleaner.Core.Firewall;
 using AiDiskCleaner.Core.Scan;
 
 namespace AiDiskCleaner.Core.Graph;
@@ -24,13 +25,13 @@ public static class DiskOutlineBuilder
             .Select(u => new DiskOutlineNode(u.UnitId, u.PrimaryPath, u.DisplayName, u.AllocatedBytes,
                 unknownTotal <= 0 ? 0d : (double)u.AllocatedBytes / unknownTotal, u.Dossier.FileCount, u.Dossier.DirCount,
                 string.Join(',', u.Dossier.TopExtensions.OrderByDescending(e => e.ByteShare).ThenBy(e => e.Extension, Paths)
-                    .Take(3).Select(e => FormattableString.Invariant($"{Compact(e.Extension, 10)}:{e.ByteShare:P0}"))),
-                Compact(u.MatchedAnchor?.DisplayName ?? (u.Domain switch
+                    .Take(3).Select(e => FormattableString.Invariant($"{Compact(OutboundSanitizer.SanitizeUntrustedSegment(e.Extension), 10)}:{e.ByteShare:P0}"))),
+                Compact(OutboundSanitizer.SanitizeUntrustedSegment(u.MatchedAnchor?.DisplayName ?? (u.Domain switch
                 {
                     SemanticUnitDomain.DevEnvAndVirtualDisk => "开发工程",
                     SemanticUnitDomain.AppDataOrphan => "应用残留",
                     _ => "未知",
-                }), 20), CanExpand(u))).ToArray();
+                })), 20), CanExpand(u))).ToArray();
     }
 
     public static string FormatCompactOutline(IReadOnlyList<DiskOutlineNode> nodes, SemanticAggregationResult aggregation)
@@ -42,7 +43,7 @@ public static class DiskOutlineBuilder
             string prefix = FormattableString.Invariant($"{node.NodeId} {FormatBytes(node.AllocatedBytes)} {node.UnknownByteShare:P0} {node.FileCount}/{node.ChildDirCount}{(node.CanExpand ? "+" : "-")}");
             // Keep real unit IDs intact; bound variable display text to a 96-character line at the default window size.
             int room = Math.Max(0, 96 - prefix.Length - 3);
-            string detail = $"{Compact(node.Path, Math.Max(0, room - 23))} | {Compact(node.TopExtSummary, 12)} | {Compact(node.AnchorTag, 5)}";
+            string detail = $"{Compact(OutboundSanitizer.SanitizeUntrustedSegment(node.Path), Math.Max(0, room - 23))} | {Compact(OutboundSanitizer.SanitizeUntrustedSegment(node.TopExtSummary), 12)} | {Compact(OutboundSanitizer.SanitizeUntrustedSegment(node.AnchorTag), 5)}";
             text.Append(prefix).Append(" | ").Append(Compact(detail, room)).Append('\n');
         }
         return text.ToString();

@@ -12,6 +12,11 @@ using UninstallTools.Junk.Confidence;
 using UninstallTools.Junk.Containers;
 using UninstallTools.Uninstaller;
 using AiDiskCleaner.Models;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Execution;
+using AiDiskCleaner.Core.Graph;
+using AiDiskCleaner.Core.Scan;
+using AiDiskCleaner.Core.Storage;
 
 namespace AiDiskCleaner.Services;
 
@@ -199,16 +204,37 @@ public static class BcuUninstallService
     {
         var level = j.Confidence.GetConfidence();
         bool safe = level is ConfidenceLevel.Good or ConfidenceLevel.VeryGood;
+        string? canonical = null, identity = null;
+        if (j is FileSystemJunk fsJunk)
+        {
+            try
+            {
+                canonical = ReviewTargetIdentity.NormalizeCanonicalPath(fsJunk.Path?.FullName ?? string.Empty);
+                identity = ReviewTargetIdentity.CaptureOptions([canonical]);
+                if (!ReviewTargetIdentity.VerifyTarget(identity, canonical))
+                    throw new IOException("Cannot capture leftover identity.");
+                var guard = UnifiedPathGuard.Default.Evaluate(canonical);
+                safe &= guard.CanRecycle && guard.MinimumRiskTier < RiskTier.T3ProtectedAsset;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                AppLog.Record("Uninstall", ex, "capture leftover identity");
+                canonical = identity = null;
+                safe = false;
+            }
+        }
         return new JunkItem
         {
             AppName = j.Application?.DisplayName ?? "",
             Category = j.Source?.CategoryName ?? "",
-            Path = j.GetDisplayName(),
+            Path = j is FileSystemJunk fs ? fs.Path?.FullName ?? string.Empty : j.GetDisplayName(),
             ConfidenceScore = j.Confidence.GetRawConfidence(),
             ConfidenceText = Loc.JunkLevel(level),
             Safe = safe,
             Selected = false,
             Result = j,
+            ReviewedCanonicalPath = canonical,
+            ReviewedIdentityOptionsJson = identity,
         };
     }
 
@@ -220,7 +246,7 @@ public static class BcuUninstallService
 
     public static (int Ok, int Fail, IReadOnlyList<JunkItem> Succeeded) DeleteLeftoversDetailed(
         IEnumerable<JunkItem> items,
-        CancellationToken ct = default)
+        CancellationToken ct = default, IV4CleanupExecutor? filesystemExecutor = null, RulePackEvaluator? rules = null)
     {
         var picked = items.Where(x => x.Selected && x.Result != null).ToList();
         var sorted = picked
@@ -229,12 +255,43 @@ public static class BcuUninstallService
             .ToList();
         int ok = 0, fail = 0;
         var succeeded = new List<JunkItem>();
+        var effectiveRules = rules;
         foreach (var item in sorted)
         {
-            if (ct.IsCancellationRequested) break;
+            if (ct.IsCancellationRequested && item.Result is not FileSystemJunk) continue;
             try
             {
-                item.Result!.Delete();
+                if (item.Result is FileSystemJunk)
+                {
+                    if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(item.ReviewedCanonicalPath) ||
+                        string.IsNullOrWhiteSpace(item.ReviewedIdentityOptionsJson))
+                    {
+                        fail++;
+                        AppLog.Warn("Uninstall", "Leftover identity unavailable or cleanup canceled.");
+                        continue;
+                    }
+                    if (filesystemExecutor is null)
+                    {
+                        var catalog = new SqliteCatalogStore(AppPaths.CatalogDbFile);
+                        catalog.InitializeSchema();
+                        var anchors = new LiveAnchorCollector();
+                        filesystemExecutor = new V4CleanupExecutor(catalog,
+                            refreshAnchorsAsync: tok => anchors.CollectAnchorsStrictlyAsync(tok));
+                    }
+                    var order = new SignedCleanupOrder(Guid.NewGuid().ToString("N"), "bcu-leftover",
+                        "junk:" + item.ReviewedCanonicalPath, ExecutorAction.RecycleBin,
+                        [item.ReviewedCanonicalPath], [item.ReviewedCanonicalPath], item.ReviewedIdentityOptionsJson, 0)
+                    { ProtectionContext = new CleanupProtectionContext(effectiveRules ??= RulePackEvaluator.Default, []) };
+                    var report = filesystemExecutor.ExecuteOrdersAsync([order], dryRunOnly: false, progress: null, ct)
+                        .GetAwaiter().GetResult();
+                    if (!report.ItemOutcomes.Any(outcome => outcome.Disposition == CleanupDisposition.Executed))
+                    {
+                        fail++;
+                        AppLog.Warn("Uninstall", "Leftover cleanup blocked by executor.");
+                        continue;
+                    }
+                }
+                else item.Result!.Delete();
                 succeeded.Add(item);
                 ok++;
             }

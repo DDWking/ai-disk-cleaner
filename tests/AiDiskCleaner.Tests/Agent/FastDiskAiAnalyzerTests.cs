@@ -778,6 +778,43 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         finally { Directory.Delete(temp, true); }
     }
 
+    [Theory]
+    [InlineData("文件=13800138000.txt")]
+    [InlineData("size=13800138000.txt")]
+    [InlineData("unit_13800138000.txt")]
+    [InlineData("联系人13800138000B.txt")]
+    [InlineData("文件=13800138000")]
+    public async Task DirectoryListingScrubsFilenameBeforeAddingNumericMetadata(string name)
+    {
+        string temp = Directory.CreateTempSubdirectory("dsh-list-pii-").FullName;
+        try
+        {
+            var arena = new ScanArena("vol", Path.GetPathRoot(temp)!, temp);
+            int root = arena.AddRootNode();
+            int slot = arena.GetOrAddFileSlot(10, 0, true, false, 0, 0, 0, 0, 0, 0, 0, 1, true, false, false, false);
+            arena.AddTreeLink(root, slot, name);
+            arena.ComputeRollups();
+            var unit = Unit(1, path: temp);
+            int listings = 0;
+            var model = Script(r =>
+            {
+                if (r.AppendOnlyHistoryBlock2.Count == 1)
+                    return Response(Call("list_directory_children", new { path = temp }));
+                string listing = r.AppendOnlyHistoryBlock2[^1].Parts[0].Text!;
+                Assert.Contains("<REDACTED_PHONE>", listing);
+                Assert.DoesNotContain("13800138000", listing);
+                Assert.Contains(" | 文件 | 0 字节", listing);
+                Assert.True(OutboundSanitizer.AssertLooksClean(listing));
+                listings++;
+                return Response(Call("commit_verdicts_batch", new { verdicts = Array.Empty<BatchedAiVerdictProposal>(), keptUnitIds = new[] { unit.UnitId } }));
+            });
+            await new FastDiskAiAnalyzer(model, maxTurnsPerPack: 2).AnalyzeAsync(Config, Snapshot(unit),
+                new Dictionary<string, ScanArena> { [arena.VolumeSerial] = arena }, null, default);
+            Assert.Equal(1, listings);
+        }
+        finally { Directory.Delete(temp, true); }
+    }
+
     [Fact]
     public async Task NarrowedTargetsUseOnlyTheirScannedBytesAndAvoidOverlappingCounts()
     {

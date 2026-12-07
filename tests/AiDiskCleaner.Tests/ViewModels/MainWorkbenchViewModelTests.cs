@@ -707,6 +707,7 @@ public sealed class MainWorkbenchViewModelTests
             await harness.WaitForAsync(() => !vm.IsBusy && vm.AllCount == 1);
             if (!directory) vm.DirectoryBrowser.NavigateToPath(cache);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             Assert.Equal(0, vm.SelectedCount);
             vm.BypassRecycleBinPermanentDelete = true;
@@ -766,6 +767,7 @@ public sealed class MainWorkbenchViewModelTests
             await harness.WaitForAsync(() => !vm.IsBusy && vm.AllCount == 1);
             vm.DirectoryBrowser.NavigateToPath(cache);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
             Assert.True(vm.IsConfirmDialogOpen);
             if (change == "replaced")
@@ -804,6 +806,7 @@ public sealed class MainWorkbenchViewModelTests
             harness.ExecuteScan();
             await harness.WaitForAsync(() => !vm.IsBusy && vm.DirectoryBrowser.HasArena);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             string model = Path.Combine(directory, "model.gguf");
             File.WriteAllText(model, "protected model");
@@ -895,6 +898,7 @@ public sealed class MainWorkbenchViewModelTests
             harness.ExecuteScan();
             await harness.WaitForAsync(() => !vm.IsBusy && vm.DirectoryBrowser.HasArena);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
             Assert.True(vm.IsConfirmDialogOpen);
             string model = Path.Combine(directory, "model.gguf");
@@ -941,9 +945,11 @@ public sealed class MainWorkbenchViewModelTests
             harness.ExecuteScan();
             await harness.WaitForAsync(() => !vm.IsBusy && vm.KeptCount > 0);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             AssertTreeProtected(vm);
             vm.DirectoryBrowser.NavigateToPath(parent);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             AssertTreeProtected(vm);
             Assert.Equal("model fixture", File.ReadAllText(model));
         }
@@ -976,8 +982,10 @@ public sealed class MainWorkbenchViewModelTests
             await harness.WaitForAsync(() => !vm.IsBusy && vm.DirectoryBrowser.HasArena);
             var selected = Assert.Single(vm.DirectoryBrowser.Children, n => n.CanonicalPath == parent);
             vm.DirectoryBrowser.SelectedNode = selected;
+            await vm.WaitForDirectoryProtectionCheckAsync();
             if (fromAi)
             {
+                await vm.WaitForDirectoryProtectionCheckAsync();
                 Assert.True(vm.CanRecycleDirectoryNode);
                 vm.StartAiAnalysisCommand.Execute(null);
                 await harness.WaitForAsync(() => !vm.IsBusy && harness.Analyzer.Calls == 1);
@@ -985,12 +993,15 @@ public sealed class MainWorkbenchViewModelTests
             }
             AssertTreeProtected(vm);
             vm.DirectoryBrowser.SelectedNode = new(0, "parent", root, true, 100, "100 B", "目录", 1);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             AssertTreeProtected(vm);
             vm.DirectoryBrowser.NavigateToPath(parent);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             if (scope == KeepPathScope.Subtree) AssertTreeProtected(vm);
             else Assert.True(vm.CanRecycleDirectoryNode);
             vm.DirectoryBrowser.SelectedNode = new(99, "sibling.tmp", sibling, false, 7, "7 B", "文件", 0);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
             Assert.Equal(sibling, Assert.Single(vm.PendingConfirmSummary!.PreviewItems!).PrimaryPath);
@@ -1017,6 +1028,7 @@ public sealed class MainWorkbenchViewModelTests
             harness.ExecuteScan();
             await harness.WaitForAsync(() => !vm.IsBusy && vm.DirectoryBrowser.HasArena);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             int calls = 0;
             fence.OnEvaluate = () =>
@@ -1049,6 +1061,7 @@ public sealed class MainWorkbenchViewModelTests
             vm.DirectoryBrowser.NavigateToPath(cache);
             var node = Assert.Single(vm.DirectoryBrowser.Children);
             vm.DirectoryBrowser.SelectedNode = node;
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             vm.FilteredItems[0].IsSelected = true;
             vm.RememberKeepSelectedCommand.Execute(null);
@@ -1061,6 +1074,7 @@ public sealed class MainWorkbenchViewModelTests
             vm.UndoKeepCommand.Execute(Assert.Single(vm.FilteredKeptItems));
             await harness.WaitForAsync(() => vm.KeptManualCount == 0);
             Assert.Same(node, vm.DirectoryBrowser.SelectedNode);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             Assert.True(vm.RequestRecycleDirectoryNodeCommand.CanExecute(null));
             Assert.True(notifications > 0);
@@ -1092,6 +1106,7 @@ public sealed class MainWorkbenchViewModelTests
             checkedCard.IsSelected = true;
             vm.DirectoryBrowser.NavigateToPath(cache);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
             Assert.Equal(target, Assert.Single(vm.PendingConfirmSummary!.PreviewItems!).PrimaryPath);
             vm.CancelConfirmCommand.Execute(null);
@@ -1182,6 +1197,7 @@ public sealed class MainWorkbenchViewModelTests
             Assert.False(vm.DirectoryBrowser.IsShowingArena(second.Arena));
             var record = InMemoryVolumeScanService.ResolveNodeByPath(second.Arena, model)!;
             vm.DirectoryBrowser.SelectedNode = new((int)record.NodeId, "model.gguf", model, false, 100, "100 B", "文件", 0);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             if (cancel)
             {
                 vm.CancelScanCommand.Execute(null);
@@ -1222,10 +1238,12 @@ public sealed class MainWorkbenchViewModelTests
             await harness.WaitForAsync(() => !vm.IsBusy && vm.KeptManualCount == 1);
             var node = Assert.Single(vm.DirectoryBrowser.Children);
             vm.DirectoryBrowser.SelectedNode = node;
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.False(vm.CanRecycleDirectoryNode);
             vm.UndoKeepCommand.Execute(Assert.Single(vm.FilteredKeptItems));
             await harness.WaitForAsync(() => vm.KeptManualCount == 0);
             Assert.Same(node, vm.DirectoryBrowser.SelectedNode);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.Equal(!model, vm.CanRecycleDirectoryNode);
             Assert.Equal(!model, vm.RequestRecycleDirectoryNodeCommand.CanExecute(null));
             if (model) Assert.Contains("安全规则", vm.DirectoryNodeRecycleHint);
@@ -1275,10 +1293,12 @@ public sealed class MainWorkbenchViewModelTests
                 var record = InMemoryVolumeScanService.ResolveNodeByPath(scan.Arena, path)!;
                 vm.DirectoryBrowser.SelectedNode = new((int)record.NodeId, Path.GetFileName(path), path,
                     path != blob, 100, "100 B", "", 0);
+                await vm.WaitForDirectoryProtectionCheckAsync();
                 AssertTreeProtected(vm);
             }
             vm.DirectoryBrowser.NavigateToPath(root);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children, n => n.CanonicalPath == sibling);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             Assert.Equal(0, harness.Executor.Calls);
             Assert.Equal("model blob", File.ReadAllText(blob));
@@ -1352,8 +1372,10 @@ public sealed class MainWorkbenchViewModelTests
             Assert.Contains(omitted, analysis!.ProtectedSubtreePaths!);
             Assert.Single(analysis.ApprovedCards);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children, n => n.CanonicalPath == omitted);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             AssertTreeProtected(vm);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children, n => n.CanonicalPath == unrelated);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             Assert.True(vm.RequestRecycleDirectoryNodeCommand.CanExecute(null));
             Assert.Equal(0, harness.Executor.Calls);
@@ -1391,6 +1413,7 @@ public sealed class MainWorkbenchViewModelTests
                 foreach (var node in vm.DirectoryBrowser.Children)
                 {
                     vm.DirectoryBrowser.SelectedNode = node;
+                    await vm.WaitForDirectoryProtectionCheckAsync();
                     Assert.Equal(node.CanonicalPath == sibling, vm.CanRecycleDirectoryNode);
                     if (node.CanonicalPath != sibling) AssertTreeProtected(vm);
                 }
@@ -1401,6 +1424,7 @@ public sealed class MainWorkbenchViewModelTests
             await harness.WaitForAsync(() => !vm.IsBusy && vm.KeptCount == 0);
             vm.DirectoryBrowser.NavigateToPath(cache);
             vm.DirectoryBrowser.SelectedNode = vm.DirectoryBrowser.Children.First();
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
         }
         finally { Directory.Delete(root, true); }
@@ -1440,6 +1464,7 @@ public sealed class MainWorkbenchViewModelTests
             await harness.WaitForAsync(() => !vm.IsBusy && vm.DirectoryBrowser.HasArena);
             vm.DirectoryBrowser.NavigateToPath(cache);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode, vm.DirectoryNodeRecycleHint);
             Assert.True(vm.RequestRecycleDirectoryNodeCommand.CanExecute(null));
             await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
@@ -1448,6 +1473,7 @@ public sealed class MainWorkbenchViewModelTests
 
             vm.DirectoryBrowser.NavigateToPath(app);
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.Equal(child, vm.DirectoryBrowser.SelectedNode.CanonicalPath);
             AssertTreeProtected(vm);
             Assert.Contains("在用应用", vm.DirectoryNodeRecycleHint);
@@ -1479,6 +1505,7 @@ public sealed class MainWorkbenchViewModelTests
             var vm = harness.ViewModel;
             await ((AsyncRelayCommand)vm.StartScanCommand).ExecuteAsync();
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             Assert.True(vm.CanRecycleDirectoryNode);
             if (entry == "tree-confirm") await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
             harness.AnchorCollector = _ => Task.FromResult<IReadOnlyList<LiveAnchorRecord>>(
@@ -1524,6 +1551,7 @@ public sealed class MainWorkbenchViewModelTests
             if (tree)
             {
                 vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+                await vm.WaitForDirectoryProtectionCheckAsync();
                 await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
             }
             else
@@ -1559,6 +1587,7 @@ public sealed class MainWorkbenchViewModelTests
             var vm = harness.ViewModel;
             await ((AsyncRelayCommand)vm.StartScanCommand).ExecuteAsync();
             vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            await vm.WaitForDirectoryProtectionCheckAsync();
             harness.AnchorCollector = ct =>
             {
                 entered.TrySetResult(ct);
@@ -1696,6 +1725,97 @@ public sealed class MainWorkbenchViewModelTests
         Assert.False(vm.IsConfirmDialogOpen);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SeparateStrictRefreshFailureNeverUsesSuccessfulPreview(bool tree, bool timeout)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-strict-vm-").FullName;
+        try
+        {
+            string cache = Directory.CreateDirectory(Path.Combine(root, "Cache")).FullName;
+            string file = Path.Combine(cache, "safe.tmp");
+            File.WriteAllText(file, "intact");
+            using var harness = new Harness(false, scanOverride: (_, _, _) => Task.FromResult(Harness.MakeScan(root)),
+                refreshAnchorsAsync: ct => LiveAnchorCollector.RunStrictChannelsAsync([("incomplete", async token =>
+                {
+                    if (timeout) await Task.Delay(Timeout.Infinite, token);
+                    throw new IOException("strict channel failed");
+                })], ct, 50));
+            var vm = harness.ViewModel;
+            await ((AsyncRelayCommand)vm.StartScanCommand).ExecuteAsync();
+            Assert.Equal(1, harness.AnchorCalls);
+            if (tree)
+            {
+                vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+                await vm.WaitForDirectoryProtectionCheckAsync();
+                Assert.True(vm.CanRecycleDirectoryNode);
+                await ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
+            }
+            else
+            {
+                vm.SelectAllSafeCommand.Execute(null);
+                vm.RequestCleanupCommand.Execute(null);
+                await ((AsyncRelayCommand)vm.ConfirmCleanupCommand).ExecuteAsync();
+            }
+            Assert.Equal(1, harness.AnchorCalls);
+            Assert.Equal(0, harness.Executor.Calls);
+            Assert.False(vm.IsConfirmDialogOpen);
+            Assert.Contains("无法核对最新应用保护状态", vm.WarningBannerText);
+            Assert.Equal("intact", File.ReadAllText(file));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task RapidSelectionChangesKeepDispatcherResponsiveAndIgnoreQueuedOldResults()
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-selection-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "Cache"));
+            var dispatcher = new QueuedDispatcher();
+            using var harness = new Harness(false, scanOverride: (_, _, _) => Task.FromResult(Harness.MakeScan(root)), dispatcher: dispatcher);
+            var vm = harness.ViewModel;
+            await ((AsyncRelayCommand)vm.StartScanCommand).ExecuteAsync();
+            dispatcher.Drain();
+            var node = Assert.Single(vm.DirectoryBrowser.Children);
+            for (int i = 0; i < 10; i++)
+            {
+                vm.DirectoryBrowser.SelectedNode = node;
+                Assert.False(vm.CanRecycleDirectoryNode);
+                Assert.Equal("正在核对目录保护状态…", vm.DirectoryNodeRecycleHint);
+                var pending = vm.WaitForDirectoryProtectionCheckAsync();
+                if (i % 2 == 0) await dispatcher.WaitForPostAsync();
+                vm.DirectoryBrowser.SelectedNode = null;
+                await pending.WaitAsync(TimeSpan.FromSeconds(5));
+                dispatcher.Drain();
+                Assert.False(vm.CanRecycleDirectoryNode);
+                Assert.Equal("选择一个文件或目录以查看操作。", vm.DirectoryNodeRecycleHint);
+            }
+            vm.DirectoryBrowser.SelectedNode = node;
+            await dispatcher.WaitForPostAsync();
+            dispatcher.Drain();
+            await vm.WaitForDirectoryProtectionCheckAsync();
+            Assert.True(vm.CanRecycleDirectoryNode);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class QueuedDispatcher : IUiDispatcher
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _actions = new();
+        public void Invoke(Action action) => _actions.Enqueue(action);
+        public async Task WaitForPostAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (_actions.IsEmpty) await Task.Delay(1, timeout.Token);
+        }
+        public void Drain() { while (_actions.TryDequeue(out var action)) action(); }
+    }
+
     private sealed class MutableFence : IExecutionPathFence
     {
         private readonly ExecutionPathFence _inner = new();
@@ -1740,7 +1860,9 @@ public sealed class MainWorkbenchViewModelTests
             Action? openRecycleBin = null, Action? exitApplication = null,
             Func<SqliteCatalogStore, IV4CleanupExecutor>? executorFactory = null,
             IExecutionPathFence? pathFence = null,
-            Func<ScanArena, IReadOnlySet<string>, Task<SemanticAggregationResult>>? aggregateOverride = null)
+            Func<ScanArena, IReadOnlySet<string>, Task<SemanticAggregationResult>>? aggregateOverride = null,
+            Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>? refreshAnchorsAsync = null,
+            IUiDispatcher? dispatcher = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -1754,7 +1876,7 @@ public sealed class MainWorkbenchViewModelTests
             _scan = scanOverride ?? ScanAsync;
             ViewModel = new MainWorkbenchViewModel(_scan, CollectAnchorsAsync,
                 (scanId, arenas, _, _, keeps, _) => aggregateOverride?.Invoke(arenas[0], keeps) ?? Task.FromResult(_aggregation with { ScanId = scanId }),
-                Analyzer, executorFactory?.Invoke(Catalog) ?? Executor, Catalog, modelStore, new FakeLlm(), new FakeDispatcher(),
+                Analyzer, executorFactory?.Invoke(Catalog) ?? Executor, Catalog, modelStore, new FakeLlm(), dispatcher ?? new FakeDispatcher(),
                 () =>
                 [
                     new DriveOptionItem("X:\\", "测试磁盘", "测试", 1000, 600, "", 0.4),
@@ -1762,7 +1884,8 @@ public sealed class MainWorkbenchViewModelTests
                 ],
                 _ => { }, _ => new RevealResult(RevealKind.OpenedDirectory, "", ""), () => false, _ => { },
                 () => isElevated, restartAsAdmin,
-                openRecycleBin: openRecycleBin ?? (() => { }), exitApplication: exitApplication ?? (() => { }), pathFence: pathFence);
+                openRecycleBin: openRecycleBin ?? (() => { }), exitApplication: exitApplication ?? (() => { }), pathFence: pathFence,
+                refreshAnchorsAsync: refreshAnchorsAsync);
         }
 
         public MainWorkbenchViewModel ViewModel { get; }
@@ -1776,6 +1899,7 @@ public sealed class MainWorkbenchViewModelTests
 
         public void Dispose()
         {
+            ViewModel.Dispose();
             SqliteCatalogStore.ClearConnectionPools();
             try { Directory.Delete(_root, recursive: true); } catch (DirectoryNotFoundException) { }
         }

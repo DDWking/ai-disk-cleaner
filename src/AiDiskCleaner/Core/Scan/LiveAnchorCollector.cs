@@ -514,6 +514,76 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             }, TaskScheduler.Default);
         }
 
+        return MergeChannels(collectedChannels);
+    }
+
+    public Task<IReadOnlyList<LiveAnchorRecord>> CollectAnchorsStrictlyAsync(CancellationToken ct, int timeoutMs = 5000)
+        => RunStrictChannelsAsync(CreateStrictChannels(), ct, timeoutMs, status => LastCollectionStatus = status);
+
+    internal static IReadOnlyList<(string Name, Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> Collect)> CreateStrictChannels()
+    {
+        return [
+            Channel("Win32RegistryUninstall", (add, ct) => CollectWin32RegistryUninstall(add, ct, strict: true)),
+            Channel("StoreAppx", (add, ct) => CollectStoreAppx(add, ct, strict: true)),
+            Channel("RunningProcesses", CollectRunningProcesses),
+            Channel("WindowsServicesAndRunKeys", (add, ct) => CollectWindowsServicesAndRunKeys(add, ct, strict: true)),
+            ("PackageManagers", ct => Task.Run(() => CollectPackageManagers(ct, strict: true), ct)),
+            ("ScheduledTasks", ct => Task.Run(() => CollectScheduledTaskXmls(ct, strict: true), ct)),
+            ("ShellShortcuts", ct => Task.Run(() => CollectShellShortcuts(ct, strict: true), ct)),
+        ];
+
+        static (string, Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>) Channel(
+            string name, Action<Action<LiveAnchorRecord>, CancellationToken> collect)
+            => (name, ct => Task.Run<IReadOnlyList<LiveAnchorRecord>>(() =>
+            {
+                var records = new List<LiveAnchorRecord>();
+                collect(records.Add, ct);
+                return records;
+            }, ct));
+    }
+
+    internal static async Task<IReadOnlyList<LiveAnchorRecord>> RunStrictChannelsAsync(
+        IReadOnlyList<(string Name, Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> Collect)> channels,
+        CancellationToken ct, int timeoutMs = 5000, Action<IReadOnlyList<ChannelStatus>>? reportStatus = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutMs);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeoutMs);
+        CancellationToken token = deadline.Token;
+        var tasks = channels.Select(async channel =>
+        {
+            var records = await channel.Collect(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return records;
+        }).ToArray();
+        Task all = Task.WhenAll(tasks);
+        try
+        {
+            await all.WaitAsync(token).ConfigureAwait(false);
+            return MergeChannels(tasks.Select(t => t.Result));
+        }
+        catch (Exception ex)
+        {
+            deadline.Cancel();
+            // Observe late failures from OS calls that cannot be interrupted by cancellation.
+            _ = all.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            ct.ThrowIfCancellationRequested();
+            string incomplete = string.Join("; ", channels.Select((channel, i) => (channel.Name, Task: tasks[i]))
+                .Where(c => !c.Task.IsCompletedSuccessfully)
+                .Select(c => $"{c.Name}: {c.Task.Exception?.GetBaseException().Message ?? c.Task.Status.ToString()}"));
+            throw new InvalidOperationException("Live anchor collection did not complete every channel: " + incomplete, ex);
+        }
+        finally
+        {
+            reportStatus?.Invoke(channels.Select((channel, i) => new ChannelStatus(channel.Name,
+                tasks[i].IsCompletedSuccessfully, tasks[i].IsCompletedSuccessfully ? tasks[i].Result.Count : 0)).ToArray());
+        }
+    }
+
+    private static IReadOnlyList<LiveAnchorRecord> MergeChannels(IEnumerable<IReadOnlyList<LiveAnchorRecord>> collectedChannels)
+    {
         // Build running process lookup from Channel (d)
         var runningExePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var channel in collectedChannels)
@@ -710,7 +780,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (a): Win32 Registry Uninstall
     // =========================================================================
 
-    private static void CollectWin32RegistryUninstall(Action<LiveAnchorRecord> add, CancellationToken ct)
+    private static void CollectWin32RegistryUninstall(Action<LiveAnchorRecord> add, CancellationToken ct, bool strict = false)
     {
         const string uninstallSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
         var roots = new (RegistryHive Hive, RegistryView View)[]
@@ -819,7 +889,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             {
                 throw;
             }
-            catch
+            catch when (!strict)
             {
                 // Skip inaccessible registry root.
             }
@@ -831,7 +901,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (b): Store Appx (direct Registry + %LOCALAPPDATA%\Packages)
     // =========================================================================
 
-    private static void CollectStoreAppx(Action<LiveAnchorRecord> add, CancellationToken ct)
+    private static void CollectStoreAppx(Action<LiveAnchorRecord> add, CancellationToken ct, bool strict = false)
     {
         var seenPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -841,7 +911,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         if (!string.IsNullOrWhiteSpace(localAppData))
         {
             string packagesRoot = Path.Combine(localAppData, "Packages");
-            if (Directory.Exists(packagesRoot))
+            if (DirectoryExistsForCollection(packagesRoot, strict))
             {
                 try
                 {
@@ -859,7 +929,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 {
                     throw;
                 }
-                catch
+                catch when (!strict)
                 {
                     // Ignore restricted directory enumeration.
                 }
@@ -934,7 +1004,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         {
             throw;
         }
-        catch
+        catch when (!strict)
         {
             // Ignore HKCU Appx errors.
         }
@@ -1012,7 +1082,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         {
             throw;
         }
-        catch
+        catch when (!strict)
         {
             // Ignore HKLM Appx errors.
         }
@@ -1023,17 +1093,17 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (c): Package Managers (Winget / Scoop / Chocolatey / npm global)
     // =========================================================================
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectPackageManagers(CancellationToken ct)
+    private static IReadOnlyList<LiveAnchorRecord> CollectPackageManagers(CancellationToken ct, bool strict = false)
     {
         var results = new List<LiveAnchorRecord>(64);
-        CollectWingetPackages(results, ct);
-        CollectScoopPackages(results, ct);
-        CollectChocolateyPackages(results, ct);
-        CollectNpmGlobalPackages(results, ct);
+        CollectWingetPackages(results, ct, strict);
+        CollectScoopPackages(results, ct, strict);
+        CollectChocolateyPackages(results, ct, strict);
+        CollectNpmGlobalPackages(results, ct, strict);
         return results;
     }
 
-    private static void CollectWingetPackages(List<LiveAnchorRecord> results, CancellationToken ct)
+    private static void CollectWingetPackages(List<LiveAnchorRecord> results, CancellationToken ct, bool strict = false)
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(localAppData))
@@ -1043,7 +1113,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
         // 1. Portable / links directory: %LOCALAPPDATA%\Microsoft\WinGet\Packages\*
         string wingetPackagesDir = Path.Combine(localAppData, "Microsoft", "WinGet", "Packages");
-        if (Directory.Exists(wingetPackagesDir))
+        if (DirectoryExistsForCollection(wingetPackagesDir, strict))
         {
             try
             {
@@ -1074,7 +1144,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         SourceKeyOrPath: $"winget-dir:{folderName}"));
                 }
             }
-            catch
+            catch when (!strict)
             {
                 // Ignore directory errors.
             }
@@ -1082,7 +1152,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
         // 2. Winget SQLite installed.db (strictly Mode=ReadOnly;Pooling=False)
         string uwpPackagesDir = Path.Combine(localAppData, "Packages");
-        if (!Directory.Exists(uwpPackagesDir))
+        if (!DirectoryExistsForCollection(uwpPackagesDir, strict))
         {
             return;
         }
@@ -1104,10 +1174,10 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     continue;
                 }
 
-                ReadWingetInstalledDb(dbPath, results, ct);
+                ReadWingetInstalledDb(dbPath, results, ct, strict);
             }
         }
-        catch
+        catch when (!strict)
         {
             // Ignore winget DB scan failure.
         }
@@ -1116,7 +1186,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     private static void ReadWingetInstalledDb(
         string dbPath,
         List<LiveAnchorRecord> results,
-        CancellationToken ct)
+        CancellationToken ct, bool strict = false)
     {
         try
         {
@@ -1149,6 +1219,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 !tables.Contains("names") ||
                 !tables.Contains("versions"))
             {
+                if (strict) throw new InvalidDataException("Unsupported winget installed.db schema.");
                 return;
             }
 
@@ -1159,8 +1230,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 LEFT JOIN ids i ON m.id = i.rowid
                 LEFT JOIN names n ON m.name = n.rowid
                 LEFT JOIN versions v ON m.version = v.rowid
-                LIMIT 2000;
-                """;
+                """ + (strict ? ";" : " LIMIT 2000;");
 
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -1194,13 +1264,13 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     SourceKeyOrPath: $"winget-db:{pkgId ?? displayName}"));
             }
         }
-        catch
+        catch when (!strict)
         {
             // Ignore locked or incompatible winget installed.db schemas.
         }
     }
 
-    private static void CollectScoopPackages(List<LiveAnchorRecord> results, CancellationToken ct)
+    private static void CollectScoopPackages(List<LiveAnchorRecord> results, CancellationToken ct, bool strict = false)
     {
         var scoopRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1223,7 +1293,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         foreach (string root in scoopRoots)
         {
             string appsDir = Path.Combine(root, "apps");
-            if (!Directory.Exists(appsDir))
+            if (!DirectoryExistsForCollection(appsDir, strict))
             {
                 continue;
             }
@@ -1247,14 +1317,14 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     AddPackageDirectoryAnchor(appDir, appName, "Scoop", "scoop", results);
                 }
             }
-            catch
+            catch when (!strict)
             {
                 // Ignore inaccessible scoop directories.
             }
         }
     }
 
-    private static void CollectChocolateyPackages(List<LiveAnchorRecord> results, CancellationToken ct)
+    private static void CollectChocolateyPackages(List<LiveAnchorRecord> results, CancellationToken ct, bool strict = false)
     {
         var chocoRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1277,7 +1347,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         foreach (string root in chocoRoots)
         {
             string libDir = Path.Combine(root, "lib");
-            if (!Directory.Exists(libDir))
+            if (!DirectoryExistsForCollection(libDir, strict))
             {
                 continue;
             }
@@ -1301,14 +1371,14 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     AddPackageDirectoryAnchor(pkgDir, dirName, "Chocolatey", "choco", results);
                 }
             }
-            catch
+            catch when (!strict)
             {
                 // Ignore inaccessible chocolatey dirs.
             }
         }
     }
 
-    private static void CollectNpmGlobalPackages(List<LiveAnchorRecord> results, CancellationToken ct)
+    private static void CollectNpmGlobalPackages(List<LiveAnchorRecord> results, CancellationToken ct, bool strict = false)
     {
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (string.IsNullOrWhiteSpace(appData))
@@ -1317,7 +1387,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
 
         string nodeModulesDir = Path.Combine(appData, "npm", "node_modules");
-        if (!Directory.Exists(nodeModulesDir))
+        if (!DirectoryExistsForCollection(nodeModulesDir, strict))
         {
             return;
         }
@@ -1373,7 +1443,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 }
             }
         }
-        catch
+        catch when (!strict)
         {
             // Ignore inaccessible npm directory.
         }
@@ -1520,26 +1590,27 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (e): Windows Services (with exact SCM running status), Startup Run Keys, Scheduled Task XMLs
     // =========================================================================
 
-    private static void CollectWindowsServicesAndRunKeys(Action<LiveAnchorRecord> add, CancellationToken ct)
+    private static void CollectWindowsServicesAndRunKeys(Action<LiveAnchorRecord> add, CancellationToken ct, bool strict = false)
     {
-        HashSet<string> runningServiceNames = QueryRunningServiceNamesFromScm();
-        CollectWindowsServices(add, runningServiceNames, ct);
-        CollectStartupRunKeys(add, ct);
+        HashSet<string> runningServiceNames = QueryRunningServiceNamesFromScm(strict);
+        CollectWindowsServices(add, runningServiceNames, ct, strict);
+        CollectStartupRunKeys(add, ct, strict);
     }
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectScheduledTaskXmls(CancellationToken ct)
+    private static IReadOnlyList<LiveAnchorRecord> CollectScheduledTaskXmls(CancellationToken ct, bool strict = false)
     {
         var results = new List<LiveAnchorRecord>(64);
-        CollectScheduledTaskXmlsCore(results, ct);
+        CollectScheduledTaskXmlsCore(results, ct, strict);
         return results;
     }
 
-    private static HashSet<string> QueryRunningServiceNamesFromScm()
+    private static HashSet<string> QueryRunningServiceNamesFromScm(bool strict = false)
     {
         var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         IntPtr scm = OpenSCManagerW(null, null, ScManagerEnumerateService);
         if (scm == IntPtr.Zero)
         {
+            if (strict) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             return running;
         }
 
@@ -1561,6 +1632,8 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
             if (bytesNeeded == 0)
             {
+                if (strict && Marshal.GetLastWin32Error() != 0)
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                 return running;
             }
 
@@ -1583,6 +1656,8 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     null);
 
                 int err = Marshal.GetLastWin32Error();
+                if (strict && !ok && (err != ErrorMoreData || count == 0))
+                    throw new System.ComponentModel.Win32Exception(err);
                 int structSize = Marshal.SizeOf<EnumServiceStatusProcess>();
                 for (uint i = 0; i < count; i++)
                 {
@@ -1604,7 +1679,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 }
             }
         }
-        catch
+        catch when (!strict)
         {
             // Return whatever running services were enumerated.
         }
@@ -1624,7 +1699,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     private static void CollectWindowsServices(
         Action<LiveAnchorRecord> add,
         HashSet<string> runningServiceNames,
-        CancellationToken ct)
+        CancellationToken ct, bool strict = false)
     {
         try
         {
@@ -1688,13 +1763,13 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 }
             }
         }
-        catch
+        catch when (!strict)
         {
             // Ignore services registry errors.
         }
     }
 
-    private static void CollectStartupRunKeys(Action<LiveAnchorRecord> add, CancellationToken ct)
+    private static void CollectStartupRunKeys(Action<LiveAnchorRecord> add, CancellationToken ct, bool strict = false)
     {
         const string runSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
         var roots = new (RegistryHive Hive, RegistryView View)[]
@@ -1763,14 +1838,14 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         SourceKeyOrPath: entryKey));
                 }
             }
-            catch
+            catch when (!strict)
             {
                 // Ignore restricted Run key.
             }
         }
     }
 
-    private static void CollectScheduledTaskXmlsCore(List<LiveAnchorRecord> results, CancellationToken ct)
+    private static void CollectScheduledTaskXmlsCore(List<LiveAnchorRecord> results, CancellationToken ct, bool strict = false)
     {
         string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if (string.IsNullOrWhiteSpace(winDir))
@@ -1779,7 +1854,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
 
         string tasksRoot = Path.Combine(winDir, "System32", "Tasks");
-        if (!Directory.Exists(tasksRoot))
+        if (!DirectoryExistsForCollection(tasksRoot, strict))
         {
             return;
         }
@@ -1788,7 +1863,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         var stack = new Stack<string>();
         stack.Push(tasksRoot);
 
-        while (stack.Count > 0 && processed < MaxTaskXmlFiles && !ct.IsCancellationRequested)
+        while (stack.Count > 0 && (strict || processed < MaxTaskXmlFiles) && !ct.IsCancellationRequested)
         {
             string currentDir = stack.Pop();
 
@@ -1797,7 +1872,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 using var directoryChain = ScanPathSafety.OpenDirectory(currentDir);
                 foreach (string file in Directory.EnumerateFiles(currentDir))
                 {
-                    if (processed >= MaxTaskXmlFiles || ct.IsCancellationRequested)
+                    if ((!strict && processed >= MaxTaskXmlFiles) || ct.IsCancellationRequested)
                     {
                         break;
                     }
@@ -1838,7 +1913,8 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
                 }
             }
-            catch
+            catch (Exception ex) when (!strict ||
+                (ex is UnauthorizedAccessException && !string.Equals(currentDir, tasksRoot, StringComparison.OrdinalIgnoreCase)))
             {
                 // Skip ACL-restricted task folders when non-elevated.
             }
@@ -1891,36 +1967,29 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // Channel (f): Shell Shortcuts (.lnk via BinaryShellLinkParser, zero COM STA)
     // =========================================================================
 
-    private static IReadOnlyList<LiveAnchorRecord> CollectShellShortcuts(CancellationToken ct)
+    private static IReadOnlyList<LiveAnchorRecord> CollectShellShortcuts(CancellationToken ct, bool strict = false)
     {
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.DesktopDirectory);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.CommonDesktopDirectory);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.Programs);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.CommonPrograms);
+        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.DesktopDirectory, strict);
+        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.CommonDesktopDirectory, strict);
+        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.Programs, strict);
+        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.CommonPrograms, strict);
 
         var results = new List<LiveAnchorRecord>(64);
         int processed = 0;
 
         foreach (string root in roots)
         {
-            if (processed >= MaxShortcutFiles || ct.IsCancellationRequested)
+            if ((!strict && processed >= MaxShortcutFiles) || ct.IsCancellationRequested)
             {
                 break;
             }
 
-            var stack = new Stack<string>();
-            stack.Push(root);
-
-            while (stack.Count > 0 && processed < MaxShortcutFiles && !ct.IsCancellationRequested)
-            {
-                string currentDir = stack.Pop();
-                try
+            ScanPathSafety.WalkDirectories(root, strict, ct, currentDir =>
                 {
-                    using var directoryChain = ScanPathSafety.OpenDirectory(currentDir);
                     foreach (string lnkPath in Directory.EnumerateFiles(currentDir, "*.lnk"))
                     {
-                        if (processed >= MaxShortcutFiles || ct.IsCancellationRequested)
+                        if ((!strict && processed >= MaxShortcutFiles) || ct.IsCancellationRequested)
                         {
                             break;
                         }
@@ -1964,24 +2033,8 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                             SourceKeyOrPath: lnkPath));
                     }
 
-                    foreach (string subDir in Directory.EnumerateDirectories(currentDir))
-                    {
-                        if (ct.IsCancellationRequested)
-                        {
-                            break;
-                        }
-
-                        if (!IsReparsePoint(subDir))
-                        {
-                            stack.Push(subDir);
-                        }
-                    }
-                }
-                catch
-                {
-                    // Skip inaccessible shortcut folders.
-                }
-            }
+                    return (strict || processed < MaxShortcutFiles) && !ct.IsCancellationRequested;
+                });
         }
 
         return results;
@@ -2320,17 +2373,25 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                !displayName.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void AddSpecialFolderIfExists(HashSet<string> roots, Environment.SpecialFolder folder)
+    private static bool DirectoryExistsForCollection(string path, bool strict)
+    {
+        if (!strict) return Directory.Exists(path);
+        try { return (File.GetAttributes(path) & FileAttributes.Directory) != 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static void AddSpecialFolderIfExists(HashSet<string> roots, Environment.SpecialFolder folder, bool strict = false)
     {
         try
         {
             string dir = Environment.GetFolderPath(folder);
-            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            if (!string.IsNullOrWhiteSpace(dir) && DirectoryExistsForCollection(dir, strict))
             {
                 roots.Add(LiveAnchorMap.NormalizePath(dir));
             }
         }
-        catch
+        catch when (!strict)
         {
             // Ignore unavailable special folder.
         }

@@ -634,6 +634,9 @@ public sealed class MainWindowVisualSmokeTests
                 var node = new DirectoryNodeViewModel(999, Path.GetFileName(path), path, false, 7, "7 B", "文件", 0);
                 vm.DirectoryBrowser.Children.Add(node);
                 tree.SelectedItem = node;
+                var protectionCheck = vm.WaitForDirectoryProtectionCheckAsync();
+                PumpUntil(dispatcher, () => protectionCheck.IsCompleted, TimeSpan.FromSeconds(10));
+                protectionCheck.GetAwaiter().GetResult();
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
                 Assert.Same(node, vm.DirectoryBrowser.SelectedNode);
                 Assert.True(recycle.IsEnabled);
@@ -658,6 +661,79 @@ public sealed class MainWindowVisualSmokeTests
                 ThemeService.Apply(AppTheme.Light);
                 Directory.Delete(root, true);
             }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VisiblePreflightCancellationAndEscapeCancelPendingWork(bool escape)
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            string root = Directory.CreateTempSubdirectory("dsh-preflight-ui-").FullName;
+            string path = Path.Combine(root, "safe.tmp");
+            File.WriteAllText(path, "intact");
+            var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var harness = new VisualHarness(dispatcher, treeFixturePath: path, refreshAnchorsAsync: async ct =>
+            {
+                entered.TrySetResult(ct);
+                await Task.Delay(Timeout.Infinite, ct);
+                return [];
+            });
+            var window = new MainWindow(harness.ViewModel)
+            {
+                Width = 960, Height = 620, Left = -10000, Top = -10000,
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            try
+            {
+                window.Show();
+                var vm = harness.ViewModel;
+                vm.StartScanCommand.Execute(null);
+                PumpUntil(dispatcher, () => !vm.IsBusy && vm.DirectoryBrowser.HasArena, TimeSpan.FromSeconds(10));
+                vm.SetTreeModeCommand.Execute(null);
+                vm.DirectoryBrowser.NavigateToPath(root);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var tree = FindDescendant<ListBox>(window, "DirectoryTreeList")!;
+                tree.SelectedItem = Assert.Single(vm.DirectoryBrowser.Children);
+                var check = vm.WaitForDirectoryProtectionCheckAsync();
+                PumpUntil(dispatcher, () => check.IsCompleted, TimeSpan.FromSeconds(10));
+                check.GetAwaiter().GetResult();
+                Assert.True(vm.CanRecycleDirectoryNode, vm.DirectoryNodeRecycleHint);
+                var pending = ((AsyncRelayCommand)vm.RequestRecycleDirectoryNodeCommand).ExecuteAsync();
+                PumpUntil(dispatcher, () => entered.Task.IsCompleted, TimeSpan.FromSeconds(10));
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var cancel = FindDescendant<Button>(window, "CancelPreflightButton")!;
+                Assert.True(vm.IsPreparingRecycle);
+                Assert.Equal(Visibility.Visible, cancel.Visibility);
+                Assert.True(cancel.IsVisible);
+                Assert.True(cancel.IsEnabled);
+                Assert.Equal("取消核对", System.Windows.Automation.AutomationProperties.GetName(cancel));
+                if (escape)
+                {
+                    var key = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                        PresentationSource.FromVisual(window), 0, System.Windows.Input.Key.Escape)
+                    { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+                    window.RaiseEvent(key);
+                    Assert.True(key.Handled);
+                }
+                else
+                {
+                    var peer = new ButtonAutomationPeer(cancel);
+                    ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                }
+                PumpUntil(dispatcher, () => pending.IsCompleted, TimeSpan.FromSeconds(10));
+                pending.GetAwaiter().GetResult();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(entered.Task.GetAwaiter().GetResult().IsCancellationRequested);
+                Assert.False(vm.IsPreparingRecycle);
+                Assert.False(vm.IsConfirmDialogOpen);
+                Assert.Null(vm.PendingConfirmSummary);
+                Assert.Equal(Visibility.Collapsed, cancel.Visibility);
+                Assert.Equal("intact", File.ReadAllText(path));
+            }
+            finally { window.Close(); Directory.Delete(root, true); }
         });
     }
 
@@ -872,7 +948,8 @@ public sealed class MainWindowVisualSmokeTests
         private readonly FastAiAnalysisResult _analysis;
         private MainWindow? _window;
 
-        public VisualHarness(Dispatcher dispatcher, bool elevated = true, string? treeFixturePath = null)
+        public VisualHarness(Dispatcher dispatcher, bool elevated = true, string? treeFixturePath = null,
+            Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>? refreshAnchorsAsync = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
@@ -941,7 +1018,7 @@ public sealed class MainWindowVisualSmokeTests
                 {
                     ThemeService.Apply(dark ? AppTheme.Dark : AppTheme.Light);
                     _window?.ApplyThemeRefresh();
-                }, isElevatedProvider: () => elevated, exitApplication: () => { });
+                }, isElevatedProvider: () => elevated, exitApplication: () => { }, refreshAnchorsAsync: refreshAnchorsAsync);
         }
 
         public MainWorkbenchViewModel ViewModel { get; }

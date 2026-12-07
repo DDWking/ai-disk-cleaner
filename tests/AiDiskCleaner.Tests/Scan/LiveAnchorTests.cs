@@ -777,4 +777,86 @@ public sealed class LiveAnchorTests : IDisposable
         byte[] payload = unicode ? Encoding.Unicode.GetBytes(value) : Encoding.ASCII.GetBytes(value);
         ms.Write(payload);
     }
+
+    [Fact]
+    public async Task StrictCollectorCombinesAllSevenChannelsAndReportsCompletion()
+    {
+        var channels = LiveAnchorCollector.CreateStrictChannels().Select((channel, i) =>
+            (channel.Name, (Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>)(_ =>
+                Task.FromResult<IReadOnlyList<LiveAnchorRecord>>([new("", AnchorKind.PackageManager,
+                    "fixture-" + i, null, null, null, null, SourceKeyOrPath: "fixture-" + i)])))).ToArray();
+        IReadOnlyList<LiveAnchorCollector.ChannelStatus> statuses = [];
+        var records = await LiveAnchorCollector.RunStrictChannelsAsync(channels, default, reportStatus: s => statuses = s);
+        Assert.Equal(7, records.Count);
+        Assert.Equal(7, records.Select(a => a.AnchorId).Distinct().Count());
+        Assert.Equal(7, statuses.Count);
+        Assert.All(statuses, s => { Assert.True(s.IsComplete); Assert.Equal(1, s.RecordCount); });
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    [InlineData(6, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    [InlineData(5, true)]
+    [InlineData(6, true)]
+    public async Task StrictCollectorFailsClosedForEveryFaultedOrIncompleteChannel(int failed, bool timeout)
+    {
+        var pending = new TaskCompletionSource<IReadOnlyList<LiveAnchorRecord>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channels = LiveAnchorCollector.CreateStrictChannels().Select((channel, i) =>
+            (channel.Name, (Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>)(_ => i != failed
+                ? Task.FromResult<IReadOnlyList<LiveAnchorRecord>>([])
+                : timeout ? pending.Task : throw new IOException("channel unavailable")))).ToArray();
+        IReadOnlyList<LiveAnchorCollector.ChannelStatus> statuses = [];
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => LiveAnchorCollector.RunStrictChannelsAsync(
+                channels, default, 50, s => statuses = s));
+            Assert.Equal(7, statuses.Count);
+            Assert.False(statuses[failed].IsComplete);
+            Assert.All(statuses.Where((_, i) => i != failed), s => Assert.True(s.IsComplete));
+        }
+        finally { pending.TrySetResult([]); }
+    }
+
+    [Fact]
+    public async Task StrictCollectorPreservesCallerCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new LiveAnchorCollector().CollectAnchorsStrictlyAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task StrictCollectorCompletesAllRealOsChannelsOrFailsClosedWithoutElevation()
+    {
+        var collector = new LiveAnchorCollector();
+        var watch = Stopwatch.StartNew();
+        bool elevated = AiDiskCleaner.Services.ElevationHelper.IsAdministrator();
+        try
+        {
+            var records = await collector.CollectAnchorsStrictlyAsync(default);
+            Assert.NotEmpty(records);
+            Assert.Equal(7, collector.LastCollectionStatus.Count);
+            Assert.All(collector.LastCollectionStatus, status => Assert.True(status.IsComplete, status.Channel));
+        }
+        catch (InvalidOperationException) when (!elevated)
+        {
+            Assert.Contains(collector.LastCollectionStatus, status => !status.IsComplete);
+            _output.WriteLine("Unelevated host: incomplete collection correctly rejected.");
+        }
+        finally
+        {
+            _output.WriteLine($"Strict OS collection: elevated={elevated}, {watch.ElapsedMilliseconds} ms");
+            foreach (var status in collector.LastCollectionStatus) _output.WriteLine(status.ToString());
+        }
+    }
 }

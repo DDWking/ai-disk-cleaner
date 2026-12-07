@@ -22,6 +22,8 @@ public sealed class JunkItem : INotifyPropertyChanged
     public int ConfidenceScore { get; set; }
     public bool Safe { get; set; }
     public IJunkResult? Result { get; set; }
+    internal string? ReviewedCanonicalPath { get; init; }
+    internal string? ReviewedIdentityOptionsJson { get; init; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null)

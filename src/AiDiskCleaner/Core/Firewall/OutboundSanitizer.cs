@@ -112,11 +112,12 @@ internal static class OutboundSanitizer
     private static readonly Regex PhoneRegex = new(
         @"(?<![0-9])(?:\+[1-9][0-9]{0,2}(?:[ ()-]*[0-9]){6,14}|\([0-9]{3}\)[ -]?[0-9]{3}-[0-9]{4}|[0-9]{3}-[0-9]{3}-[0-9]{4}|1[3-9][0-9]-[0-9]{4}-[0-9]{4}|1[3-9][0-9]{9})(?![0-9])",
         CompiledCS, RegexTimeout);
-    private static readonly Regex UnitIdPrefixRegex = new(@"\bunit_[A-Za-z0-9_-]*$", CompiledCI, RegexTimeout);
+    private static readonly Regex UnitIdPrefixRegex = new(@"(?:^|[\r\n\s{,;""':=])unit_[A-Za-z0-9_-]*$", CompiledCI, RegexTimeout);
     private static readonly Regex SizePrefixRegex = new(
         @"(?:^|[\r\n{,;|（(，])[ \t]*""?(?:容量|已用|可用|占用|净可省|文件|子目录|系统保护|规则与活动应用|待分析目录|零散文件|[A-Z_]*Bytes|size)""?[ \t]*[:：=][ \t]*$", CompiledCI, RegexTimeout);
     private static readonly Regex SizeSuffixRegex = new(
-        @"\A[ \t]*(?:字节|bytes?\b|[KMGTPE]?i?B\b)", CompiledCI, RegexTimeout);
+        @"\A[ \t]+(?:字节|bytes?\b|[KMGTPE]?i?B\b)(?![.\w])", CompiledCI, RegexTimeout);
+    private static readonly Regex NumericStartBoundaryRegex = new(@"(?:^|[\r\n\s{,;|:=（(，""])$", CompiledCS, RegexTimeout);
 
     private static readonly Regex UsersPathRegex = new(
         @"(?<keep>(?:[\\\/""']|^)Users[\\\/])[^\\/:*?""<>|\r\n,;()\[\]]+",
@@ -190,7 +191,13 @@ internal static class OutboundSanitizer
         }
     }
 
-    public static string SanitizeInner(string rawText, out int redactedCount)
+    internal static string SanitizeUntrustedSegment(string? rawText)
+        => SanitizeInner(rawText ?? string.Empty, out _, allowStructuredNumericExemptions: false);
+
+    private static bool IsValidNumericEndBoundary(string after)
+        => after.Length == 0 || char.IsWhiteSpace(after[0]) || ",;}]|\"')），。".Contains(after[0]);
+
+    public static string SanitizeInner(string rawText, out int redactedCount, bool allowStructuredNumericExemptions = true)
     {
         redactedCount = 0;
         if (string.IsNullOrEmpty(rawText)) return string.Empty;
@@ -254,8 +261,14 @@ internal static class OutboundSanitizer
             int pathSeparator = beforeField.LastIndexOfAny(['\\', '/']);
             bool structuredField = field.Success && (pathSeparator < 0 ||
                 pathSeparator < beforeField.LastIndexOfAny(['\r', '\n', '"', '|']));
-            if (m.Value.All(char.IsAsciiDigit) && (UnitIdPrefixRegex.IsMatch(prefix) ||
-                structuredField || SizeSuffixRegex.IsMatch(metadata[(m.Index + m.Length)..])))
+            string after = metadata[(m.Index + m.Length)..];
+            var unit = UnitIdPrefixRegex.Match(prefix);
+            string beforeUnit = unit.Success ? prefix[..unit.Index] : prefix;
+            int unitPathSeparator = beforeUnit.LastIndexOfAny(['\\', '/']);
+            bool structuredUnit = unit.Success && (unitPathSeparator < 0 ||
+                unitPathSeparator < beforeUnit.LastIndexOfAny(['\r', '\n', '"', '|']));
+            if (allowStructuredNumericExemptions && m.Value.All(char.IsAsciiDigit) && IsValidNumericEndBoundary(after) &&
+                (structuredUnit || structuredField || (NumericStartBoundaryRegex.IsMatch(prefix) && SizeSuffixRegex.IsMatch(after))))
                 return m.Value;
             total++;
             return RedactedPhone;

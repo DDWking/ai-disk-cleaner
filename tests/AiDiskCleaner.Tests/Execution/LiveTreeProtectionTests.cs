@@ -3,6 +3,7 @@ using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Execution;
 using AiDiskCleaner.Core.Graph;
 using AiDiskCleaner.Core.Storage;
+using AiDiskCleaner.Core.Scan;
 using Xunit;
 
 namespace AiDiskCleaner.Tests.Execution;
@@ -10,6 +11,29 @@ namespace AiDiskCleaner.Tests.Execution;
 public sealed class LiveTreeProtectionTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("dsh-live-protection-").FullName;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IncompleteStrictRefreshRejectsEveryOrderWithoutMutation(bool timeout)
+    {
+        string path = Path.Combine(_root, "strict.tmp");
+        File.WriteAllText(path, "intact");
+        var recycle = new CallbackRecycle(() => { });
+        var executor = new V4CleanupExecutor(new SqliteCatalogStore(Path.Combine(_root, "catalog.db")),
+            recycleBinService: recycle, refreshAnchorsAsync: ct => LiveAnchorCollector.RunStrictChannelsAsync(
+                [("fault", async token =>
+                {
+                    if (timeout) await Task.Delay(Timeout.Infinite, token);
+                    throw new IOException("channel failed");
+                })], ct, 50));
+        var report = await executor.ExecuteOrdersAsync(
+            [Order(path, false, RulePackEvaluator.Default), Order(path, true, RulePackEvaluator.Default)], false, null, default);
+        Assert.Equal(2, report.ItemOutcomes.Count);
+        Assert.All(report.ItemOutcomes, outcome => Assert.Equal(CleanupDisposition.SkippedProtected, outcome.Disposition));
+        Assert.Equal(0, recycle.Attempts);
+        Assert.Equal("intact", File.ReadAllText(path));
+    }
 
     [Theory]
     [InlineData(false)]

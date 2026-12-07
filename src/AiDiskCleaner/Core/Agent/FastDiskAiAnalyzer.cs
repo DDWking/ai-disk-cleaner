@@ -524,7 +524,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
             ? Math.Clamp(requested, 1, 50) : 50;
         var children = InMemoryVolumeScanService.GetChildren(arena, (int)node.NodeId, limit);
         string listing = string.Join("\n", children.Where(c => CanInspect(c.CanonicalPath))
-            .Select(c => $"{c.Name} | {(c.IsDirectory ? "目录" : "文件")} | {c.AllocatedBytes} 字节"));
+            .Select(c => $"{OutboundSanitizer.SanitizeUntrustedSegment(c.Name)} | {(c.IsDirectory ? "目录" : "文件")} | {c.AllocatedBytes} 字节"));
         return OutboundSanitizer.SanitizeOutbound(listing, nonce, out _);
 
         bool CanInspect(string candidate)

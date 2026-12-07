@@ -21,6 +21,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private readonly Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>> _scanAsync;
     private readonly Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> _collectAnchorsAsync;
+    private readonly Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> _refreshAnchorsAsync;
     private readonly Func<string, IReadOnlyList<ScanArena>, IReadOnlyList<LiveAnchorRecord>, IReadOnlyList<VolumeReconciliation>,
         IReadOnlySet<string>, CancellationToken, Task<SemanticAggregationResult>> _aggregateAsync;
     private readonly IFastDiskAiAnalyzer _aiAnalyzer;
@@ -49,6 +50,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _aiCts;
     private CancellationTokenSource? _recyclePreflightCts;
+    private CancellationTokenSource? _selectionCheckCts;
+    private Task? _selectionCheckTask;
+    private long _selectionCheckGeneration;
     private readonly SemaphoreSlim _scanExecutionGate = new(1, 1);
     private long _scanGeneration;
     private long _aiGeneration;
@@ -122,7 +126,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             new WpfUiDispatcher(), GetReadyDrives, CopyToClipboard, ShellReveal.Reveal,
             () => ThemeService.CurrentTheme == AppTheme.Dark,
             dark => App.SaveTheme(dark ? AppTheme.Dark : AppTheme.Light),
-            evictCachedArenas: services.EvictCachedArenas) { }
+            evictCachedArenas: services.EvictCachedArenas, refreshAnchorsAsync: services.RefreshAnchorsAsync) { }
 
     public MainWorkbenchViewModel(
         Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>> scanAsync,
@@ -148,10 +152,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         Action? evictCachedArenas = null,
         Action? openRecycleBin = null,
         Action? exitApplication = null,
-        IExecutionPathFence? pathFence = null)
+        IExecutionPathFence? pathFence = null,
+        Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>? refreshAnchorsAsync = null)
     {
         _scanAsync = scanAsync ?? throw new ArgumentNullException(nameof(scanAsync));
         _collectAnchorsAsync = collectAnchorsAsync ?? throw new ArgumentNullException(nameof(collectAnchorsAsync));
+        _refreshAnchorsAsync = refreshAnchorsAsync ?? _collectAnchorsAsync;
         _aggregateAsync = aggregateAsync ?? throw new ArgumentNullException(nameof(aggregateAsync));
         _aiAnalyzer = aiAnalyzer ?? throw new ArgumentNullException(nameof(aiAnalyzer));
         _cleanupExecutor = cleanupExecutor ?? throw new ArgumentNullException(nameof(cleanupExecutor));
@@ -243,6 +249,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         set
         {
             if (!SetProperty(ref _selectedDrive, value)) return;
+            CancelDirectoryProtectionCheck();
             CancelRecyclePreflight();
             OnPropertyChanged(nameof(StorageBar));
             OnPropertyChanged(nameof(StatusHeadline));
@@ -647,6 +654,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     {
         var drive = SelectedDrive;
         if (!IsElevated || drive is null) return;
+        CancelDirectoryProtectionCheck();
         CancelRecyclePreflight();
         _scanCts?.Cancel();
         _aiCts?.Cancel();
@@ -1261,24 +1269,86 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         if (item is not null) item.IsSelected = !item.IsSelected;
     }
 
-    private void RefreshDirectoryNodeProtection()
+    private void CancelDirectoryProtectionCheck()
     {
-        _directoryNodeBlockReason = GetDirectoryNodeBlockReason(DirectoryBrowser.SelectedNode);
+        _selectionCheckGeneration++;
+        _selectionCheckCts?.Cancel();
+        _selectionCheckCts?.Dispose();
+        _selectionCheckCts = null;
+    }
+
+    internal Task WaitForDirectoryProtectionCheckAsync() => _selectionCheckTask ?? Task.CompletedTask;
+
+    private void NotifyDirectoryProtection()
+    {
         OnPropertyChanged(nameof(CanRecycleDirectoryNode));
         OnPropertyChanged(nameof(DirectoryNodeRecycleHint));
         ((AsyncRelayCommand)RequestRecycleDirectoryNodeCommand).RaiseCanExecuteChanged();
     }
 
-    private string? GetDirectoryNodeBlockReason(DirectoryNodeViewModel? node)
+    private void RefreshDirectoryNodeProtection(CancellationToken ct = default)
     {
-        if (!HasAuthoritativeDirectoryScan) return "当前扫描未完成，请完成扫描后再清理。";
-        return GetDirectoryNodeBlockReason(node, _lastArena!, _lastAggregation!, _keptItems.ToArray(),
-            _aiProtectedSubtreePaths, _aiProtectedEntityPaths);
+        CancelDirectoryProtectionCheck();
+        var node = DirectoryBrowser.SelectedNode;
+        _directoryNodeBlockReason = !HasAuthoritativeDirectoryScan ? "当前扫描未完成，请完成扫描后再清理。"
+            : GetDirectoryNodeBlockReason(node, _lastArena!, _lastAggregation!, _keptItems.ToArray(),
+                _aiProtectedSubtreePaths, _aiProtectedEntityPaths, checkTree: false);
+        if (_directoryNodeBlockReason is not null)
+        {
+            _selectionCheckTask = null;
+            NotifyDirectoryProtection();
+            return;
+        }
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _selectionCheckCts = cts;
+        CancellationToken token = cts.Token;
+        long gen = _selectionCheckGeneration;
+        string expectedScanId = _scanId;
+        var arena = _lastArena!;
+        var aggregation = _lastAggregation!;
+        string canonical = node!.CanonicalPath;
+        _directoryNodeBlockReason = "正在核对目录保护状态…";
+        NotifyDirectoryProtection();
+        _selectionCheckTask = CheckAsync();
+
+        async Task CheckAsync()
+        {
+            string? reason;
+            try
+            {
+                bool blocked = await Task.Run(() => SemanticDiskAggregator.HasIndependentTreeProtection(
+                    arena, canonical, aggregation.ActiveAnchors, aggregation.EffectiveRules, token), token).ConfigureAwait(false);
+                reason = blocked ? "该路径或其子项受安全规则或在用应用保护，已阻止清理。" : null;
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+                NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                AppLog.Record("TreeGuard", ex, "check directory node protection");
+                reason = "无法核对路径保护状态，请重新扫描。";
+            }
+            if (token.IsCancellationRequested) return;
+            var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _dispatcher.Invoke(() =>
+            {
+                try
+                {
+                    if (token.IsCancellationRequested || gen != _selectionCheckGeneration ||
+                        !ReferenceEquals(DirectoryBrowser.SelectedNode, node) || _scanId != expectedScanId) return;
+                    _directoryNodeBlockReason = reason;
+                    NotifyDirectoryProtection();
+                }
+                finally { applied.TrySetResult(); }
+            });
+            try { await applied.Task.WaitAsync(token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+        }
     }
 
     private string? GetDirectoryNodeBlockReason(DirectoryNodeViewModel? node, ScanArena arena,
         SemanticAggregationResult aggregation, IReadOnlyList<KeptItemViewModel> keptItems,
-        IReadOnlyList<string> aiProtectedSubtrees, IReadOnlyList<string> aiProtectedEntities)
+        IReadOnlyList<string> aiProtectedSubtrees, IReadOnlyList<string> aiProtectedEntities,
+        bool checkTree = true, CancellationToken ct = default)
     {
         if (node is null) return "请先选择文件或目录。";
         try
@@ -1303,8 +1373,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 return "此位置已不存在或无法访问，请重新扫描。";
             if (PersistentKeepPolicy.FindOverlap(ReadPersistentKeepPaths(), fence.CanonicalPath) is not null)
                 return "此位置或其子项已被手动保留，请先取消保留。";
-            if (SemanticDiskAggregator.HasIndependentTreeProtection(arena, node.CanonicalPath, aggregation.ActiveAnchors,
-                aggregation.EffectiveRules))
+            if (checkTree && SemanticDiskAggregator.HasIndependentTreeProtection(arena, node.CanonicalPath, aggregation.ActiveAnchors,
+                aggregation.EffectiveRules, ct))
                 return "该路径或其子项受安全规则或在用应用保护，已阻止清理。";
             return null;
         }
@@ -1339,7 +1409,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 var fresh = await CollectCleanupAnchorsAsync(cts.Token).ConfigureAwait(false);
                 cts.Token.ThrowIfCancellationRequested();
                 if (fresh is null) return (Order: (SignedCleanupOrder?)null, Error: "无法核对最新应用保护状态，请重试或重新扫描。");
-                if (GetDirectoryNodeBlockReason(node, arena, aggregation, keptItems, protectedSubtrees, protectedEntities) is { } blocked)
+                if (GetDirectoryNodeBlockReason(node, arena, aggregation, keptItems, protectedSubtrees, protectedEntities, ct: cts.Token) is { } blocked)
                     return (Order: (SignedCleanupOrder?)null, Error: blocked);
                 var fence = _pathFence.Evaluate(node.CanonicalPath, ExecutorAction.RecycleBin);
                 string canonical = fence.CanonicalPath;
@@ -1356,7 +1426,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 if (!live.IsAllowed)
                     return (Order: (SignedCleanupOrder?)null, Error: "实时安全规则保护已阻止清理：" + live.Reason);
                 cts.Token.ThrowIfCancellationRequested();
-                if (GetDirectoryNodeBlockReason(node, arena, aggregation, keptItems, protectedSubtrees, protectedEntities) is { } finalBlock)
+                if (GetDirectoryNodeBlockReason(node, arena, aggregation, keptItems, protectedSubtrees, protectedEntities, ct: cts.Token) is { } finalBlock)
                     return (Order: (SignedCleanupOrder?)null, Error: finalBlock);
                 return (Order: (SignedCleanupOrder?)new SignedCleanupOrder(Guid.NewGuid().ToString("N"), scanId, "tree:" + canonical,
                     ExecutorAction.RecycleBin, [canonical], [canonical], options, node.AllocatedBytes) { ProtectionContext = protection }, Error: (string?)null);
@@ -1406,7 +1476,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private async Task<IReadOnlyList<LiveAnchorRecord>?> CollectCleanupAnchorsAsync(CancellationToken ct)
     {
-        try { return await _collectAnchorsAsync(ct).ConfigureAwait(false); }
+        try { return await _refreshAnchorsAsync(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AppLog.Record("Cleanup", ex, "refresh live anchors");
@@ -1766,6 +1836,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        CancelDirectoryProtectionCheck();
         CancelRecyclePreflight();
         _scanCts?.Cancel();
         _scanCts?.Dispose();
@@ -2034,7 +2105,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         var modelConfig = new V4ModelConfigStore();
         var scanner = new InMemoryVolumeScanService(catalog);
         var anchors = new LiveAnchorCollector();
-        var executor = new V4CleanupExecutor(catalog, refreshAnchorsAsync: ct => anchors.CollectAnchorsAsync(ct));
+        var executor = new V4CleanupExecutor(catalog, refreshAnchorsAsync: ct => anchors.CollectAnchorsStrictlyAsync(ct));
         var analyzer = new FastDiskAiAnalyzer(client, catalogStore: catalog);
         return new ProductionServices(
             (path, progress, ct) => scanner.ScanVolumeWithArenaAsync(path, progress, ct),
@@ -2044,7 +2115,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 var aggregator = await SemanticDiskAggregator.CreateDefaultAsync(ct).ConfigureAwait(false);
                 return aggregator.Aggregate(scanId, arenas, liveAnchors, volumes, keepPaths, ct: ct);
             }, ct),
-            analyzer, executor, catalog, modelConfig, client, () => scanner.EvictLiveArenas());
+            analyzer, executor, catalog, modelConfig, client, ct => anchors.CollectAnchorsStrictlyAsync(ct), () => scanner.EvictLiveArenas());
     }
 
     private sealed record DriveScanSession(
@@ -2071,6 +2142,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         SqliteCatalogStore Catalog,
         V4ModelConfigStore ModelConfig,
         IUnifiedLlmClient LlmClient,
+        Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> RefreshAnchorsAsync,
         Action? EvictCachedArenas = null);
 
     private sealed class ThrottledUiProgress(long minIntervalMs, Action<string> dispatch) : IProgress<string>

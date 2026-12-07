@@ -59,6 +59,8 @@ public sealed class OutboundSanitizerTests
     [InlineData("文件=13800138000")]
     [InlineData("{\"allocatedBytes\": 13800138000, \"size\":13800138000}")]
     [InlineData("unit_13800138000")]
+    [InlineData("unitId: unit_13800138000\n")]
+    [InlineData("\"unitId\": \"unit_13800138000\"")]
     public void PiiFilteringPreservesPackagesVersionsAndScanCounters(string raw)
     {
         Assert.Equal(raw, OutboundSanitizer.SanitizeInner(raw, out int count));
@@ -82,6 +84,14 @@ public sealed class OutboundSanitizerTests
     [InlineData("size: 138-0013-8000")]
     [InlineData("+86 138 0013 8000 bytes")]
     [InlineData("unit_+86 138 0013 8000")]
+    [InlineData("文件=13800138000.txt | 文件 | 0 字节")]
+    [InlineData("size=13800138000.txt | 文件 | 0 字节")]
+    [InlineData(@"D:\Backups\unit_13800138000.txt")]
+    [InlineData(@"D:\Backups\unit_13800138000")]
+    [InlineData(@"D:\Backups\联系人13800138000B.txt")]
+    [InlineData("unit_13800138000_bar")]
+    [InlineData("size=13800138000B.txt")]
+    [InlineData("联系人13800138000 字节")]
     public void FileNamesAndFormattedPhonesCannotUseCounterExemptions(string raw)
     {
         string safe = OutboundSanitizer.SanitizeInner(raw, out int redactedCount);
@@ -104,6 +114,38 @@ public sealed class OutboundSanitizerTests
             Assert.Equal(0, count);
             AssertCleanAndIdempotent(raw);
         }
+    }
+
+    [Theory]
+    [InlineData("文件=13800138000")]
+    [InlineData("size=13800138000")]
+    [InlineData("unit_13800138000")]
+    [InlineData("13800138000 字节")]
+    public void UntrustedSegmentsNeverInheritNumericExemptions(string name)
+    {
+        string safe = OutboundSanitizer.SanitizeUntrustedSegment(name);
+        Assert.Contains("<REDACTED_PHONE>", safe);
+        Assert.DoesNotContain("13800138000", safe);
+        AssertCleanAndIdempotent(safe);
+    }
+
+    [Fact]
+    public void DossierAndOutlineScrubUntrustedFieldsBeforeFormattingTelemetry()
+    {
+        var dossier = new FolderDossier(@"X:\Cache", 13800138000, 13800138000, 42, 2, 0, 0,
+            [(".tmp", 1)], "无", [], [], [], 0, 0, null);
+        AssertCleanAndIdempotent(dossier.FormatCompactLines());
+        var dirty = dossier with { PrimaryPath = @"X:\文件=13800138000", AnchorStatusSummary = "unit_13800138000",
+            TopExtensions = [("size=13800138000", 1)], DependencySummaries = ["文件=13800138000"] };
+        string safe = dirty.FormatCompactLines();
+        Assert.Contains("<REDACTED_PHONE>", safe);
+        Assert.DoesNotContain("13800138000", safe);
+        AssertCleanAndIdempotent(safe);
+        var aggregation = new SemanticAggregationResult("scan", new(0, 0, 1, 0, 1), [], [], [], [], [], "", 0, 0);
+        string outline = DiskOutlineBuilder.FormatCompactOutline(
+            [new("unit_1", @"X:\文件=13800138000", "fixture", 1, 1, 1, 1, "size=13800138000", "unit_13800138000", true)], aggregation);
+        Assert.DoesNotContain("13800138000", outline);
+        AssertCleanAndIdempotent(outline);
     }
 
     [Fact]

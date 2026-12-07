@@ -200,6 +200,12 @@ public partial class MainWindow : Window
         {
             _vm.CloseAppSettingsCommand.Execute(null);
             e.Handled = true;
+            return;
+        }
+        if (!_vm.IsConfirmDialogOpen && _vm.IsPreparingRecycle)
+        {
+            _vm.CancelScanCommand.Execute(null);
+            e.Handled = true;
         }
     }
 

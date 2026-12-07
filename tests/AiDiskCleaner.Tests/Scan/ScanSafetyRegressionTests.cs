@@ -10,6 +10,58 @@ namespace AiDiskCleaner.Tests.Scan;
 public sealed class ScanSafetyRegressionTests
 {
     [Theory]
+    [InlineData("complete")]
+    [InlineData("root-io")]
+    [InlineData("root-acl")]
+    [InlineData("child-io")]
+    [InlineData("child-acl")]
+    [InlineData("cancel")]
+    [InlineData("stop")]
+    public void StrictDirectoryWalkPinsAncestorsSkipsOnlyChildAclAndAlwaysReleasesHandles(string scenario)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-walk-").FullName;
+        string moved = root + "-moved";
+        try
+        {
+            string child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            Directory.CreateDirectory(Path.Combine(child, "deep"));
+            string sibling = Directory.CreateDirectory(Path.Combine(root, "sibling")).FullName;
+            using var cts = new CancellationTokenSource();
+            var visited = new List<string>();
+            void Walk() => ScanPathSafety.WalkDirectories(root, true, cts.Token, path =>
+            {
+                visited.Add(path);
+                Assert.Throws<IOException>(() => Directory.Move(root, moved));
+                if (path == root && scenario == "root-io" || path == child && scenario == "child-io")
+                    throw new IOException("enumeration failed");
+                if (path == root && scenario == "root-acl" || path == child && scenario == "child-acl")
+                    throw new UnauthorizedAccessException("entry inaccessible");
+                if (scenario == "cancel") cts.Cancel();
+                return scenario != "stop";
+            });
+            if (scenario.EndsWith("-io", StringComparison.Ordinal)) Assert.Throws<IOException>(Walk);
+            else if (scenario == "root-acl") Assert.Throws<UnauthorizedAccessException>(Walk);
+            else if (scenario == "cancel") Assert.Throws<OperationCanceledException>(Walk);
+            else
+            {
+                Walk();
+                if (scenario == "stop") Assert.Single(visited);
+                else
+                {
+                    Assert.Contains(sibling, visited);
+                    Assert.Equal(scenario == "child-acl" ? 3 : 4, visited.Count);
+                }
+            }
+            Directory.Move(root, moved);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (Directory.Exists(moved)) Directory.Delete(moved, true);
+        }
+    }
+
+    [Theory]
     [InlineData(V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT, V4ScanNative.IO_REPARSE_TAG_MOUNT_POINT)]
     [InlineData(V4ScanNative.FILE_ATTRIBUTE_REPARSE_POINT, V4ScanNative.IO_REPARSE_TAG_SYMLINK)]
     [InlineData(V4ScanNative.FILE_ATTRIBUTE_RECALL_ON_OPEN, 0u)]
