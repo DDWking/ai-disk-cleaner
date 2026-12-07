@@ -14,6 +14,64 @@ public sealed class LiveTreeProtectionTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task BatchRefreshProtectsNewAndOriginalAnchorsOnce(bool permanent)
+    {
+        string original = Directory.CreateDirectory(Path.Combine(_root, "original")).FullName;
+        string added = Directory.CreateDirectory(Path.Combine(_root, "added")).FullName;
+        File.WriteAllText(Path.Combine(original, "app.exe"), "original");
+        File.WriteAllText(Path.Combine(added, "task.exe"), "added");
+        var originalAnchor = new LiveAnchorRecord("old", AnchorKind.WindowsServiceOrTask, "old", null, null, original, null);
+        var freshAnchor = new LiveAnchorRecord("new", AnchorKind.WindowsServiceOrTask, "new", null, null, added, null);
+        var rules = RulePackEvaluator.Default;
+        var orders = new[] { Order(original, permanent, rules) with { ProtectionContext = new(rules, [originalAnchor]) }, Order(added, permanent, rules) };
+        var recycle = new CallbackRecycle(() => { });
+        int calls = 0;
+        var executor = new V4CleanupExecutor(new SqliteCatalogStore(Path.Combine(_root, "catalog.db")),
+            recycleBinService: recycle, refreshAnchorsAsync: _ =>
+            {
+                calls++;
+                return Task.FromResult<IReadOnlyList<LiveAnchorRecord>>([freshAnchor]);
+            });
+
+        var report = await executor.ExecuteOrdersAsync(orders, false, null, default);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(2, report.ItemOutcomes.Count);
+        Assert.All(report.ItemOutcomes, item => Assert.Equal(CleanupDisposition.SkippedProtected, item.Disposition));
+        Assert.Equal(0, recycle.Attempts);
+        Assert.True(Directory.Exists(original));
+        Assert.True(Directory.Exists(added));
+        Assert.Empty(orders[1].ProtectionContext!.ActiveAnchors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedOrCanceledAnchorRefreshNeverMutatesBatch(bool cancel)
+    {
+        string path = Path.Combine(_root, "safe.tmp");
+        File.WriteAllText(path, "safe");
+        var recycle = new CallbackRecycle(() => { });
+        var executor = new V4CleanupExecutor(new SqliteCatalogStore(Path.Combine(_root, "catalog.db")),
+            recycleBinService: recycle, refreshAnchorsAsync: _ => throw (cancel
+                ? new OperationCanceledException() : new IOException("collector unavailable")));
+        var orders = new[] { Order(path, false, RulePackEvaluator.Default), Order(path, true, RulePackEvaluator.Default) };
+
+        if (cancel)
+            await Assert.ThrowsAsync<OperationCanceledException>(() => executor.ExecuteOrdersAsync(orders, false, null, default));
+        else
+        {
+            var report = await executor.ExecuteOrdersAsync(orders, false, null, default);
+            Assert.Equal(2, report.ItemOutcomes.Count);
+            Assert.All(report.ItemOutcomes, item => Assert.Equal(CleanupDisposition.SkippedProtected, item.Disposition));
+        }
+        Assert.Equal(0, recycle.Attempts);
+        Assert.Equal("safe", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NonCanonicalAnchorsAllowUnrelatedRecycleButStillProtectCanonicalTargets(bool installRoot)
     {
         string app = Directory.CreateDirectory(Path.Combine(_root, "Bar")).FullName;

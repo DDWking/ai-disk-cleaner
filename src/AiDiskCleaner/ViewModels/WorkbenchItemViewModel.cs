@@ -49,7 +49,8 @@ public sealed class WorkbenchItemViewModel : ObservableObject
     public long DisplayBytes => Card.ExclusiveFreeableBytes ?? Card.TotalAllocatedBytes;
     public string DisplaySizeText => FormatSizeHelper.FormatBytes(DisplayBytes);
     public string TotalSizeText => FormatSizeHelper.FormatBytes(Card.TotalAllocatedBytes);
-    public string ExclusiveSizeText => Card.ExclusiveFreeableBytes is { } ex ? FormatSizeHelper.FormatBytes(ex) : "含硬链接共享空间";
+    public string ExclusiveSizeText => Card.ExclusiveFreeableBytes is { } ex ? FormatSizeHelper.FormatBytes(ex)
+        : $"约 {FormatSizeHelper.FormatBytes(Math.Max(0, Card.TotalAllocatedBytes - Card.HardlinkSharedBytes))}{(Card.HardlinkSharedBytes > 0 ? "（含硬链接共享）" : string.Empty)}";
     public string? HardlinkNoteText => Card.HardlinkSharedBytes > 0 ? $"硬链接共享 {FormatSizeHelper.FormatBytes(Card.HardlinkSharedBytes)}" : null;
     public bool HasHardlinkNote => !string.IsNullOrEmpty(HardlinkNoteText);
     public string? CloudNoteText => Card.CloudPlaceholderBytes > 0 ? $"云端占位 {FormatSizeHelper.FormatBytes(Card.CloudPlaceholderBytes)}" : null;

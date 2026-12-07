@@ -38,16 +38,19 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
     private readonly IExecutionPathFence _pathFence;
     private readonly ILockDetector _lockDetector;
     private readonly IRecycleBinService _recycleBinService;
+    private readonly Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>? _refreshAnchorsAsync;
 
     public string Name => nameof(V4CleanupExecutor);
 
     public V4CleanupExecutor(SqliteCatalogStore catalogStore, IExecutionPathFence? pathFence = null,
-        ILockDetector? lockDetector = null, IRecycleBinService? recycleBinService = null)
+        ILockDetector? lockDetector = null, IRecycleBinService? recycleBinService = null,
+        Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>>? refreshAnchorsAsync = null)
     {
         _catalogStore = catalogStore ?? throw new ArgumentNullException(nameof(catalogStore));
         _pathFence = pathFence ?? new ExecutionPathFence();
         _lockDetector = lockDetector ?? new RestartManagerLockDetector();
         _recycleBinService = recycleBinService ?? new Win32RecycleBinService();
+        _refreshAnchorsAsync = refreshAnchorsAsync;
         _catalogStore.InitializeSchema();
     }
 
@@ -79,6 +82,26 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         bool batchUsesRecycleBin = orders.Any(o => o.Action == ExecutorAction.RecycleBin);
         int total = orders.Sum(o => o.SelectedSubsetPaths.Count);
         int visited = 0;
+
+        if (_refreshAnchorsAsync is not null && orders.Any(order => order.ProtectionContext is not null &&
+            order.Action is ExecutorAction.RecycleBin or ExecutorAction.DirectDelete))
+        {
+            try
+            {
+                var fresh = await _refreshAnchorsAsync(ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                orders = orders.Select(order => order.ProtectionContext is { } context
+                    ? order with { ProtectionContext = context with { ActiveAnchors = context.ActiveAnchors.Concat(fresh).Distinct().ToArray() } }
+                    : order).ToArray();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppLog.Record("Cleanup", ex, "refresh live anchors");
+                foreach (var order in orders)
+                    RejectOrder(order, CleanupDisposition.SkippedProtected, "无法核对最新应用保护状态，请重试或重新扫描。");
+                return new(transactionId, scanId, before, before, 0, 0, outcomes.ToArray(), DateTimeOffset.UtcNow);
+            }
+        }
 
         foreach (var order in orders.OrderByDescending(o => o.Action == ExecutorAction.SkipAndRememberKeep))
         {

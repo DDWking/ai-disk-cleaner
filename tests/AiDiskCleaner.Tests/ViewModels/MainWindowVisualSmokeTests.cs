@@ -238,6 +238,18 @@ public sealed class MainWindowVisualSmokeTests
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
 
                 var uninstallCheck = FindDescendant<CheckBox>(window, "UninstallSelectAllCheck");
+                var uninstallGrid = FindDescendant<DataGrid>(window, "UninstallGrid")!;
+                var headers = Descendants(uninstallGrid).OfType<System.Windows.Controls.Primitives.DataGridColumnHeader>().ToArray();
+                Assert.Equal(HorizontalAlignment.Right, headers.Single(h => Equals(h.Content, "占用")).HorizontalContentAlignment);
+                Assert.Equal(HorizontalAlignment.Center, headers.Single(h => Equals(h.Content, "操作")).HorizontalContentAlignment);
+                var rowActions = Descendants(uninstallGrid).OfType<Button>().Where(b => Equals(b.ToolTip, "打开官方卸载程序")).ToArray();
+                Assert.Equal(3, rowActions.Length);
+                Assert.All(rowActions, button =>
+                {
+                    Assert.Equal("卸载", Assert.IsType<TextBlock>(button.Content).Text);
+                    Assert.True(double.IsNaN(button.Width));
+                    AssertFits(button, uninstallGrid);
+                });
                 Assert.NotNull(uninstallCheck);
                 var uninstallToggle = Assert.IsAssignableFrom<IToggleProvider>(
                     UIElementAutomationPeer.CreatePeerForElement(uninstallCheck!).GetPattern(PatternInterface.Toggle));
@@ -423,6 +435,103 @@ public sealed class MainWindowVisualSmokeTests
         });
     }
 
+    [Theory]
+    [InlineData(AppTheme.Light)]
+    [InlineData(AppTheme.Dark)]
+    public void ReleaseAuditVisualStatesFitAndStaySynchronized(AppTheme theme)
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            ThemeService.Apply(theme);
+            using var harness = new VisualHarness(dispatcher);
+            var vm = harness.ViewModel;
+            var window = new MainWindow(vm)
+            {
+                Width = 960, Height = 620, Left = -10000, Top = -10000,
+                ShowActivated = false, ShowInTaskbar = false,
+            };
+            harness.BindWindow(window);
+            try
+            {
+                window.Show();
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var ai = Descendants(window).OfType<Button>().Single(b => b.Command == vm.StartAiAnalysisCommand);
+                Assert.False(ai.IsEnabled);
+                Assert.Equal(ThemeService.Brush("TextMuted").Color, ((SolidColorBrush)ai.Foreground).Color);
+                Assert.Equal(ThemeService.Brush("PanelLeft").Color, ((SolidColorBrush)ai.Background).Color);
+                foreach (bool dark in new[] { true, false, true })
+                {
+                    vm.ModelSettings.IsDarkTheme = dark;
+                    PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                    var icon = FindDescendant<System.Windows.Shapes.Path>(window, "ThemeToggleIcon")!;
+                    Assert.Same(window.FindResource(dark ? "IconSun" : "IconMoon"), icon.Data);
+                    Assert.Equal(dark ? "切换到浅色主题" : "切换到深色主题", FindDescendant<Button>(window, "ThemeToggleBtn")!.ToolTip);
+                }
+                ThemeService.Apply(theme);
+                window.ApplyThemeRefresh();
+                vm.StartScanCommand.Execute(null);
+                PumpUntil(dispatcher, () => !vm.IsBusy && vm.AllCount == 5, TimeSpan.FromSeconds(10));
+                vm.SelectedItem = new WorkbenchItemViewModel(vm.SelectedItem!.Card with
+                {
+                    ExclusiveFreeableBytes = null, TotalAllocatedBytes = 1024, HardlinkSharedBytes = 512,
+                    TargetPaths = Enumerable.Range(0, 12).Select(i => @"X:\Cache\" + new string('a', 100) + i).ToArray(),
+                });
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Equal("约 512 B（含硬链接共享）", vm.SelectedItem.ExclusiveSizeText);
+                Assert.Contains(Descendants(window).OfType<TextBlock>(), t => t.IsVisible && t.Text == vm.SelectedItem.ExclusiveSizeText);
+                var evidence = FindDescendant<Expander>(window, "CleanEvidenceExpander")!;
+                var pathsHeading = FindDescendant<TextBlock>(window, "CleanPathsHeading")!;
+                Assert.False(evidence.IsExpanded);
+                Assert.True(evidence.TransformToAncestor(window).Transform(new Point()).Y < pathsHeading.TransformToAncestor(window).Transform(new Point()).Y);
+                AssertFits(evidence, window);
+                var paths = FindDescendant<ItemsControl>(window, "CleanTargetPaths")!;
+                foreach (var text in Descendants(paths).OfType<TextBlock>().Where(t => t.Text.StartsWith(@"X:\Cache\", StringComparison.Ordinal)))
+                {
+                    Assert.Equal(TextTrimming.CharacterEllipsis, text.TextTrimming);
+                    Assert.Equal(TextWrapping.NoWrap, text.TextWrapping);
+                    Assert.Equal(text.Text, text.ToolTip);
+                }
+                var legends = FindDescendant<WrapPanel>(window, "StorageLegends")!;
+                var status = FindDescendant<Grid>(window, "StorageStatusRow")!;
+                Assert.True(legends.TransformToAncestor(window).Transform(new Point(0, legends.ActualHeight)).Y <= status.TransformToAncestor(window).Transform(new Point()).Y);
+                foreach (var label in Descendants(legends).OfType<TextBlock>()) AssertFits(label, legends);
+                var actionBar = FindDescendant<Border>(window, "CleanupActionBar")!;
+                Assert.Equal(Visibility.Visible, actionBar.Visibility);
+                vm.SetFilterCommand.Execute("ProtectedKept");
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(Visibility.Collapsed, actionBar.Visibility);
+                vm.ToggleSystemProtectedInKeptCommand.Execute(null);
+                Assert.Equal("手动保留 0 项 · 系统保护 2 项", vm.KeptTruncatedNotice);
+                vm.SetFilterCommand.Execute("All");
+                vm.OpenAiConfigCommand.Execute(null);
+                foreach (string preset in new[] { "DeepSeek", "OpenAI", "Anthropic", "Gemini", "Ollama 本地" })
+                {
+                    vm.ModelSettings.ApplyPresetCommand.Execute(preset);
+                    PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                    var pill = Descendants(window).OfType<Button>().Single(b => b.Command == vm.ModelSettings.ApplyPresetCommand && Equals(b.CommandParameter, preset));
+                    Assert.Equal(preset, vm.ModelSettings.ActivePresetName);
+                    Assert.Equal(FontWeights.SemiBold, pill.FontWeight);
+                    Assert.Equal(ThemeService.Brush("BrandAccentSoft").Color, ((SolidColorBrush)pill.Background).Color);
+                    Assert.Equal(ThemeService.Brush("BrandAccent").Color, ((SolidColorBrush)pill.BorderBrush).Color);
+                }
+                var password = Descendants(window).OfType<PasswordBox>().Single();
+                Assert.Equal(ThemeService.Brush("BorderStrong").Color, ((SolidColorBrush)password.BorderBrush).Color);
+                vm.CloseAiConfigCommand.Execute(null);
+                vm.SelectAllSafeCommand.Execute(null);
+                vm.RequestCleanupCommand.Execute(null);
+                vm.ConfirmCleanupCommand.Execute(null);
+                PumpUntil(dispatcher, () => !vm.IsBusy && vm.HasCleanupBanner, TimeSpan.FromSeconds(10));
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Contains("处理完成", vm.StatusHeadline);
+                Assert.Equal(Visibility.Collapsed, FindDescendant<TextBlock>(window, "StorageStatusHeadline")!.Visibility);
+                vm.DismissBannerCommand.Execute(null);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(Visibility.Visible, FindDescendant<TextBlock>(window, "StorageStatusHeadline")!.Visibility);
+            }
+            finally { window.Close(); ThemeService.Apply(AppTheme.Light); }
+        });
+    }
+
     [Fact]
     public void NonAdminModalHasOnlyRestartAndExitAndEscapeCannotDismissIt()
     {
@@ -436,6 +545,7 @@ public sealed class MainWindowVisualSmokeTests
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
                 var overlay = FindDescendant<Grid>(window, "AdminRequiredOverlay")!;
                 Assert.True(overlay.IsVisible);
+                Assert.Equal(500, overlay.Children.OfType<Border>().Single(b => b.Child is not null).Width);
                 var buttons = Descendants(overlay).OfType<Button>().ToArray();
                 Assert.Equal(2, buttons.Length);
                 Assert.All(buttons, b => Assert.True(b.IsEnabled));
@@ -531,6 +641,7 @@ public sealed class MainWindowVisualSmokeTests
                 AssertFits(bar, window);
                 foreach (var button in Descendants(bar).OfType<Button>()) AssertFits(button, bar);
                 recycle.Command.Execute(null);
+                PumpUntil(dispatcher, () => !vm.IsPreparingRecycle, TimeSpan.FromSeconds(10));
                 PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
                 Assert.True(vm.IsConfirmDialogOpen);
                 Assert.False(FindDescendant<CheckBox>(window, "PermanentDeleteCheck")!.IsChecked);
@@ -1082,7 +1193,10 @@ public sealed class MainWindowVisualSmokeTests
             bool dryRunOnly,
             IProgress<string>? progress,
             CancellationToken ct)
-            => Task.FromResult(new CleanupBatchReport("txn-smoke", "scan-visual-c", 0, 0, 0, 0, [], DateTimeOffset.UtcNow));
+            => Task.FromResult(new CleanupBatchReport("txn-smoke", "scan-visual-c", 0, 0, 0, 0,
+                orders.SelectMany(order => order.SelectedSubsetPaths.Select(path =>
+                    new CleanupItemOutcome(path, order.Action, CleanupDisposition.Executed, order.EstimatedBytes, "合成清理结果"))).ToArray(),
+                DateTimeOffset.UtcNow));
     }
 
 

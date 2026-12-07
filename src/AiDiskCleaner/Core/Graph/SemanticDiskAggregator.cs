@@ -926,9 +926,9 @@ public sealed class SemanticDiskAggregator
         foreach (var arena in arenas.OrderBy(a => a.DriveLetter, Paths).ThenBy(a => a.VolumeSerial, Paths))
         {
             var v = summaries.FirstOrDefault(s => Paths.Equals(s.VolumeSerial, arena.VolumeSerial));
-            lines.Add(v is null ? $"{arena.DriveLetter} 容量、已用和可用空间未知" : FormattableString.Invariant($"{arena.DriveLetter} 容量 {v.TotalCapacityBytes}，已用 {v.TotalUsedBytes}，可用 {v.FreeBytes}"));
+            lines.Add(v is null ? $"{arena.DriveLetter} 容量、已用和可用空间未知" : FormattableString.Invariant($"{arena.DriveLetter} | 容量: {v.TotalCapacityBytes}，已用: {v.TotalUsedBytes}，可用: {v.FreeBytes}"));
         }
-        lines.Add(FormattableString.Invariant($"0 区系统保护 {z.Zone0ProtectedBytes}，1 区规则与活动应用 {z.Zone1KnownRuleAndActiveBytes}，2 区待分析目录 {z.Zone2AiCandidateBytes}，3 区零散文件 {z.Zone3MicroClusterBytes}"));
+        lines.Add(FormattableString.Invariant($"0 区 | 系统保护: {z.Zone0ProtectedBytes}，1 区 | 规则与活动应用: {z.Zone1KnownRuleAndActiveBytes}，2 区 | 待分析目录: {z.Zone2AiCandidateBytes}，3 区 | 零散文件: {z.Zone3MicroClusterBytes}"));
         var apps = active.Select(a => a.DisplayName).OrderBy(s => s, StringComparer.Ordinal).Distinct(Paths).ToArray();
         lines.Add(apps.Length == 0 ? "未发现活动应用" : "活动应用（" + apps.Length.ToString(CultureInfo.InvariantCulture) + " 个） " + string.Join("、", apps));
         return string.Join('\n', lines);

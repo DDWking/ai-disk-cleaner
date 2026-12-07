@@ -105,8 +105,8 @@ public static class FormatSizeHelper
     public static string FormatCompactBytes(long bytes)
     {
         if (bytes <= 0) return "0 B";
-        if (bytes >= (long)TiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / TiB:0.#} TB");
-        if (bytes >= (long)GiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / GiB:0.#} GB");
+        if (bytes >= (long)TiB) return string.Create(CultureInfo.InvariantCulture, $"{Math.Round(bytes / TiB, 1):0.#} TB");
+        if (bytes >= (long)GiB) return string.Create(CultureInfo.InvariantCulture, $"{Math.Round(bytes / GiB, 1):0.#} GB");
         if (bytes >= (long)MiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / MiB:0} MB");
         if (bytes >= (long)KiB) return string.Create(CultureInfo.InvariantCulture, $"{bytes / KiB:0} KB");
         return string.Create(CultureInfo.InvariantCulture, $"{bytes} B");

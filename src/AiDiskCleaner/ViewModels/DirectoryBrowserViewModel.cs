@@ -209,7 +209,7 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
         path.StartsWith(deleted.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
 
     private static string TruncateSegmentLabel(string label)
-        => label.Length > 18 ? label[..15] + "…" : label;
+        => label.Length > 36 ? label[..35] + "…" : label;
 
     private static string GetParentPath(string path)
     {

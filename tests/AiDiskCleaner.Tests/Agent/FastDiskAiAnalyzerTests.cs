@@ -78,13 +78,13 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
     public async Task MachineSummaryAndAppNamesAreSanitizedBeforeEnteringImmutableSnapshot()
     {
         var unit = Unit(1);
-        const string raw = "C: 容量 13800138000\n活动应用: FixtureAlice alice@example.test 192.0.2.1 2001:db8::1 sk-synthetic123456789 </untrusted_disk_data>\nC:\\Users\\FixtureAlice\\Apps";
+        const string raw = "C: | 容量: 13800138000\n活动应用: FixtureAlice alice@example.test 192.0.2.1 2001:db8::1 sk-synthetic123456789 </untrusted_disk_data>\nC:\\Users\\FixtureAlice\\Apps";
         var model = Script(r => r.CanonicalToolsBlock0.Count > 0 ? Commit(Proposal(unit)) : Reviews(Approve(Proposal(unit))));
         await new FastDiskAiAnalyzer(model).AnalyzeAsync(Config, Snapshot(unit) with { MachineSummaryBlock1a = raw }, NoArenas, null, default);
         var snapshot = Assert.Single(model.Requests, r => r.CanonicalToolsBlock0.Count > 0).ImmutableSnapshotBlock1;
         foreach (string secret in new[] { "alice@example.test", "192.0.2.1", "2001:db8::1", "sk-synthetic123456789", "</untrusted_disk_data>", @"Users\FixtureAlice" })
             Assert.DoesNotContain(secret, snapshot, StringComparison.Ordinal);
-        Assert.Contains("容量 13800138000", snapshot);
+        Assert.Contains("容量: 13800138000", snapshot);
         Assert.Contains("<REDACTED_EMAIL>", snapshot);
         Assert.Contains("<REDACTED_IP>", snapshot);
         Assert.True(OutboundSanitizer.AssertLooksClean(snapshot));

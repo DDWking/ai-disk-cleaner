@@ -136,6 +136,7 @@ public partial class MainWindow : Window
 
         BorderBrush = ThemeService.Brush("Border");
         BorderThickness = new Thickness(1);
+        Loaded += (_, _) => UpdateThemeToggleIcon();
         ApplyThemeRefresh();
         SyncApiKeyToInputs();
         IsUiReady = true;
@@ -157,12 +158,16 @@ public partial class MainWindow : Window
     {
         BorderBrush = ThemeService.Brush("Border");
         bool isDark = ThemeService.CurrentTheme == AppTheme.Dark;
-        if (TryFindResource(isDark ? "IconSun" : "IconMoon") is Geometry icon)
-        {
-            ThemeToggleIcon.Data = icon;
-        }
+        UpdateThemeToggleIcon();
         _vm.ModelSettings.IsDarkTheme = isDark;
         _vm.NotifyThemeChanged();
+    }
+
+    private void UpdateThemeToggleIcon()
+    {
+        bool isDark = ThemeService.CurrentTheme == AppTheme.Dark;
+        ThemeToggleIcon.Data = (Geometry)FindResource(isDark ? "IconSun" : "IconMoon");
+        ThemeToggleBtn.ToolTip = isDark ? "切换到浅色主题" : "切换到深色主题";
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -208,7 +213,10 @@ public partial class MainWindow : Window
     }
 
     private void ThemeToggle_Click(object sender, RoutedEventArgs e)
-        => App.SaveTheme(ThemeService.CurrentTheme == AppTheme.Dark ? AppTheme.Light : AppTheme.Dark);
+    {
+        App.SaveTheme(ThemeService.CurrentTheme == AppTheme.Dark ? AppTheme.Light : AppTheme.Dark);
+        UpdateThemeToggleIcon();
+    }
 
     private void DirectoryTreeList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {

@@ -1,5 +1,8 @@
 using System.Text.RegularExpressions;
+using System.Text.Json;
+using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Firewall;
+using AiDiskCleaner.Core.Graph;
 using Xunit;
 
 namespace AiDiskCleaner.Tests.Agent;
@@ -48,15 +51,59 @@ public sealed class OutboundSanitizerTests
     [InlineData("v1.2.3.4 999.1.2.3 256.0.0.1 2001:db8:::1")]
     [InlineData("13800138000 字节 | 13800138000 bytes | 13800138000 B")]
     [InlineData("容量 138001380000")]
-    [InlineData("C: 容量 13800138000，已用 13800138000，可用 13800138000")]
-    [InlineData("0 区系统保护 13800138000，1 区规则与活动应用 13800138000，2 区待分析目录 13800138000，3 区零散文件 13800138000")]
+    [InlineData("C: | 容量: 13800138000，已用: 13800138000，可用: 13800138000")]
+    [InlineData("0 区 | 系统保护: 13800138000，1 区 | 规则与活动应用: 13800138000，2 区 | 待分析目录: 13800138000，3 区 | 零散文件: 13800138000")]
     [InlineData("占用: 12.85 GB (净可省: 12.85 GB) | 文件: 13,800,138,000 | 子目录: 2")]
     [InlineData("entry.tmp | 文件 | 13800138000 字节")]
+    [InlineData("文件: 13800138000")]
+    [InlineData("文件=13800138000")]
+    [InlineData("{\"allocatedBytes\": 13800138000, \"size\":13800138000}")]
+    [InlineData("unit_13800138000")]
     public void PiiFilteringPreservesPackagesVersionsAndScanCounters(string raw)
     {
         Assert.Equal(raw, OutboundSanitizer.SanitizeInner(raw, out int count));
         Assert.Equal(0, count);
         AssertCleanAndIdempotent(raw);
+    }
+
+    [Theory]
+    [InlineData(@"D:\Backups\文件13800138000.txt")]
+    [InlineData(@"D:\Backups\文件 13800138000.txt")]
+    [InlineData(@"D:\Backups\文件+86 138 0013 8000.txt")]
+    [InlineData(@"D:\Backups\size13800138000.txt")]
+    [InlineData(@"D:\Backups\文件=13800138000.txt")]
+    [InlineData(@"D:\Backups\ 文件: 13800138000.txt")]
+    [InlineData("D:/Backups/size=13800138000.txt")]
+    [InlineData(@"D:\Backups\report, size=13800138000.txt")]
+    [InlineData("D:/Backups/report, size=13800138000.txt")]
+    [InlineData("prefixsize:13800138000")]
+    [InlineData("文件: +86 138 0013 8000")]
+    [InlineData("size: (415) 555-0123")]
+    [InlineData("size: 138-0013-8000")]
+    [InlineData("+86 138 0013 8000 bytes")]
+    [InlineData("unit_+86 138 0013 8000")]
+    public void FileNamesAndFormattedPhonesCannotUseCounterExemptions(string raw)
+    {
+        string safe = OutboundSanitizer.SanitizeInner(raw, out int redactedCount);
+        Assert.True(redactedCount > 0);
+        Assert.Contains("<REDACTED_PHONE>", safe);
+        AssertCleanAndIdempotent(safe);
+    }
+
+    [Fact]
+    public void RealCompactOutlineAndSerializedBytePayloadsStayClean()
+    {
+        var aggregation = new SemanticAggregationResult("scan", new(0, 0, 13800138000, 0, 13800138000),
+            [], [], [], [], [], "", 0, 0);
+        var outline = DiskOutlineBuilder.FormatCompactOutline(
+            [new("unit_13800138000", @"X:\Cache", "Cache", 13800138000, 1, int.MaxValue, 42, ".tmp", "未知", true)], aggregation);
+        string payload = JsonSerializer.Serialize(new { allocatedBytes = 13800138000L, exclusiveFreeableBytes = 13800138000L });
+        foreach (string raw in new[] { outline, payload, "entry.tmp | 文件 | 13800138000 字节" })
+        {
+            Assert.Equal(raw, OutboundSanitizer.SanitizeInner(raw, out int count));
+            Assert.Equal(0, count);
+            AssertCleanAndIdempotent(raw);
+        }
     }
 
     [Fact]

@@ -110,11 +110,11 @@ internal static class OutboundSanitizer
         @"(?<![A-Z0-9:])(?:[0-9A-F]{0,4}:){2,7}(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-F]{1,4})?(?:%[A-Z0-9]+)?(?![A-Z0-9:])",
         CompiledCI, RegexTimeout);
     private static readonly Regex PhoneRegex = new(
-        @"(?<![0-9])(?:\+[1-9][0-9]{0,2}(?:[ ()-]*[0-9]){6,14}|\([0-9]{3}\)[ -]?[0-9]{3}-[0-9]{4}|[0-9]{3}-[0-9]{3}-[0-9]{4}|1[3-9][0-9]-[0-9]{4}-[0-9]{4}|(?<![A-Za-z])1[3-9][0-9]{9}(?![A-Za-z]))(?![0-9])",
+        @"(?<![0-9])(?:\+[1-9][0-9]{0,2}(?:[ ()-]*[0-9]){6,14}|\([0-9]{3}\)[ -]?[0-9]{3}-[0-9]{4}|[0-9]{3}-[0-9]{3}-[0-9]{4}|1[3-9][0-9]-[0-9]{4}-[0-9]{4}|1[3-9][0-9]{9})(?![0-9])",
         CompiledCS, RegexTimeout);
     private static readonly Regex UnitIdPrefixRegex = new(@"\bunit_[A-Za-z0-9_-]*$", CompiledCI, RegexTimeout);
     private static readonly Regex SizePrefixRegex = new(
-        @"(?:容量|已用|可用|占用|净可省|文件|子目录|系统保护|规则与活动应用|待分析目录|零散文件|[A-Z_]*Bytes|size)[ \t]*[:：=]?[ \t]*$", CompiledCI, RegexTimeout);
+        @"(?:^|[\r\n{,;|（(，])[ \t]*""?(?:容量|已用|可用|占用|净可省|文件|子目录|系统保护|规则与活动应用|待分析目录|零散文件|[A-Z_]*Bytes|size)""?[ \t]*[:：=][ \t]*$", CompiledCI, RegexTimeout);
     private static readonly Regex SizeSuffixRegex = new(
         @"\A[ \t]*(?:字节|bytes?\b|[KMGTPE]?i?B\b)", CompiledCI, RegexTimeout);
 
@@ -249,7 +249,13 @@ internal static class OutboundSanitizer
         {
             // Bare mobile-shaped integers are also legitimate scan byte counts or generated unit IDs.
             string prefix = metadata[..m.Index];
-            if (UnitIdPrefixRegex.IsMatch(prefix) || SizePrefixRegex.IsMatch(prefix) || SizeSuffixRegex.IsMatch(metadata[(m.Index + m.Length)..]))
+            var field = SizePrefixRegex.Match(prefix);
+            string beforeField = field.Success ? prefix[..field.Index] : prefix;
+            int pathSeparator = beforeField.LastIndexOfAny(['\\', '/']);
+            bool structuredField = field.Success && (pathSeparator < 0 ||
+                pathSeparator < beforeField.LastIndexOfAny(['\r', '\n', '"', '|']));
+            if (m.Value.All(char.IsAsciiDigit) && (UnitIdPrefixRegex.IsMatch(prefix) ||
+                structuredField || SizeSuffixRegex.IsMatch(metadata[(m.Index + m.Length)..])))
                 return m.Value;
             total++;
             return RedactedPhone;

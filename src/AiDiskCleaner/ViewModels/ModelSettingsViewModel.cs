@@ -46,10 +46,19 @@ public sealed class ModelSettingsViewModel : ObservableObject
         ReloadFromStore();
     }
 
-    public string BaseUrl { get => _baseUrl; set { if (SetProperty(ref _baseUrl, value ?? string.Empty)) OnPropertyChanged(nameof(IsConfigured)); } }
+    public string BaseUrl { get => _baseUrl; set { if (SetProperty(ref _baseUrl, value ?? string.Empty)) { OnPropertyChanged(nameof(IsConfigured)); OnPropertyChanged(nameof(ActivePresetName)); } } }
     public string ApiKey { get => _apiKey; set => SetProperty(ref _apiKey, value ?? string.Empty); }
-    public string ModelId { get => _modelId; set { if (SetProperty(ref _modelId, value ?? string.Empty)) OnPropertyChanged(nameof(IsConfigured)); } }
-    public LlmWireProtocol PreferredProtocol { get => _preferredProtocol; set => SetProperty(ref _preferredProtocol, value); }
+    public string ModelId { get => _modelId; set { if (SetProperty(ref _modelId, value ?? string.Empty)) { OnPropertyChanged(nameof(IsConfigured)); OnPropertyChanged(nameof(ActivePresetName)); } } }
+    public LlmWireProtocol PreferredProtocol { get => _preferredProtocol; set { if (SetProperty(ref _preferredProtocol, value)) OnPropertyChanged(nameof(ActivePresetName)); } }
+    public string ActivePresetName => (BaseUrl.Trim().TrimEnd('/'), PreferredProtocol) switch
+    {
+        ("https://api.deepseek.com/v1", LlmWireProtocol.OpenAiCompletions) => "DeepSeek",
+        ("https://api.openai.com/v1", LlmWireProtocol.OpenAiResponses) => "OpenAI",
+        ("https://api.anthropic.com/v1", LlmWireProtocol.AnthropicMessages) => "Anthropic",
+        ("https://generativelanguage.googleapis.com/v1beta", LlmWireProtocol.GeminiGenerateContent) => "Gemini",
+        ("http://localhost:11434/v1", LlmWireProtocol.OpenAiCompletions) => "Ollama 本地",
+        _ => "自定义",
+    };
     public IReadOnlyList<ModelProtocolOption> ProtocolOptions => ProtocolOptionsValue;
     public bool IsTesting { get => _isTesting; private set { if (SetProperty(ref _isTesting, value)) ((AsyncRelayCommand)TestConnectionCommand).RaiseCanExecuteChanged(); } }
     public bool IsDarkTheme
@@ -95,6 +104,7 @@ public sealed class ModelSettingsViewModel : ObservableObject
             _ => (BaseUrl, PreferredProtocol, ModelId),
         };
         (BaseUrl, PreferredProtocol, ModelId) = preset;
+        OnPropertyChanged(nameof(ActivePresetName));
         TestStatusText = null;
         LastTestSucceeded = null;
     }
@@ -113,6 +123,7 @@ public sealed class ModelSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ApiKey));
         OnPropertyChanged(nameof(ModelId));
         OnPropertyChanged(nameof(PreferredProtocol));
+        OnPropertyChanged(nameof(ActivePresetName));
         OnPropertyChanged(nameof(IsDarkTheme));
         OnPropertyChanged(nameof(IsConfigured));
         SaveErrorText = null;

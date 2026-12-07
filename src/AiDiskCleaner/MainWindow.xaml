@@ -180,6 +180,30 @@
       <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
       <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
+      <Style.Triggers>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="{DynamicResource PanelLeft}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+          <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style TargetType="Button" x:Key="ModelPresetButton" BasedOn="{StaticResource GhostButton}">
+      <Style.Triggers>
+        <DataTrigger Value="True">
+          <DataTrigger.Binding>
+            <MultiBinding Converter="{StaticResource DriveSelected}">
+              <Binding Path="ActivePresetName"/>
+              <Binding Path="CommandParameter" RelativeSource="{RelativeSource Self}"/>
+            </MultiBinding>
+          </DataTrigger.Binding>
+          <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+          <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+          <Setter Property="FontWeight" Value="SemiBold"/>
+        </DataTrigger>
+      </Style.Triggers>
     </Style>
 
     <Style TargetType="Button" x:Key="DangerButton" BasedOn="{StaticResource OrangePillButton}">
@@ -371,7 +395,7 @@
     <Style TargetType="PasswordBox">
       <Setter Property="Background" Value="{DynamicResource PanelLeft}"/>
       <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CaretBrush" Value="{DynamicResource BrandAccent}"/>
       <Setter Property="FontFamily" Value="{DynamicResource AppFont}"/>
@@ -969,30 +993,42 @@
               </Grid>
             </Border>
 
-            <!-- Legends + Live Status Headline -->
+            <!-- Legends and status each have the full summary width. -->
             <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <WrapPanel x:Name="StorageLegends" Grid.Row="0" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
                 <Ellipse Width="7" Height="7" Fill="{DynamicResource BrandAccent}" Margin="0,0,5,0"/>
                 <TextBlock Text="{Binding StorageBar.SafeLegendText}" FontSize="11" Foreground="{DynamicResource TextDim}" Margin="0,0,14,0"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
                 <Ellipse Width="7" Height="7" Fill="{DynamicResource RingCharcoal}" Margin="0,0,5,0"/>
                 <TextBlock Text="{Binding StorageBar.ReviewLegendText}" FontSize="11" Foreground="{DynamicResource TextDim}" Margin="0,0,14,0"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
                 <Ellipse Width="7" Height="7" Fill="{DynamicResource RingMidGray}" Margin="0,0,5,0"/>
                 <TextBlock Text="{Binding StorageBar.ProtectedLegendText}" FontSize="11" Foreground="{DynamicResource TextDim}" Margin="0,0,14,0"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
                 <Ellipse Width="7" Height="7" Fill="{DynamicResource BorderStrong}" Margin="0,0,5,0"/>
                 <TextBlock Text="{Binding StorageBar.FreeLegendText}" FontSize="11" Foreground="{DynamicResource TextDim}"/>
-              </StackPanel>
+                </StackPanel>
+              </WrapPanel>
 
-              <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <TextBlock Text="{Binding StatusHeadline}" FontSize="11.5" Foreground="{DynamicResource TextDim}"
-                           TextTrimming="CharacterEllipsis" MaxWidth="360"/>
-                <TextBlock Text="{Binding AiProgressText}" FontSize="11.5" FontWeight="Medium"
+              <Grid x:Name="StorageStatusRow" Grid.Row="1" Margin="0,6,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StorageStatusHeadline" Text="{Binding StatusHeadline}" FontSize="11.5" Foreground="{DynamicResource TextDim}"
+                           TextTrimming="CharacterEllipsis" Visibility="{Binding HasCleanupBanner, Converter={StaticResource InvertBoolToVis}}"/>
+                <TextBlock Grid.Column="1" Text="{Binding AiProgressText}" FontSize="11.5" FontWeight="Medium" TextTrimming="CharacterEllipsis"
                            Foreground="{DynamicResource BrandAccent}" Margin="8,0,0,0"
                            Visibility="{Binding AiProgressText, Converter={StaticResource NullToCollapsed}}"/>
-              </StackPanel>
+              </Grid>
             </Grid>
 
             <!-- Active Animated Progress Strip (visible during Scan, AI Analysis, or Cleanup) -->
@@ -1103,7 +1139,8 @@
                 </Style>
               </Button.Style>
             </Button>
-            <Button Content="{Binding KeptTabLabel}" Command="{Binding SetFilterCommand}" CommandParameter="ProtectedKept">
+            <Button Content="{Binding KeptTabLabel}" Command="{Binding SetFilterCommand}" CommandParameter="ProtectedKept"
+                    ToolTip="手动保留项数；可展开查看系统自动保护项">
               <Button.Style>
                 <Style TargetType="Button" BasedOn="{StaticResource ChipButton}">
                   <Style.Triggers>
@@ -1190,7 +1227,8 @@
         </Grid>
 
         <!-- Sticky Bottom Action Bar -->
-        <Border DockPanel.Dock="Bottom" Margin="16,8,16,14" Padding="14,9" CornerRadius="10"
+        <Border x:Name="CleanupActionBar" DockPanel.Dock="Bottom" Margin="16,8,16,14" Padding="14,9" CornerRadius="10"
+                Visibility="{Binding IsCleanListActive, Converter={StaticResource BoolToVis}}"
                 Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1">
           <Grid>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -1273,7 +1311,7 @@
               <Border DockPanel.Dock="Top" Background="{DynamicResource PanelLeft}"
                       BorderBrush="{DynamicResource GridLine}" BorderThickness="0,0,0,1" Padding="14,6"
                       Visibility="{Binding ShowKeptTruncatedNotice, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="{Binding KeptTruncatedNotice}" FontSize="11" Foreground="{DynamicResource TextDim}"/>
+                <TextBlock Text="{Binding KeptTruncatedNotice}" FontSize="11" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
               </Border>
 
               <Grid>
@@ -1481,41 +1519,9 @@
                     </StackPanel>
                   </Border>
 
-                  <!-- Scrollable Detail Evidence & Paths (Path-First for fast verification) -->
+                  <!-- Show impact and evidence before the compact path list. -->
                   <ScrollViewer VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Padding="16,12,16,14">
                     <StackPanel DataContext="{Binding SelectedItem}">
-                      <TextBlock Text="涉及路径" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
-                      <ItemsControl ItemsSource="{Binding TargetPaths}" Margin="0,0,0,12">
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate>
-                            <Border Background="{DynamicResource PanelLeft}" CornerRadius="6" Padding="8,5" Margin="0,0,0,5">
-                              <Grid>
-                                <Grid.ColumnDefinitions>
-                                  <ColumnDefinition Width="*"/>
-                                  <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{Binding}" FontFamily="{DynamicResource MonoFont}" FontSize="11"
-                                           Foreground="{DynamicResource Text}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
-                                  <Button Style="{StaticResource IconButton}" Width="24" Height="24"
-                                          Command="{Binding DataContext.RevealPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                          CommandParameter="{Binding}" ToolTip="在资源管理器打开" AutomationProperties.Name="在资源管理器打开">
-                                    <Path Data="{StaticResource IconFolderOpen}" Width="12" Height="12" Stretch="Uniform"
-                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                  </Button>
-                                  <Button Style="{StaticResource IconButton}" Width="24" Height="24"
-                                          Command="{Binding DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                          CommandParameter="{Binding}" ToolTip="复制路径" AutomationProperties.Name="复制路径">
-                                    <Path Data="{StaticResource IconCopy}" Width="12" Height="12" Stretch="Uniform"
-                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                  </Button>
-                                </StackPanel>
-                              </Grid>
-                            </Border>
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-
                       <TextBlock Text="影响说明" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,0,0,3"/>
                       <TextBlock Text="{Binding Summary}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,4"/>
                       <TextBlock Text="{Binding RecreationCost}" FontSize="12.5" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,10"/>
@@ -1548,6 +1554,37 @@
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
                       </Expander>
+                      <TextBlock x:Name="CleanPathsHeading" Text="涉及路径" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextDim}" Margin="0,12,0,4"/>
+                      <ItemsControl x:Name="CleanTargetPaths" ItemsSource="{Binding TargetPaths}" Margin="0,0,0,12">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Border Background="{DynamicResource PanelLeft}" CornerRadius="6" Padding="8,4" Margin="0,0,0,4">
+                              <Grid>
+                                <Grid.ColumnDefinitions>
+                                  <ColumnDefinition Width="*"/>
+                                  <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding}" FontFamily="{DynamicResource MonoFont}" FontSize="11"
+                                           Foreground="{DynamicResource Text}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                  <Button Style="{StaticResource IconButton}" Width="24" Height="24"
+                                          Command="{Binding DataContext.RevealPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                          CommandParameter="{Binding}" ToolTip="在资源管理器打开" AutomationProperties.Name="在资源管理器打开">
+                                    <Path Data="{StaticResource IconFolderOpen}" Width="12" Height="12" Stretch="Uniform"
+                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                  </Button>
+                                  <Button Style="{StaticResource IconButton}" Width="24" Height="24"
+                                          Command="{Binding DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                          CommandParameter="{Binding}" ToolTip="复制路径" AutomationProperties.Name="复制路径">
+                                    <Path Data="{StaticResource IconCopy}" Width="12" Height="12" Stretch="Uniform"
+                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                  </Button>
+                                </StackPanel>
+                              </Grid>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
                     </StackPanel>
                   </ScrollViewer>
                 </DockPanel>
@@ -1898,6 +1935,11 @@
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="占用" Binding="{Binding ActualSizeText}" SortMemberPath="EffectiveFootprintBytes" Width="96" MinWidth="84" IsReadOnly="True">
+                  <DataGridTextColumn.HeaderStyle>
+                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                      <Setter Property="HorizontalContentAlignment" Value="Right"/>
+                    </Style>
+                  </DataGridTextColumn.HeaderStyle>
                   <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">
                       <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -1906,15 +1948,19 @@
                   </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
                 <DataGridTemplateColumn Header="操作" Width="Auto" MinWidth="80" CanUserSort="False" CanUserResize="False" IsReadOnly="True">
+                  <DataGridTemplateColumn.HeaderStyle>
+                    <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                    </Style>
+                  </DataGridTemplateColumn.HeaderStyle>
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Style="{StaticResource IconButton}" Width="26" Height="26" Margin="0,0,2,0"
+                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Button Style="{StaticResource GhostButton}" Width="Auto" Height="26" Padding="8,0" Margin="0,0,2,0"
                                 Click="UninstallOpenOfficial_Click" IsEnabled="{Binding CanUninstall}"
                                 ToolTipService.ShowOnDisabled="True"
                                 ToolTip="打开官方卸载程序" AutomationProperties.Name="打开官方卸载程序">
-                          <Path Data="{StaticResource IconLink}" Width="13" Height="13" Stretch="Uniform"
-                                Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                          <TextBlock Text="卸载"/>
                         </Button>
                         <Button Style="{StaticResource IconButton}" Width="26" Height="26"
                                 Click="UninstallReveal_Click" ToolTip="打开安装目录" AutomationProperties.Name="打开安装目录">
@@ -2098,12 +2144,12 @@
             </Grid>
 
             <UniformGrid Columns="3" Margin="0,0,0,8">
-              <Button Content="DeepSeek" Command="{Binding ApplyPresetCommand}" CommandParameter="DeepSeek" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
-              <Button Content="OpenAI" Command="{Binding ApplyPresetCommand}" CommandParameter="OpenAI" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
-              <Button Content="Anthropic" Command="{Binding ApplyPresetCommand}" CommandParameter="Anthropic" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
-              <Button Content="Gemini" Command="{Binding ApplyPresetCommand}" CommandParameter="Gemini" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
-              <Button Content="Ollama 本地" Command="{Binding ApplyPresetCommand}" CommandParameter="Ollama 本地" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
-              <Button Content="自定义" Command="{Binding ApplyPresetCommand}" CommandParameter="自定义" Style="{StaticResource GhostButton}" Height="28" Margin="2"/>
+              <Button Content="DeepSeek" Command="{Binding ApplyPresetCommand}" CommandParameter="DeepSeek" Style="{StaticResource ModelPresetButton}" Height="28" Margin="2"/>
+              <Button Content="OpenAI" Command="{Binding ApplyPresetCommand}" CommandParameter="OpenAI" Style="{StaticResource ModelPresetButton}" Height="28" Margin="2"/>
+              <Button Content="Anthropic" Command="{Binding ApplyPresetCommand}" CommandParameter="Anthropic" Style="{StaticResource ModelPresetButton}" Height="28" Margin="2"/>
+              <Button Content="Gemini" Command="{Binding ApplyPresetCommand}" CommandParameter="Gemini" Style="{StaticResource ModelPresetButton}" Height="28" Margin="2"/>
+              <Button Content="Ollama 本地" Command="{Binding ApplyPresetCommand}" CommandParameter="Ollama 本地" Style="{StaticResource ModelPresetButton}" Height="28" Margin="2"/>
+              <Button Content="自定义" Command="{Binding ApplyPresetCommand}" CommandParameter="自定义" Style="{StaticResource ModelPresetButton}" Height="28" Margin="2"/>
             </UniformGrid>
             <TextBlock Text="接口地址" FontSize="11.5" Foreground="{DynamicResource TextDim}" Margin="0,0,0,4"/>
             <TextBox Style="{StaticResource MinimalTextBox}" Tag="https://api.example.com/v1"
@@ -2348,7 +2394,7 @@
     <Grid x:Name="AdminRequiredOverlay" Grid.Row="1" Visibility="{Binding IsElevationPromptOpen, Converter={StaticResource BoolToVis}}">
       <Border Background="{DynamicResource Overlay}"/>
       <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
-              CornerRadius="12" Width="460" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
+              CornerRadius="12" Width="500" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center"
               KeyboardNavigation.TabNavigation="Cycle">
         <StackPanel>
           <StackPanel Orientation="Horizontal" Margin="0,0,0,10">

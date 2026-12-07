@@ -505,7 +505,7 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.Equal(2, app.MemberPaths.Count);
         Assert.Equal(anchor, app.MatchedAnchor);
         Assert.Equal(first.MachineSummaryBlock1a, second.MachineSummaryBlock1a);
-        Assert.Contains("C: 容量 104857600，已用 41943040，可用 62914560", first.MachineSummaryBlock1a);
+        Assert.Contains("C: | 容量: 104857600，已用: 41943040，可用: 62914560", first.MachineSummaryBlock1a);
         Assert.Contains("第二个应用", first.MachineSummaryBlock1a);
         Assert.DoesNotContain("first", first.MachineSummaryBlock1a);
     }
