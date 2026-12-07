@@ -1,93 +1,90 @@
 # 大扫货（AiDiskCleaner）v4.0.0
 
-Windows 下的本地磁盘空间分析、安全清理与软件卸载工具。
+Windows 本地磁盘空间分析、清理与软件卸载工具。本地规则先识别候选项，可选使用自备模型分析；最终勾选与清理由用户确认。
 
-核心原则只有三条：本地规则先算清能安全处理的内容，可选接入你自己的单个大模型研判疑难缓存，最终勾选与删除始终由人确认。
+## 清理与保护
 
-## 功能特性
+- **默认移入 Windows 回收站**：T1/T2 清理卡片与目录树手动清理统一使用 `IFileOperation` + `FOFX_RECYCLEONDELETE`。无法回收时停止并报告失败，不会静默转为永久删除。
+- **零预选**：清理候选项、目录节点与卸载残留默认不勾选。确认弹窗提供“跳过回收站直接永久删除（仅当文件过大超出回收站上限时使用）”，每次打开均重置为未勾选；主动勾选后才执行不可从回收站恢复的永久删除。
+- **实时子树保护**：`LiveTreeProtectionFence`、`ExecutionPathFence` 与 `RetainedPathHandle` 配合，在句柄固定路径的同时重新核对实时子树规则、应用锚点与用户 Keep。清理卡片和目录树操作均检查扫描后新增的受保护资产；路径身份变化、重解析点或无法安全核对时拒绝执行。
+- **本地应用保护**：通过 Registry、Processes、Services、开始菜单/桌面 `.lnk` 和 `System32\Tasks` 等 OS 锚点识别已安装及便携应用，在本机参与保护判断。
+- **软件卸载**：集成 [Bulk Crap Uninstaller](https://github.com/Klocman/Bulk-Crap-Uninstaller) 的 `UninstallTools` 引擎，调用软件卸载程序；卸载残留由用户另行选择、确认处理。
 
-- **双层高速扫描**：管理员权限下优先直接读取 NTFS `$MFT`（`InMemoryVolumeScanService`）；非管理员会话、受限子目录以及 FAT32 或 exFAT 卷自动回退至 `NtQueryDirectoryFile`（`Tier2DirectoryScanner`）。
-- **四区严格物理对账**：按系统与规则保护、已识别可处理、待 AI 确认、微碎片簇四区统计磁盘占用，并在同卷硬链接与稀疏或压缩文件上做去重换算。
-- **零预选与句柄锁定执行**：所有清理候选项、目录节点和卸载残留项默认全不勾选。确认后生成进程内 HMAC 摘要锁定的执行单（`ReviewSignatureCodec`），并在删除或隔离全过程固定锚定句柄（`RetainedPathHandle`、`ExecutionPathFence`），拒绝重解析点、云占位符与跨卷逃逸。
-- **同卷 7 天零拷贝隔离仓**：需人工复核的孤儿数据默认移入同卷隔离区（`QuarantineVaultService`），支持一键原位恢复与到期清理，不跨盘复制大文件。
-- **单模型 AI 复核与出站防火墙**：支持接入单个自备模型端点（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini GenerateContent），由 `GatewayProtocolProbe` 自动识别协议。发送前经 `OutboundContentFirewall` 过滤敏感路径（`.env`、`.ssh`、浏览器与凭据目录），剥离隐藏 Unicode 控制符并脱敏密钥与本机用户名；结果须再经独立的无历史红队复核（`BatchedRedTeamReviewer`）才进入展示列表。
-- **内置软件卸载页**：集成 [Bulk Crap Uninstaller](https://github.com/Klocman/Bulk-Crap-Uninstaller) `UninstallTools` 引擎，调用软件官方卸载程序，卸载后按需扫描残留并由用户手动确认删除。
+## 扫描与使用流程
+
+1. 以管理员身份启动并选择磁盘。NTFS 整卷读取 `$MFT`，进度显示“磁盘文件索引”；整卷扫描仅非 NTFS 卷（如 FAT32/exFAT）使用内部目录扫描，NTFS 索引读取失败会报错。
+2. 查看本地规则结果和目录树；按需点击“AI 深度分析”。通过“影响说明”和“查看判断依据”检查清理建议，在“已保留”中查看保留项。
+3. 手动勾选后点击“移入回收站”，核对确认弹窗。目录树同样提供“移入回收站”；“软件卸载”页面处理应用卸载。
+
+`app.manifest` 声明 `requireAdministrator`，正常启动请求 UAC 提权；若通过非提权宿主启动，界面显示阻断式“需要管理员权限运行”，必须提权重启才能扫描和分析。
+
+## AI 与隐私
+
+AI 分析只使用目录/文件元数据，不读取待分析文件正文，也不提供 `sample_safe_content` 工具。发往模型的磁盘元数据经 `OutboundSanitizer` 处理：脱敏用户名、用户路径、密钥、令牌、邮箱、IP、电话，并清理提示词分隔符和隐藏控制字符。本地 OS 锚点采集会解析快捷方式和计划任务以获取应用关联信息；这些文件的字节不会发送给模型。
+
+全盘分析由 `DiskPartitionPlanner` 规划分区，`FastDiskAiAnalyzer` 分批研判，`BatchedRedTeamReviewer` 复核，`LlmRateGate` 统一控制模型请求并发与限流。未配置模型时仍可使用本地扫描、规则清理、目录树和软件卸载。
+
+模型设置直接选择一个协议：`OpenAI Chat Completions`、`OpenAI Responses`、`Anthropic Messages` 或 `Gemini`。六个一键预设为 `DeepSeek`、`OpenAI`、`Anthropic`、`Gemini`、`Ollama 本地`、`自定义`；切换预设保留已有 `ApiKey`，“自定义”保留当前地址、协议与模型供编辑。连接测试使用所选协议。密钥通过 Windows DPAPI 按当前用户加密保存。
 
 ## 运行要求
 
-- Windows 10（内部版本 18362 及以上）或 Windows 11，x64 架构。
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) 或 .NET 8 Windows Desktop Runtime（用于开发编译与非自包含运行）。
-- 程序通过 `src/AiDiskCleaner/app.manifest` 声明 `requireAdministrator`，启动时请求 UAC 管理员权限以启用原始 `$MFT` 扫描与系统级维护；拒绝提权或以普通权限宿主启动时将回退到 Tier-2 目录扫描。
+- Windows 10（内部版本 18362 及以上）或 Windows 11，x64，管理员权限。
+- 自包含 portable 包无需另装 .NET；fdd 包需要 .NET 8 Windows Desktop Runtime。
+- 源码构建使用 .NET 8 SDK；发布脚本使用 PowerShell 7（`pwsh`）。
 
-## 从源码构建与验证
-
-克隆仓库时必须拉取卸载引擎子模块：
+## 构建、测试与发布
 
 ```powershell
 git clone --recurse-submodules https://github.com/DDWking/ai-disk-cleaner.git
 cd ai-disk-cleaner
-```
-
-如果此前已克隆但未初始化子模块，执行：
-
-```powershell
+# 已克隆的仓库补齐子模块：
 git submodule update --init --recursive
 ```
 
-顺序构建与运行离线测试（由于多个测试和主工程共享引用 `UninstallTools.dll`，不要并发执行多个 `dotnet build` 或 `dotnet test` 进程）：
+BCU 子项目共享 `UninstallTools.dll`，以下命令必须串行执行，不要同时运行其他构建、测试或发布：
 
 ```powershell
 dotnet build AiDiskCleaner.sln -c Debug --nologo
 dotnet build AiDiskCleaner.sln -c Release --nologo
 dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --nologo
+pwsh -NoProfile -File scripts/release.ps1
 ```
 
-在以管理员身份启动的终端里运行真实 `C:` 盘 `$MFT` 与四区聚合基准测试：
+发布脚本读取项目 `<Version>`，依次执行 Release 构建、测试和两个 `win-x64` 发布，检查主程序、规则、BCU 许可及辅助程序后生成压缩包，并写入、重新验证 SHA-256 清单。v4.0.0 输出为：
+
+```text
+dist/release/AiDiskCleaner-v4.0.0-win-x64-portable.zip
+dist/release/AiDiskCleaner-v4.0.0-win-x64-fdd.zip
+dist/release/SHA256SUMS.txt
+```
+
+两个 zip 均以 `AiDiskCleaner.exe` 为根目录文件，解压后运行。`-OutDir` 可指定新的或空的输出目录，相对路径以仓库根目录为基准；临时发布目录在退出时删除。`-SkipTests` 仅跳过测试，仍会构建和发布。`SHA256SUMS.txt` 使用小写十六进制、两个空格分隔文件名、LF 换行和无 BOM UTF-8。CI 在 `windows-latest` 拉取递归子模块，检查发布脚本语法并串行执行 Release 构建、测试。
+
+真实 C: 盘基准为显式启用项，在管理员终端执行：
 
 ```powershell
 $env:DASHAOHUO_RUN_REAL_C_BENCH="1"
 dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~RealCDriveMftBenchmark|FullyQualifiedName~RealCDriveAggregationBenchmark" --logger "console;verbosity=detailed"
 ```
 
-生成 Release 发布包（需配合目标机器上的 .NET 8 Windows Desktop Runtime 运行；如需离线免环境分发，可将 `--self-contained` 改为 `true`）：
-
-```powershell
-dotnet publish src/AiDiskCleaner/AiDiskCleaner.csproj -c Release -r win-x64 --self-contained false -o dist\win-x64 --nologo
-```
-
-## 仓库结构
+## 主要目录
 
 ```text
-AiDiskCleaner.sln                      解决方案入口
-.github/workflows/build.yml            Release 构建与 xUnit 回归 CI
-rules/                                 声明式本地清理规则包与 JSON Schema
-scripts/sync-base.ps1                  上游基线同步脚本
-src/AiDiskCleaner/
-  app.manifest                         UAC 管理员清单（requireAdministrator）
-  Core/
-    Agent/                             快速并发探索代理、重叠路径索引、批量红队复核
-    Contracts/                         不可变领域契约与审批签名编解码
-    Execution/                         路径围栏、保留句柄删改、同卷隔离仓、本地命令校验
-    Firewall/                          五级出站内容采样与脱敏防火墙
-    Graph/                             规则加载、依赖边提取、环境变量与 CLI 路径解析、四区聚合
-    Llm/                               四协议统一客户端、网关探测、自适应限流与 SSE 读取
-    Scan/                              NTFS $MFT 扫描、Tier-2 NtQueryDirectoryFile 扫描与内存树
-    Storage/                           SQLite 目录/隔离/审计库与长期保留记忆
-    V4ModelConfigStore.cs              DPAPI 加密凭据与单模型配置存储
-  Native/                              Win32 与 NT 内核 API P/Invoke 封装
-  Services/                            BCU 卸载封装、崩溃首现场记录与脱敏日志
-  ViewModels/                          主工作台、隔离仓抽屉、设置与目录浏览视图模型
-tests/AiDiskCleaner.Tests/             xUnit 单元测试、UI 安全测试、视觉冒烟与实机基准
-vendor/Bulk-Crap-Uninstaller/          卸载引擎与辅助进程子模块（Apache 2.0）
+rules/                         本地规则与 JSON Schema
+scripts/release.ps1             双发行包与校验清单
+src/AiDiskCleaner/Core/
+  Agent/                       全盘分区、分析与复核
+  Execution/                   回收站执行、路径围栏与实时子树保护
+  Firewall/                    出站元数据脱敏
+  Graph/                       规则、依赖与磁盘聚合
+  Llm/                         四协议客户端与限流
+  Scan/                        磁盘索引、目录扫描与本地应用锚点
+  Storage/                     SQLite 目录、审计与 Keep 记录
+src/AiDiskCleaner/ViewModels/   工作台、目录浏览与模型设置
+tests/AiDiskCleaner.Tests/      单元测试、WPF 冒烟与实机基准
+vendor/Bulk-Crap-Uninstaller/   卸载引擎子模块
 ```
 
-## 模型与隐私配置说明
+## 许可
 
-1. 点击右上角**模型设置**或**配置模型**即可填写单一接口地址、密钥、模型名称并选择协议格式（支持自动识别）。
-2. 接口密钥通过 Windows DPAPI 与本机当前用户绑定加密保存，不以明文写入普通配置文件，也不进入程序日志（`%LocalAppData%\DashaoHuo\app.log` 与 `first-crash.log`）。
-3. 未配置模型时，所有本地规则清理、四区占比统计、内存目录浏览、同卷隔离仓与软件卸载功能均可独立使用，不会发出任何外部网络请求。
-
-## 许可协议
-
-- 本仓库代码采用 [MIT License](LICENSE)。
-- 卸载功能依赖 Bulk Crap Uninstaller `UninstallTools` 及其辅助可执行文件，采用 Apache License 2.0，详见 [THIRD-PARTY.md](THIRD-PARTY.md) 及发布目录下的 `THIRD-PARTY/BCUninstaller/`。
+本仓库采用 [MIT License](LICENSE)。BCU 组件采用 Apache License 2.0，详见 [THIRD-PARTY.md](THIRD-PARTY.md) 和发布包中的 `THIRD-PARTY/BCUninstaller/Licence.txt`。
