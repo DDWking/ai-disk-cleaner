@@ -393,7 +393,7 @@ public sealed class InMemoryVolumeScanService : IVolumeScanEngine
                 recordNumber++;
             }
             if (progress is not null && (recordNumber & 0xFFFF) == 0)
-                progress.Report($"正在解析 $MFT 索引：已识别 {validCount:N0} 项 ({recordNumber:N0})…");
+                progress.Report($"正在解析磁盘文件索引：已识别 {validCount:N0} 项 ({recordNumber:N0})…");
         }
 
         using SafeFileHandle? mftById = TryOpenMftById(volumeHandle);

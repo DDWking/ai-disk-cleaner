@@ -784,6 +784,42 @@ public sealed class SemanticDiskAggregatorTests(ITestOutputHelper output)
         Assert.DoesNotContain(card.TargetPaths, path => path.StartsWith(@"D:\Windows", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void IndependentTreeProtectionPreservesActiveInstallAndAllowsExplicitSafeSubdirectory()
+    {
+        var tree = new Tree();
+        tree.File(@"Portable\ComfyUI\temp\cache.tmp", 100);
+        tree.File(@"Portable\ComfyUI\models\model.gguf", 100);
+        tree.File(@"Portable\ComfyUI\app.exe", 100);
+        tree.File(@"Portable\unrelated.tmp", 100);
+        tree.Arena.ComputeRollups();
+        LiveAnchorRecord[] anchors = [new("app", default, "ComfyUI", null, null,
+            @"D:\Portable\ComfyUI", @"D:\Portable\ComfyUI\app.exe")];
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable", anchors));
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable\ComfyUI", anchors));
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable\ComfyUI\app.exe", anchors));
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable\ComfyUI\models", anchors));
+        Assert.False(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable\ComfyUI\temp", anchors));
+        Assert.False(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\Portable\unrelated.tmp", anchors));
+    }
+
+    [Theory]
+    [InlineData("cloud")]
+    [InlineData("metadata")]
+    [InlineData("reparse")]
+    public void IndependentTreeProtectionInspectsHardIndexedDescendants(string kind)
+    {
+        var tree = new Tree();
+        if (kind == "reparse") tree.Dir(@"work\cache\protected", attrs: 0x400, tag: 0xA0000003);
+        else tree.File(@"work\cache\protected", 100, cloud: kind == "cloud", meta: kind == "metadata");
+        tree.File(@"work\sibling.tmp", 100);
+        tree.Arena.ComputeRollups();
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\work\cache", []));
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\work\cache\protected", []));
+        Assert.False(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\work\sibling.tmp", []));
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(tree.Arena, @"D:\work\not-indexed", []));
+    }
+
     private sealed class RecordingGuard : IUnifiedPathGuard
     {
         public string Name => nameof(RecordingGuard);

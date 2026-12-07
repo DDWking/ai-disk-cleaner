@@ -31,6 +31,7 @@ public sealed class MainWindowVisualSmokeTests
         "QuarantineAndPurgeAfter7Days",
         "DecisionCardV2",
         "ScanArena",
+        "$MFT",
     ];
 
     [Fact]
@@ -455,6 +456,108 @@ public sealed class MainWindowVisualSmokeTests
         });
     }
 
+    [Theory]
+    [InlineData(AppTheme.Light)]
+    [InlineData(AppTheme.Dark)]
+    public void Phase3KeptInspectorSidebarAndTreeActionsFitMinimumWindow(AppTheme theme)
+    {
+        StaWpfHost.Invoke(dispatcher =>
+        {
+            string root = Directory.CreateTempSubdirectory("dsh-tree-visual-").FullName;
+            string path = Path.Combine(root, "selected-cache.tmp");
+            File.WriteAllText(path, "fixture");
+            using var harness = new VisualHarness(dispatcher, treeFixturePath: path);
+            var window = new MainWindow(harness.ViewModel)
+            {
+                Width = 960, Height = 620, Left = -10000, Top = -10000,
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            try
+            {
+                ThemeService.Apply(theme);
+                window.Show();
+                var vm = harness.ViewModel;
+                vm.StartScanCommand.Execute(null);
+                PumpUntil(dispatcher, () => !vm.IsBusy && vm.AllCount == 5, TimeSpan.FromSeconds(10));
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                var evidence = FindDescendant<Expander>(window, "CleanEvidenceExpander")!;
+                Assert.Equal("查看判断依据", evidence.Header);
+                Assert.False(evidence.IsExpanded);
+                Assert.NotEqual(((SolidColorBrush)evidence.Background).Color, ((SolidColorBrush)evidence.Foreground).Color);
+                var copy = Descendants(window).OfType<TextBlock>().Where(t => t.IsVisible).Select(t => t.Text).ToArray();
+                Assert.Contains("涉及路径", copy);
+                Assert.Contains("影响说明", copy);
+                Assert.DoesNotContain("删除后果", copy);
+                Assert.DoesNotContain("重建成本", copy);
+                Assert.All(copy, AssertCleanChineseCopy);
+                Assert.Equal("移入回收站", vm.PrimaryCleanupButtonText);
+
+                vm.SetFilterCommand.Execute("ProtectedKept");
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Equal("已保留 0", vm.KeptTabLabel);
+                Assert.Empty(vm.FilteredKeptItems);
+                var toggle = FindDescendant<Button>(window, "SystemProtectedToggle")!;
+                Assert.True(toggle.IsVisible);
+                toggle.Command.Execute(null);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(2, vm.FilteredKeptItems.Count);
+                AssertFits(toggle, window);
+
+                vm.SwitchPrimaryTab(PrimaryViewTab.AppUninstall);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(Visibility.Collapsed, FindDescendant<Border>(window, "LocalDiskDivider")!.Visibility);
+                Assert.Equal(Visibility.Collapsed, FindDescendant<TextBlock>(window, "LocalDiskHeader")!.Visibility);
+                var disks = FindDescendant<ScrollViewer>(window, "LocalDiskCards")!;
+                Assert.Equal(Visibility.Collapsed, disks.Visibility);
+                Assert.Null(disks.ToolTip);
+                vm.SwitchPrimaryTab(PrimaryViewTab.DiskClean);
+                vm.SetTreeModeCommand.Execute(null);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(disks.IsVisible);
+                var tree = FindDescendant<ListBox>(window, "DirectoryTreeList")!;
+                tree.SelectedItem = vm.DirectoryBrowser.Children.First(n => n.Name == "Windows");
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Same(tree.SelectedItem, vm.DirectoryBrowser.SelectedNode);
+                var recycle = FindDescendant<Button>(window, "RecycleDirectoryNodeButton")!;
+                Assert.False(recycle.IsEnabled);
+                Assert.Contains("保护", vm.DirectoryNodeRecycleHint);
+                var node = new DirectoryNodeViewModel(999, Path.GetFileName(path), path, false, 7, "7 B", "文件", 0);
+                vm.DirectoryBrowser.Children.Add(node);
+                tree.SelectedItem = node;
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.Same(node, vm.DirectoryBrowser.SelectedNode);
+                Assert.True(recycle.IsEnabled);
+                var bar = FindDescendant<Border>(window, "DirectoryTreeActionBar")!;
+                AssertFits(bar, window);
+                foreach (var button in Descendants(bar).OfType<Button>()) AssertFits(button, bar);
+                recycle.Command.Execute(null);
+                PumpDispatcher(dispatcher, DispatcherPriority.ApplicationIdle);
+                Assert.True(vm.IsConfirmDialogOpen);
+                Assert.False(FindDescendant<CheckBox>(window, "PermanentDeleteCheck")!.IsChecked);
+                var confirm = FindDescendant<Button>(window, "ConfirmCleanupButton")!;
+                Assert.True(confirm.IsEnabled);
+                Assert.Equal("移入回收站", confirm.Content);
+                AssertFits(confirm, window);
+                vm.CancelConfirmCommand.Execute(null);
+                Assert.True(File.Exists(path));
+            }
+            finally
+            {
+                window.Close();
+                ThemeService.Apply(AppTheme.Light);
+                Directory.Delete(root, true);
+            }
+        });
+    }
+
+    private static void AssertFits(FrameworkElement element, FrameworkElement container)
+    {
+        Assert.True(element.IsVisible);
+        var bounds = element.TransformToAncestor(container).TransformBounds(new Rect(element.RenderSize));
+        Assert.True(bounds.Left >= 0 && bounds.Right <= container.ActualWidth + 1 &&
+            bounds.Top >= 0 && bounds.Bottom <= container.ActualHeight + 1, $"Clipped {element.Name}: {bounds}");
+    }
+
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
@@ -658,14 +761,14 @@ public sealed class MainWindowVisualSmokeTests
         private readonly FastAiAnalysisResult _analysis;
         private MainWindow? _window;
 
-        public VisualHarness(Dispatcher dispatcher, bool elevated = true)
+        public VisualHarness(Dispatcher dispatcher, bool elevated = true, string? treeFixturePath = null)
         {
             Catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
             Catalog.InitializeSchema();
             var modelStore = new V4ModelConfigStore(Path.Combine(_root, "model"));
             Assert.True(modelStore.Save(new SingleModelConfig("https://offline.invalid", "sk-offline-demo", "gpt-6.2-sol"), out _));
 
-            _scanResult = BuildSyntheticScan();
+            _scanResult = BuildSyntheticScan(treeFixturePath);
             var cards = BuildRealisticCards();
             var kept = BuildKeptItems();
 
@@ -741,12 +844,20 @@ public sealed class MainWindowVisualSmokeTests
             try { Directory.Delete(_root, recursive: true); } catch (DirectoryNotFoundException) { }
         }
 
-        private static InMemoryVolumeScanResult BuildSyntheticScan()
+        private static InMemoryVolumeScanResult BuildSyntheticScan(string? treeFixturePath = null)
         {
             const long gib = 1024L * 1024L * 1024L;
             const long mib = 1024L * 1024L;
-            var arena = new ScanArena("VOL-C", "C:", "C:\\");
+            var arena = new ScanArena("VOL-C", "C:", treeFixturePath is null ? "C:\\" : Path.GetPathRoot(treeFixturePath)!);
             int root = arena.AddRootNode();
+            if (treeFixturePath is not null)
+            {
+                int parent = root;
+                ulong id = 200;
+                var segments = treeFixturePath[Path.GetPathRoot(treeFixturePath)!.Length..].Split('\\');
+                foreach (string segment in segments[..^1]) parent = AddDir(arena, parent, id++, segment);
+                AddFile(arena, parent, id, segments[^1], 7);
+            }
 
             int usersDir = AddDir(arena, root, 100, "Users");
             int adminDir = AddDir(arena, usersDir, 101, "Admin");

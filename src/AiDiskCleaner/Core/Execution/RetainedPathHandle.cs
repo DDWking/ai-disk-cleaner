@@ -71,14 +71,14 @@ internal sealed class RetainedPathHandle : IDisposable
     }
 
     // The caller retains the parent (and its ancestors) for the child's entire lifetime.
-    internal RetainedPathHandle OpenChild(string name, bool allowReparse = false)
+    internal RetainedPathHandle OpenChild(string name, bool allowReparse = false, bool deleteAccess = true)
     {
         if (!IsDirectory || name is "" or "." or ".." || name.IndexOfAny(['\\', '/', ':']) >= 0)
             throw new IOException("Invalid retained child name.");
         var child = new RetainedPathHandle();
         try
         {
-            child.AddHandle(Path.Combine(CanonicalPath, name), true, false, false, allowReparse, Handle);
+            child.AddHandle(Path.Combine(CanonicalPath, name), deleteAccess, false, false, allowReparse, Handle);
             return child;
         }
         catch { child.Dispose(); throw; }

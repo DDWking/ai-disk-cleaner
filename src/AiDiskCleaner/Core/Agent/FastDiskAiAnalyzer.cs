@@ -90,6 +90,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         var keptItems = new Dictionary<string, KeptTrustItem>(StringComparer.OrdinalIgnoreCase);
         var keptOverlapPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var keptEntityPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aiProtectedSubtreePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in aggregation.ProtectedItems) Remember(item);
         var persisted = BatchedRedTeamReviewer.ReadKeeps(_catalogStore);
         keptOverlapPaths.UnionWith(persisted);
@@ -124,6 +125,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                 plannedUnits = applied.Units;
                 foreach (var item in applied.PlannerKeptItems) Remember(item);
                 keptOverlapPaths.UnionWith(applied.PlannerKeepOverlapPaths);
+                aiProtectedSubtreePaths.UnionWith(applied.PlannerKeepOverlapPaths);
                 plannerSkipped = applied.SkippedUnitCount;
                 plannerExpanded = applied.ExpandedDirectoryCount;
                 eligible = plannerSkipped > 0 || plannerExpanded > 0
@@ -150,17 +152,24 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
             var trees = new WindowsPathOverlapIndex(keptOverlapPaths);
             var entities = new WindowsPathOverlapIndex(keptItems.Values.Where(k => k.Scope == KeepPathScope.EntityOnly).Select(k => k.CanonicalPath));
             var filtered = new List<SemanticUnit>();
+            var manualTrees = new WindowsPathOverlapIndex(persisted);
+            var independentTrees = new WindowsPathOverlapIndex(aiProtectedSubtreePaths);
+            var independentEntities = new WindowsPathOverlapIndex(keptItems.Values
+                .Where(k => k.Scope == KeepPathScope.EntityOnly && k.SourceJudge != "用户保留记录").Select(k => k.CanonicalPath));
             foreach (var unit in source)
             {
                 ct.ThrowIfCancellationRequested();
                 var members = new List<string>();
                 var blocked = new List<(string Path, KeepPathScope Scope)>();
-                foreach (string path in unit.MemberPaths)
+                var completeMembers = unit.CompleteMemberPaths ?? unit.MemberPaths;
+                foreach (string path in completeMembers)
                 {
                     var guard = Evaluate(path);
                     bool actionable = guard.Policy != PathGuardPolicy.BlockSubtree && guard.MinimumRiskTier < RiskTier.T3ProtectedAsset &&
                         (guard.CanRecycle || guard.CanDirectDelete && guard.MinimumRiskTier == RiskTier.T1SafeRegenerable);
                     bool retainedEntity = entities.ContainsOrHasDescendant(path);
+                    bool manualOnly = actionable && manualTrees.Overlaps(path) &&
+                        !independentTrees.Overlaps(path) && !independentEntities.ContainsOrHasDescendant(path);
                     if (actionable && !trees.Overlaps(path) && !retainedEntity)
                     {
                         members.Add(path);
@@ -169,23 +178,27 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                     // A protected descendant prevents removal of its parent, while its siblings remain independent.
                     bool entityOnly = guard.Policy == PathGuardPolicy.BlockDeleteOnly || actionable && !persisted.Contains(path) &&
                         (retainedEntity || trees.ContainsOrHasDescendant(path));
-                    blocked.Add((path, entityOnly ? KeepPathScope.EntityOnly : KeepPathScope.Subtree));
+                    if (!manualOnly) blocked.Add((path, entityOnly ? KeepPathScope.EntityOnly : KeepPathScope.Subtree));
                     // Entity-only containers must not turn into recursive keeps when their display rows are summarized.
-                    if (entityOnly) keptEntityPaths.Add(path);
-                    else keptOverlapPaths.Add(path);
+                    if (entityOnly && !manualOnly) keptEntityPaths.Add(path);
+                    else if (!entityOnly) keptOverlapPaths.Add(path);
+                    if (!entityOnly && !manualOnly) aiProtectedSubtreePaths.Add(path);
+                    if (manualOnly) Remember(Keep(unit, path, "你已将此位置设为保留。", entityOnly ? KeepPathScope.EntityOnly : KeepPathScope.Subtree)
+                        with { SourceJudge = "用户保留记录" });
                 }
-                if (unit.MemberPaths.Count > 16 && members.Count == 0)
+                if (completeMembers.Count > 16 && members.Count == 0 && blocked.Count > 0)
                     Remember(new KeptTrustItem(unit.PrimaryPath, unit.DisplayName, unit.AllocatedBytes,
-                        $"该路径受保护，已保留。（共 {unit.MemberPaths.Count:N0} 处）", "本机保护", DateTimeOffset.UtcNow, KeepPathScope.EntityOnly));
+                        $"该路径受保护，已保留。（共 {completeMembers.Count:N0} 处）", "本机保护", DateTimeOffset.UtcNow, KeepPathScope.EntityOnly));
                 else
                     foreach (var item in blocked) Remember(Keep(unit, item.Path, "该路径受保护，已保留。", item.Scope));
                 if (members.Count == 0)
                 {
-                    if (unit.MemberPaths.Count == 0) Remember(Keep(unit, unit.PrimaryPath, "没有可处理的路径，已保留。"));
+                    if (completeMembers.Count == 0) Remember(Keep(unit, unit.PrimaryPath, "没有可处理的路径，已保留。"));
                     continue;
                 }
-                if (members.Count == unit.MemberPaths.Count) filtered.Add(unit);
-                else filtered.Add(RestrictMembers(unit, members, arenas));
+                var eligibleUnit = members.Count == completeMembers.Count ? unit : RestrictMembers(unit, members, arenas);
+                if (eligibleUnit.MemberPaths.Count == 0) RememberKeptUnit(eligibleUnit, "没有可供复核的路径样本，已保留。");
+                else filtered.Add(eligibleUnit);
             }
             return filtered;
         }
@@ -225,23 +238,34 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
         op.Done($"approved={approved.Count} kept={keptItems.Count} revoked={revoked.Count} tokens={(long)totalUsage.InputTokens + totalUsage.OutputTokens}", approved.Count);
         return new FastAiAnalysisResult(aggregation.ScanId, approved.Values.ToArray(), keptItems.Values.ToArray(), revoked,
             totalUsage, packs.Count, completedPacks, peak, firstCardMs ?? 0, clock.ElapsedMilliseconds,
-            plannerTriggered, plannerFellBack, plannerElapsedMs, plannerSkipped, plannerExpanded);
+            plannerTriggered, plannerFellBack, plannerElapsedMs, plannerSkipped, plannerExpanded,
+            ReviewTargetIdentity.NormalizeAndSortPaths(aiProtectedSubtreePaths),
+            ReviewTargetIdentity.NormalizeAndSortPaths(keptEntityPaths.Concat(keptItems.Values
+                .Where(k => k.Scope == KeepPathScope.EntityOnly && k.SourceJudge != "用户保留记录").Select(k => k.CanonicalPath))));
 
         void Remember(KeptTrustItem item)
         {
             string key = ReviewTargetIdentity.NormalizeCanonicalPath(item.CanonicalPath);
+            if (item.Scope == KeepPathScope.Subtree && item.SourceJudge != "用户保留记录") aiProtectedSubtreePaths.Add(key);
             if (!keptItems.TryGetValue(key, out var old) || old.Scope == KeepPathScope.EntityOnly && item.Scope == KeepPathScope.Subtree)
                 keptItems[key] = item with { CanonicalPath = key };
         }
 
-        void RememberKeptUnit(SemanticUnit unit, string reason, KeepPathScope smallScope = KeepPathScope.Subtree)
+        void RememberKeptUnit(SemanticUnit unit, string reason, IReadOnlySet<string>? manualKeeps = null)
         {
-            foreach (string path in unit.MemberPaths) keptOverlapPaths.Add(path);
-            if (unit.Domain is SemanticUnitDomain.MicroOrphanCluster or SemanticUnitDomain.OverflowSummary || unit.MemberPaths.Count > 16)
+            var completeMembers = unit.CompleteMemberPaths ?? unit.MemberPaths;
+            foreach (string path in completeMembers) keptOverlapPaths.Add(path);
+            var manualIndex = new WindowsPathOverlapIndex(manualKeeps ?? new HashSet<string>());
+            var retained = completeMembers.Where(path => !manualIndex.Overlaps(path)).ToArray();
+            foreach (string path in completeMembers.Where(manualIndex.Overlaps))
+                Remember(Keep(unit, path, "你已将此位置设为保留。") with { SourceJudge = "用户保留记录" });
+            aiProtectedSubtreePaths.UnionWith(retained);
+            if (retained.Length == 0) return;
+            if (unit.Domain is SemanticUnitDomain.MicroOrphanCluster or SemanticUnitDomain.OverflowSummary || completeMembers.Count > 16)
                 Remember(new KeptTrustItem(unit.PrimaryPath, unit.DisplayName, unit.AllocatedBytes,
-                    $"{reason}（共 {unit.MemberPaths.Count:N0} 处）", "AI 复核保留", DateTimeOffset.UtcNow, KeepPathScope.EntityOnly));
+                    $"{reason}（共 {completeMembers.Count:N0} 处）", "AI 复核保留", DateTimeOffset.UtcNow, KeepPathScope.EntityOnly));
             else
-                foreach (string path in unit.MemberPaths) Remember(Keep(unit, path, reason, smallScope));
+                foreach (string path in retained) Remember(Keep(unit, path, reason));
         }
 
         async Task RunPackAsync(int number)
@@ -276,7 +300,7 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
                         }
                         string reason = proposals.TryGetValue(unit.UnitId, out var p) && p.Decision == "keep"
                             ? ChineseCopy(p.ImpactSummaryZh, "该项目需要保留。") : "清理建议未获确认，已保留。";
-                        RememberKeptUnit(unit, reason);
+                        RememberKeptUnit(unit, reason, p?.Decision == "keep" ? null : currentKeeps);
                     }
                     int unconfirmed = pack.Count(u => !proposals.TryGetValue(u.UnitId, out var p) ||
                         p.Decision != "keep" && !cards.Any(c => c.Unit.UnitId == u.UnitId));
@@ -358,7 +382,9 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
     private static SemanticUnit RestrictMembers(SemanticUnit unit, List<string> members, ScanArena[] arenas)
     {
         // A mixed unit's original counts and examples include protected members.
-        string primary = members.Contains(unit.PrimaryPath, StringComparer.OrdinalIgnoreCase) ? unit.PrimaryPath : members[0];
+        var memberSet = new HashSet<string>(members, StringComparer.OrdinalIgnoreCase);
+        var sample = unit.MemberPaths.Where(memberSet.Contains).ToArray();
+        string primary = sample.Contains(unit.PrimaryPath, StringComparer.OrdinalIgnoreCase) ? unit.PrimaryPath : sample.FirstOrDefault() ?? members[0];
         var bytes = MeasureTargets(members, arenas);
         var dossier = unit.Dossier with
         {
@@ -369,7 +395,8 @@ public sealed class FastDiskAiAnalyzer : IFastDiskAiAnalyzer
             SpecialExtensionFiles = unit.Dossier.SpecialExtensionFiles.Where(InScope).ToArray(),
         };
         bool InScope(LooseLargeFileEntry file) => ReviewTargetIdentity.IsStrictOrEqualPathSubset([file.CanonicalPath], members);
-        return unit with { PrimaryPath = primary, MemberPaths = members, Dossier = dossier,
+        return unit with { PrimaryPath = primary, MemberPaths = sample,
+            CompleteMemberPaths = unit.CompleteMemberPaths is null ? null : members, Dossier = dossier,
             AllocatedBytes = bytes.Allocated, ExclusiveFreeableBytes = bytes.Exclusive,
             HardlinkSharedBytes = bytes.Shared, CloudPlaceholderBytes = bytes.Cloud };
     }

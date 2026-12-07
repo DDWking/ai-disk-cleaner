@@ -593,7 +593,7 @@ public static class SafeFileOperations
         if (pathFence is not null)
         {
             var verdict = pathFence.Evaluate(canonicalPath, ExecutorAction.DirectDelete);
-            if (!verdict.IsAllowed) throw new IOException(verdict.Reason);
+            if (!verdict.IsAllowed) throw new UnauthorizedAccessException(verdict.Reason);
         }
 
         if (!ExecutionNative.TryGetAttributes(canonicalPath, out _, out var err))
@@ -603,12 +603,19 @@ public static class SafeFileOperations
                 return;
             }
 
+            if (err == ExecutionNative.ERROR_ACCESS_DENIED)
+                throw new UnauthorizedAccessException($"Access denied inspecting '{canonicalPath}'.", new Win32Exception(err));
             throw new IOException($"Failed to inspect '{canonicalPath}': Win32 error {err}.", new Win32Exception(err));
         }
 
         using var root = RetainedPathHandle.Open(canonicalPath, deleteAccess: true, allowLeafReparse: pathFence is null && reviewOptions is null);
         if (reviewOptions is not null) root.VerifyApproval(reviewOptions);
-        if (root.IsDirectory && pathFence is not null)
+        if (pathFence is LiveTreeProtectionFence live)
+        {
+            var protection = live.CheckRetained(root, ct);
+            if (!protection.IsAllowed) throw new UnauthorizedAccessException(protection.Reason);
+        }
+        else if (root.IsDirectory && pathFence is not null)
         {
             var descendants = pathFence.CheckProtectedDescendants(root.CanonicalPath, ExecutorAction.DirectDelete, ct);
             if (!descendants.IsAllowed) throw new UnauthorizedAccessException(descendants.Reason);
@@ -618,13 +625,16 @@ public static class SafeFileOperations
 
     internal static void DeleteRetained(RetainedPathHandle root, CancellationToken ct, IExecutionPathFence? pathFence = null)
     {
+        if (pathFence is LiveTreeProtectionFence liveFence) liveFence.BeginDeletion();
         if (!root.IsDirectory || (root.Attributes & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
         {
+            var reason = pathFence?.GetProtectedDescendantReason(root.CanonicalPath, root.Attributes, root.ReparseTag);
+            if (reason is not null) throw new UnauthorizedAccessException(reason);
             root.Delete();
             return;
         }
         var stack = new Stack<(RetainedPathHandle Target, IEnumerator<string> Children)>();
-        stack.Push((root, Directory.EnumerateFileSystemEntries(root.CanonicalPath).GetEnumerator()));
+        stack.Push((root, Children(root)));
         try
         {
             while (stack.Count > 0)
@@ -638,10 +648,10 @@ public static class SafeFileOperations
                     try
                     {
                         var reason = pathFence?.GetProtectedDescendantReason(child.CanonicalPath, child.Attributes, child.ReparseTag);
-                        if (reason is not null) throw new IOException($"Refused to delete protected descendant '{child.CanonicalPath}': {reason}");
+                        if (reason is not null) throw new UnauthorizedAccessException($"Refused to delete protected descendant '{child.CanonicalPath}': {reason}");
                         if (child.IsDirectory && (child.Attributes & ExecutionNative.FILE_ATTRIBUTE_REPARSE_POINT) == 0)
                         {
-                            stack.Push((child, Directory.EnumerateFileSystemEntries(child.CanonicalPath).GetEnumerator()));
+                            stack.Push((child, Children(child)));
                             child = null!; // Ownership passes to the traversal stack.
                         }
                         else child.Delete();
@@ -652,6 +662,11 @@ public static class SafeFileOperations
 
                 // Dispose enumeration before disposition, but retain the verified directory handle through deletion.
                 current.Children.Dispose();
+                if (pathFence is LiveTreeProtectionFence live)
+                {
+                    var protection = live.CheckRetained(current.Target, ct, refresh: false);
+                    if (!protection.IsAllowed) throw new UnauthorizedAccessException(protection.Reason);
+                }
                 current.Target.Delete();
                 stack.Pop();
                 if (!ReferenceEquals(current.Target, root)) current.Target.Dispose();
@@ -666,6 +681,9 @@ public static class SafeFileOperations
                 if (!ReferenceEquals(frame.Target, root)) frame.Target.Dispose();
             }
         }
+
+        IEnumerator<string> Children(RetainedPathHandle directory) => (pathFence is LiveTreeProtectionFence live
+            ? live.GetDirectoryEntries(directory) : Directory.EnumerateFileSystemEntries(directory.CanonicalPath)).GetEnumerator();
     }
 
     /// <summary>

@@ -103,6 +103,16 @@ public sealed class DiskOutlineAndPartitionPlanTests
     }
 
     [Fact]
+    public void PlannerKeepExportsCompleteMembershipWithoutProtectingSibling()
+    {
+        var unit = Unit("a") with { CompleteMemberPaths = [@"D:\data\a", @"D:\data\omitted"] };
+        var result = Apply(Aggregation(unit), new PartitionDirective(unit.UnitId, PartitionDirectiveKind.SkipKeep, null, null));
+        Assert.Empty(result.Units);
+        Assert.Equal(unit.CompleteMemberPaths, result.PlannerKeepOverlapPaths);
+        Assert.DoesNotContain(@"D:\data\sibling", result.PlannerKeepOverlapPaths);
+    }
+
+    [Fact]
     public void UnknownInvalidAndDuplicateDirectivesCannotDropOmittedUnits()
     {
         var units = new[] { Unit("a"), Unit("b"), Unit("omitted") };

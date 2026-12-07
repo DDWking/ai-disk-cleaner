@@ -1,4 +1,9 @@
+using System.Text.Json.Serialization;
+using AiDiskCleaner.Core.Graph;
+
 namespace AiDiskCleaner.Core.Contracts;
+
+public sealed record CleanupProtectionContext(RulePackEvaluator EffectiveRules, IReadOnlyList<LiveAnchorRecord> ActiveAnchors);
 
 /// <summary>Immutable reviewed target snapshot; execution may only narrow the approved paths.</summary>
 public sealed record SignedCleanupOrder(
@@ -11,6 +16,8 @@ public sealed record SignedCleanupOrder(
     string ActionOptionsJson,
     long EstimatedBytes)
 {
+    [JsonIgnore]
+    public CleanupProtectionContext? ProtectionContext { get; init; }
     private readonly IReadOnlyList<string> _approved = Array.AsReadOnly(ApprovedCanonicalPaths.ToArray());
     private readonly IReadOnlyList<string> _selected = Array.AsReadOnly(SelectedSubsetPaths.ToArray());
     public IReadOnlyList<string> ApprovedCanonicalPaths { get => _approved; init => _approved = Array.AsReadOnly(value.ToArray()); }

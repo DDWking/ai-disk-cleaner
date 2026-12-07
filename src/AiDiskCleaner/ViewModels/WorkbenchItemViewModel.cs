@@ -91,7 +91,8 @@ public sealed record KeptItemViewModel(
     string ReasonText,
     string SourceText,
     bool IsUserPersistedKeep,
-    long ByteSize = 0)
+    long ByteSize = 0,
+    KeepPathScope Scope = KeepPathScope.Subtree)
 {
     public string ActionHintText => IsUserPersistedKeep ? "手动保留" : "系统保护";
     public override string ToString() => $"{DisplayName} {SourceText} {SizeText}";

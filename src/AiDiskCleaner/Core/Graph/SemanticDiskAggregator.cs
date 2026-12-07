@@ -145,7 +145,7 @@ public sealed class SemanticDiskAggregator
                 totalUnknownBytes <= 0 ? 1.0 : (double)directBytes / totalUnknownBytes, computedFloor, rawCount, directCount, overflowCount);
             op.Done($"cards={cards.Count} aiUnits={output.Count}/{rawCount} overflow={overflowMerged} protected={protectedItems.Count}", cards.Count);
             return new SemanticAggregationResult(scanId, accounting, cards, protectedItems, output, active, ghosts,
-                MachineSummary(arenas, volumeSummaries ?? [], accounting, active), rawCount, overflowMerged, coverage);
+                MachineSummary(arenas, volumeSummaries ?? [], accounting, active), rawCount, overflowMerged, coverage, EffectiveRules: _rules);
         }
         catch (OperationCanceledException)
         {
@@ -155,6 +155,57 @@ public sealed class SemanticDiskAggregator
     }
 
     private enum Kind { Hard, Keep, Protected, Cache, Active, ActiveChild, Project, App, Directory, Loose, Stray }
+
+    // Manual Keep can mask discovery; deletion authorization must inspect the original index without that override.
+    internal static bool HasIndependentTreeProtection(ScanArena arena, string path, IReadOnlyList<LiveAnchorRecord> anchors,
+        RulePackEvaluator? effectiveRules = null)
+    {
+        var target = InMemoryVolumeScanService.ResolveNodeByPath(arena, path);
+        if (target is null) return true;
+        var live = LiveAnchorMap.Build(anchors.Where(a => !a.IsGhostRegistry).ToArray());
+        var roots = anchors.Where(a => !a.IsGhostRegistry).SelectMany(a => new[] { a.InstallPath, a.ExecutablePath })
+            .Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!).ToArray();
+        if (new AiDiskCleaner.Core.Agent.WindowsPathOverlapIndex(roots).ContainsOrHasDescendant(path)) return true;
+        var rules = effectiveRules ?? RulePackEvaluator.Default;
+        var namesByParent = new Dictionary<int, HashSet<string>>();
+        int selected = checked((int)target.NodeId);
+        // An ancestor's entity-only rule permits safe children; a subtree rule or hard boundary does not.
+        for (int parent = arena.GetParentNodeIdx(selected); parent >= 0; parent = arena.GetParentNodeIdx(parent))
+            if (Blocked(parent, ancestor: true)) return true;
+        var pending = new Stack<int>();
+        pending.Push(selected);
+        while (pending.TryPop(out int node))
+        {
+            if (Blocked(node, ancestor: false)) return true;
+            for (int child = arena.GetFirstChild(node); child >= 0; child = arena.GetNextSibling(child)) pending.Push(child);
+        }
+        return false;
+
+        bool Blocked(int node, bool ancestor)
+        {
+            string canonical = arena.GetCanonicalPath(node);
+            var guard = UnifiedPathGuard.Default.Evaluate(canonical, arena.GetNodeAttributes(node), arena.GetNodeReparseTag(node));
+            if (guard.Policy is PathGuardPolicy.BlockSubtree or PathGuardPolicy.BlockedReparsePoint or
+                PathGuardPolicy.BlockedCloudPlaceholder or PathGuardPolicy.SpecialManagedBucket ||
+                arena.IsReparsePointNode(node) || arena.IsCloudPlaceholderNode(node) || arena.IsSystemMetaNode(node) || arena.IsQuarantineNode(node)) return true;
+            bool active = live.TryMatchPath(canonical, out _);
+            var match = rules.Evaluate(canonical, Names(arena.GetParentNodeIdx(node)), Names(node),
+                allowDiskMarkerProbe: false, hasVerifiedAppContext: active);
+            if (match is { IsProtectedSubMatch: true } or { EffectiveRiskTier: >= RiskTier.T3ProtectedAsset })
+                return !ancestor || match.IsProtectedSubMatch || match.Rule.SafeSubs is not { Count: > 0 };
+            return !ancestor && active && match is not { IsSafeSubMatch: true } && match is not { DirectDeleteEligible: true };
+        }
+
+        HashSet<string>? Names(int parent)
+        {
+            if (parent < 0) return null;
+            if (namesByParent.TryGetValue(parent, out var cached)) return cached;
+            var names = new HashSet<string>(Paths);
+            for (int child = arena.GetFirstChild(parent); child >= 0; child = arena.GetNextSibling(child)) names.Add(arena.GetNodeName(child));
+            namesByParent.Add(parent, names);
+            return names;
+        }
+    }
 
     // Parts describe namespace ownership. Only the physical winner increments Bytes and FileCount.
     private sealed class Part(Volume volume, int node, string path, Kind kind)
@@ -790,6 +841,7 @@ public sealed class SemanticDiskAggregator
         var ids = new Dictionary<string, string>(Paths);
         var seeds = new Dictionary<string, LogicalEntitySeed>(StringComparer.Ordinal);
         var members = new Dictionary<Group, string[]>();
+        var completeMembers = new Dictionary<Group, string[]>();
         foreach (var group in groups)
         {
             ct.ThrowIfCancellationRequested();
@@ -802,6 +854,7 @@ public sealed class SemanticDiskAggregator
                     if (weights is not null) weights[target.Path] = Math.Max(weights.GetValueOrDefault(target.Path), target.Bytes);
                 }
             foreach (string path in paths) ids[path] = group.Id;
+            if (weights is not null && paths.Count > maxOverflowSamplePaths) completeMembers[group] = paths.ToArray();
             members[group] = weights is null ? paths.ToArray() : weights.OrderByDescending(t => t.Value).ThenBy(t => t.Key, Paths)
                 .Take(maxOverflowSamplePaths).Select(t => t.Key).ToArray();
             if (group.Domain != SemanticUnitDomain.OverflowSummary && group.Parts.FirstOrDefault(p => p.Anchor is not null)?.Anchor is { } anchor)
@@ -861,7 +914,8 @@ public sealed class SemanticDiskAggregator
                 : g.Domain is SemanticUnitDomain.DevEnvAndVirtualDisk or SemanticUnitDomain.UserCustomAndLargeFiles ? EntityLifecycleStatus.StandaloneDataset : EntityLifecycleStatus.OrphanLeftover;
             units.Add(new SemanticUnit(g.Id, g.Zone, g.Domain, name, g.PrimaryPath, members[g],
                 g.Parts.Select(p => p.Volume.Arena.VolumeSerial).Distinct(Paths).OrderBy(s => s, Paths).ToArray(),
-                g.Bytes, exclusive, shared, 0, lifecycle, anchor, edges, dossier, overflow));
+                g.Bytes, exclusive, shared, 0, lifecycle, anchor, edges, dossier, overflow,
+                CompleteMemberPaths: completeMembers.GetValueOrDefault(g)));
         }
         return units;
     }

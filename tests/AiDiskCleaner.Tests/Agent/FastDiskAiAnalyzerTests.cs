@@ -394,6 +394,8 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.Equal(cluster.DisplayName, kept.DisplayName);
         Assert.Equal(cluster.AllocatedBytes, kept.AllocatedBytes);
         Assert.Equal(KeepPathScope.EntityOnly, kept.Scope);
+        Assert.Equal(ReviewTargetIdentity.NormalizeAndSortPaths(cluster.MemberPaths), result.ProtectedSubtreePaths);
+        Assert.Contains(cluster.PrimaryPath, result.ProtectedEntityPaths!);
         Assert.Contains($"共 {memberCount:N0} 处", kept.ReasonProtected);
         Assert.Equal(sibling.UnitId, Assert.Single(result.ApprovedCards).EntityId);
         var events = new List<AgentUiEvent>();
@@ -425,6 +427,36 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.Empty(model.Requests);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverflowFilteringChecksCompleteMembersWithoutExpandingPromptSample(bool blockSample)
+    {
+        const string sampled = @"D:\Projects\sampled", hidden = @"D:\Projects\hidden", remaining = @"D:\Projects\remaining";
+        var unit = Unit(0, SemanticUnitDomain.OverflowSummary, sampled) with
+        {
+            IsOverflowSummary = true, MemberPaths = [sampled], CompleteMemberPaths = [sampled, hidden, remaining],
+        };
+        string blocked = blockSample ? sampled : hidden;
+        var guard = new EntityOnlyGuard(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { blocked });
+        var model = Script(KeepPack);
+
+        var result = await new FastDiskAiAnalyzer(model, pathGuard: guard).AnalyzeAsync(Config, Snapshot(unit), NoArenas, null, default);
+
+        Assert.Empty(result.ApprovedCards);
+        Assert.Contains(blocked, result.ProtectedEntityPaths!);
+        Assert.DoesNotContain(blocked, result.ProtectedSubtreePaths!);
+        Assert.Equal(ReviewTargetIdentity.NormalizeAndSortPaths(unit.CompleteMemberPaths.Where(p => p != blocked)), result.ProtectedSubtreePaths);
+        if (blockSample) Assert.Empty(model.Requests);
+        else
+        {
+            string prompt = Body(Assert.Single(model.Requests));
+            Assert.Contains(sampled, prompt);
+            Assert.DoesNotContain(hidden, prompt);
+            Assert.DoesNotContain(remaining, prompt);
+        }
+    }
+
     [Fact]
     public async Task SummarizedEntityOnlyContainersStillAllowIndependentChildren()
     {
@@ -444,6 +476,24 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
         Assert.Equal(unit.PrimaryPath, kept.CanonicalPath);
         Assert.Equal(KeepPathScope.EntityOnly, kept.Scope);
         Assert.Equal(child.UnitId, Assert.Single(result.ApprovedCards).EntityId);
+    }
+
+    [Fact]
+    public async Task MicroClusterExportsBothRetainedMembersWithoutProtectingUnrelatedSibling()
+    {
+        var cluster = Unit(0, SemanticUnitDomain.MicroOrphanCluster, @"D:\outer\left") with
+        { MemberPaths = [@"D:\outer\left\small", @"D:\outer\left\other"] };
+        var result = await new FastDiskAiAnalyzer(Script(KeepPack)).AnalyzeAsync(Config, Snapshot(cluster), NoArenas, null, default);
+        var summary = Assert.Single(result.KeptItems);
+        Assert.Equal(cluster.PrimaryPath, summary.CanonicalPath);
+        Assert.Equal(KeepPathScope.EntityOnly, summary.Scope);
+        Assert.Equal(ReviewTargetIdentity.NormalizeAndSortPaths(cluster.MemberPaths), result.ProtectedSubtreePaths);
+        var subtrees = new WindowsPathOverlapIndex(result.ProtectedSubtreePaths!);
+        var entities = new WindowsPathOverlapIndex(result.ProtectedEntityPaths!);
+        Assert.All(cluster.MemberPaths, path => Assert.True(subtrees.Overlaps(path)));
+        Assert.True(entities.ContainsOrHasDescendant(cluster.PrimaryPath));
+        Assert.False(subtrees.Overlaps(@"D:\outer\left\unrelated_cache.tmp"));
+        Assert.False(entities.ContainsOrHasDescendant(@"D:\outer\left\unrelated_cache.tmp"));
     }
 
     private sealed class EntityOnlyGuard(IReadOnlySet<string> containers) : IUnifiedPathGuard
@@ -658,9 +708,13 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             Assert.Equal(0, skipped.TotalPacks);
             Assert.Equal(UnifiedTokenUsage.Zero, skipped.TotalUsage);
             Assert.Equal(2, skipped.KeptItems.Count);
+            Assert.DoesNotContain(parent.PrimaryPath, skipped.ProtectedSubtreePaths!);
+            Assert.DoesNotContain(parent.PrimaryPath, skipped.ProtectedEntityPaths!);
             var late = await analyzer.AnalyzeAsync(Config, Snapshot(active), NoArenas, null, default);
             Assert.Empty(late.ApprovedCards);
             Assert.Equal(active.PrimaryPath, Assert.Single(late.KeptItems).CanonicalPath);
+            Assert.Empty(late.ProtectedSubtreePaths!);
+            Assert.Empty(late.ProtectedEntityPaths!);
             Assert.Equal(2, model.Requests.Count);
         }
         finally { SqliteCatalogStore.ClearConnectionPools(); Directory.Delete(temp, true); }
@@ -1275,6 +1329,8 @@ public sealed class FastDiskAiAnalyzerTests(ITestOutputHelper output)
             Assert.Equal(UnifiedTokenUsage.Zero, allKept.TotalUsage);
             Assert.Equal(0, allKept.TotalPacks);
             Assert.Equal(45, allKept.KeptItems.Count);
+            Assert.Empty(allKept.ProtectedSubtreePaths!);
+            Assert.Empty(allKept.ProtectedEntityPaths!);
 
             var partialStore = new SqliteCatalogStore(Path.Combine(tempPartial, "catalog.db"));
             partialStore.InitializeSchema();

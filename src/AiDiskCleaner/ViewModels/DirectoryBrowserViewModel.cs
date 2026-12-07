@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows.Input;
+using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Scan;
 
 namespace AiDiskCleaner.ViewModels;
@@ -32,6 +33,8 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
     private int _currentNodeId = -1;
     private string _currentPath = string.Empty;
     private string _emptyMessage = "未载入扫描结果。";
+    private DirectoryNodeViewModel? _selectedNode;
+    private readonly HashSet<string> _deletedPaths = new(StringComparer.OrdinalIgnoreCase);
 
     public DirectoryBrowserViewModel()
     {
@@ -40,16 +43,25 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
     }
 
     public bool HasArena => _arena is not null;
+    public bool IsShowingArena(ScanArena? arena) => arena is not null && ReferenceEquals(_arena, arena);
     public string CurrentPath => _currentPath;
     public bool CanNavigateUp => _arena is not null && _currentNodeId >= 0 && _arena.GetParentNodeIdx(_currentNodeId) >= 0;
     public ObservableCollection<DirectoryBreadcrumbItem> Breadcrumbs { get; } = [];
     public ObservableCollection<DirectoryNodeViewModel> Children { get; } = [];
+    public DirectoryNodeViewModel? SelectedNode
+    {
+        get => _selectedNode;
+        set => SetProperty(ref _selectedNode, value);
+    }
+    public IReadOnlyCollection<string> DeletedPaths => _deletedPaths;
     public string EmptyMessage => _emptyMessage;
     public ICommand NavigateUpCommand { get; }
     public ICommand NavigateToNodeCommand { get; }
 
-    public void LoadArena(ScanArena? arena, bool arenaEvicted = false)
+    public void LoadArena(ScanArena? arena, bool arenaEvicted = false, IEnumerable<string>? deletedPaths = null)
     {
+        _deletedPaths.Clear();
+        if (deletedPaths is not null) _deletedPaths.UnionWith(deletedPaths);
         _arena = arena;
         _arenaEvicted = arena is null && arenaEvicted;
         _currentNodeId = arena?.RootNodeIdx ?? -1;
@@ -61,7 +73,7 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
 
     public void NavigateToPath(string canonicalPath)
     {
-        if (_arena is null || string.IsNullOrWhiteSpace(canonicalPath)) return;
+        if (_arena is null || string.IsNullOrWhiteSpace(canonicalPath) || IsDeleted(canonicalPath)) return;
         var record = InMemoryVolumeScanService.ResolveNodeByPath(_arena, canonicalPath);
         if (record is null) return;
         _currentNodeId = checked((int)record.NodeId);
@@ -95,6 +107,7 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
 
     private void RefreshCurrentNode()
     {
+        SelectedNode = null;
         Breadcrumbs.Clear();
         Children.Clear();
         if (_arena is null || _currentNodeId < 0)
@@ -162,7 +175,8 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
             });
         }
 
-        var children = InMemoryVolumeScanService.GetChildren(_arena, _currentNodeId, limit: 200);
+        var children = InMemoryVolumeScanService.GetChildren(_arena, _currentNodeId)
+            .Where(child => !IsDeleted(child.CanonicalPath)).Take(200).ToList();
         long parentBytes = Math.Max(0, current.AllocatedBytes);
         long maxSiblingBytes = children.Count == 0 ? 0 : children.Max(static child => Math.Max(0, child.AllocatedBytes));
         foreach (var child in children)
@@ -182,6 +196,17 @@ public sealed class DirectoryBrowserViewModel : ObservableObject
         OnPropertyChanged(nameof(CanNavigateUp));
         ((RelayCommand)NavigateUpCommand).RaiseCanExecuteChanged();
     }
+
+    public void RemoveDeletedPaths(IEnumerable<string> paths)
+    {
+        foreach (string path in paths) _deletedPaths.Add(ReviewTargetIdentity.NormalizeCanonicalPath(path));
+        while (IsDeleted(_currentPath) && CanNavigateUp) NavigateUp();
+        RefreshCurrentNode();
+    }
+
+    private bool IsDeleted(string path) => _deletedPaths.Any(deleted =>
+        path.Equals(deleted, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(deleted.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
 
     private static string TruncateSegmentLabel(string label)
         => label.Length > 18 ? label[..15] + "…" : label;

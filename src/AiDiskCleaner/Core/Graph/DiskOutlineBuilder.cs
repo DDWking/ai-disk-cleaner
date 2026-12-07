@@ -90,7 +90,7 @@ public static class DiskOutlineBuilder
             {
                 case PartitionDirectiveKind.SkipKeep:
                     string reason = string.IsNullOrWhiteSpace(directive.ReasonZh) ? "全局分块规划已标记为保留。" : directive.ReasonZh.Trim();
-                    string[] members = NormalizedPaths(unit.MemberPaths).Distinct(Paths).Order(Paths).ToArray();
+                    string[] members = NormalizedPaths(unit.CompleteMemberPaths ?? unit.MemberPaths).Distinct(Paths).Order(Paths).ToArray();
                     overlap.UnionWith(members);
                     // No wall-clock read in this pure transformation; the consumer can timestamp persistence.
                     if (unit.MemberPaths.Count > 16 || unit.Domain == SemanticUnitDomain.MicroOrphanCluster)

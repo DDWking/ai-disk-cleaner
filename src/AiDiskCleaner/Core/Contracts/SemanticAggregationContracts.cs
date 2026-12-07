@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using AiDiskCleaner.Core.Graph;
 
 namespace AiDiskCleaner.Core.Contracts;
 
@@ -144,7 +145,8 @@ public sealed record SemanticUnit(
     IReadOnlyList<DependencyEdgeRecord> RelatedEdges,
     FolderDossier Dossier,
     bool IsOverflowSummary = false,
-    string? PlannerBatchTag = null);
+    string? PlannerBatchTag = null,
+    IReadOnlyList<string>? CompleteMemberPaths = null);
 
 public enum PartitionDirectiveKind { SkipKeep = 0, InspectUnit = 1, ExpandSubtree = 2, GroupBatch = 3 }
 
@@ -205,7 +207,8 @@ public sealed record SemanticAggregationResult(
     string MachineSummaryBlock1a,
     int RawZone2And3CountBeforeCap,
     int OverflowMergedCount,
-    AggregationCoverageMetrics? Coverage = null);
+    AggregationCoverageMetrics? Coverage = null,
+    RulePackEvaluator? EffectiveRules = null);
 
 /// <summary>
 /// Candidate verdict submitted by an AI exploration pack via commit_verdicts_batch.
@@ -271,7 +274,9 @@ public sealed record FastAiAnalysisResult(
     bool PlannerFellBack = false,
     long PlannerElapsedMs = 0,
     int PlannerSkippedUnits = 0,
-    int PlannerExpandedDirs = 0);
+    int PlannerExpandedDirs = 0,
+    IReadOnlyList<string>? ProtectedSubtreePaths = null,
+    IReadOnlyList<string>? ProtectedEntityPaths = null);
 
 /// <summary>
 /// High-concurrency Chinese AI disk analysis contract (Slice 3).

@@ -1,0 +1,294 @@
+using System.IO;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Execution;
+using AiDiskCleaner.Core.Graph;
+using AiDiskCleaner.Core.Storage;
+using Xunit;
+
+namespace AiDiskCleaner.Tests.Execution;
+
+public sealed class LiveTreeProtectionTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("dsh-live-protection-").FullName;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProtectionAddedAtFinalMutationBoundaryIsRejected(bool permanent)
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        string safe = Path.Combine(target, "safe.tmp"), model = Path.Combine(target, "model.gguf");
+        File.WriteAllText(safe, "safe");
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        var order = Order(target, permanent, RulePackEvaluator.Default);
+        var recycle = new CallbackRecycle(() => File.WriteAllText(model, "model"));
+        var locks = new CallbackLocks(() => { if (permanent) File.WriteAllText(model, "model"); });
+        var executor = new V4CleanupExecutor(catalog, new ExecutionPathFence(), locks, recycle);
+
+        var report = await executor.ExecuteOrdersAsync([order], false, null, default);
+
+        Assert.Equal(CleanupDisposition.SkippedProtected, Assert.Single(report.ItemOutcomes).Disposition);
+        Assert.Equal(permanent ? 0 : 1, recycle.Attempts);
+        Assert.Equal(0, recycle.Completed);
+        Assert.Equal(1, locks.Calls);
+        Assert.Equal("model", File.ReadAllText(model));
+        Assert.Equal("safe", File.ReadAllText(safe));
+        Assert.True(Directory.Exists(target));
+    }
+
+    [Theory]
+    [InlineData("dynamic")]
+    [InlineData("sibling-marker")]
+    [InlineData("child-marker")]
+    [InlineData("anchor")]
+    [InlineData("reparse")]
+    public async Task LiveMetadataEnforcesResolvedRulesMarkersAnchorsAndNoReparse(string kind)
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        string asset = Directory.CreateDirectory(Path.Combine(target, "asset")).FullName;
+        string blob = Path.Combine(asset, "sha256-0123456789");
+        File.WriteAllText(blob, "model");
+        RulePackEvaluator rules = RulePackEvaluator.Default;
+        LiveAnchorRecord[] anchors = [];
+        if (kind == "dynamic")
+        {
+            var packs = new RulePackLoader().LoadFromDirectory(RulePackLoader.ResolveDefaultRulesDirectory()!);
+            rules = new(packs.Packs, [new("OLLAMA_MODELS", "env", asset, "ollama", "fixture")]);
+        }
+        else if (kind.EndsWith("marker", StringComparison.Ordinal))
+        {
+            File.WriteAllText(Path.Combine(kind == "sibling-marker" ? target : asset, "protected.marker"), "marker");
+            rules = new([new("test", "1", null, [new("test.asset", "资产", "test", RiskTier.T3ProtectedAsset,
+                new(PathSegments: ["asset"], NextTo: kind == "sibling-marker" ? ["protected.marker"] : null,
+                    Contains: kind == "child-marker" ? ["protected.marker"] : null))])]);
+        }
+        else if (kind == "anchor")
+            anchors = [new("live", AnchorKind.RunningProcess, "应用", null, null, asset, Path.Combine(asset, "app.exe"), IsRunning: true)];
+        else
+            Directory.CreateSymbolicLink(Path.Combine(target, "link"), asset);
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        var order = Order(target, true, rules) with { ProtectionContext = new(rules, anchors) };
+        var report = await new V4CleanupExecutor(catalog).ExecuteOrdersAsync([order], false, null, default);
+
+        Assert.Equal(CleanupDisposition.SkippedProtected, Assert.Single(report.ItemOutcomes).Disposition);
+        Assert.Equal("model", File.ReadAllText(blob));
+        Assert.True(Directory.Exists(target));
+    }
+
+    [Fact]
+    public async Task RecycleCallbackRereadsLivePersistentKeep()
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        string safe = Path.Combine(target, "safe.tmp");
+        File.WriteAllText(safe, "safe");
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        var recycle = new CallbackRecycle(() =>
+        {
+            using var connection = catalog.OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO user_decisions(path_hash, canonical_path, decision, note, fingerprint, updated_at_utc) VALUES('late-keep', $path, 'Keep', 'late', '', $time)";
+            command.Parameters.AddWithValue("$path", safe);
+            command.Parameters.AddWithValue("$time", DateTimeOffset.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        });
+        var executor = new V4CleanupExecutor(catalog, recycleBinService: recycle);
+        var report = await executor.ExecuteOrdersAsync([Order(target, false, RulePackEvaluator.Default)], false, null, default);
+
+        Assert.Equal(CleanupDisposition.SkippedProtected, Assert.Single(report.ItemOutcomes).Disposition);
+        Assert.Equal(1, recycle.Attempts);
+        Assert.Equal(0, recycle.Completed);
+        Assert.Equal("safe", File.ReadAllText(safe));
+        Assert.True(Directory.Exists(target));
+    }
+
+    [Fact]
+    public void RetainedDeletionRejectsModelCreatedDuringChildDeletion()
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        string safe = Path.Combine(target, "safe.tmp"), model = Path.Combine(target, "model.gguf");
+        File.WriteAllText(safe, "safe");
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        var inner = new CallbackFence(path =>
+        {
+            if (path == safe) File.WriteAllText(model, "late model");
+        });
+        var fence = new LiveTreeProtectionFence(inner, new(RulePackEvaluator.Default, []), catalog);
+        using var retained = RetainedPathHandle.Open(target, deleteAccess: true);
+
+        Assert.Throws<UnauthorizedAccessException>(() => SafeFileOperations.DeleteRetained(retained, default, fence));
+
+        Assert.Equal("late model", File.ReadAllText(model));
+        Assert.True(Directory.Exists(target));
+    }
+
+    [Fact]
+    public void LiveTraversalPinsDirectoriesAndRejectsLateReplacementWithoutPreliminaryWalk()
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        string child = Directory.CreateDirectory(Path.Combine(target, "child")).FullName;
+        string outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
+        string sentinel = Path.Combine(outside, "safe.tmp");
+        File.WriteAllText(sentinel, "outside");
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        bool attemptedReplacement = false;
+        var inner = new CallbackFence(path =>
+        {
+            Assert.DoesNotContain("safe.tmp", path);
+            if (path != target || attemptedReplacement) return;
+            Assert.Throws<IOException>(() => Directory.Move(target, Path.Combine(_root, "moved-root")));
+            attemptedReplacement = true;
+            Directory.Move(child, Path.Combine(target, "old-child"));
+            Directory.CreateSymbolicLink(child, outside);
+        }, rejectPreliminaryWalk: true);
+        var fence = new LiveTreeProtectionFence(inner, new(RulePackEvaluator.Default, []), catalog);
+
+        var result = fence.CheckProtectedDescendants(target, ExecutorAction.RecycleBin);
+
+        Assert.True(attemptedReplacement, result.Reason);
+        Assert.False(result.IsAllowed);
+        Assert.Equal("outside", File.ReadAllText(sentinel));
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(2048)]
+    public void FlatDeletionSharesSiblingEnumerationAndKeepIndex(int fileCount)
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        for (int i = 0; i < fileCount; i++) File.WriteAllText(Path.Combine(target, $"file-{i:D5}.tmp"), "safe");
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        var fence = new LiveTreeProtectionFence(new ExecutionPathFence(), new(RulePackEvaluator.Default, []), catalog);
+
+        SafeFileOperations.SafeDeleteNoReparse(target, default, pathFence: fence, reviewOptions: ReviewTargetIdentity.CaptureOptions([target]));
+
+        Assert.False(Directory.Exists(target));
+        Assert.Equal(1, fence.KeepReadCount);
+        int pathDepth = target.Split(Path.DirectorySeparatorChar).Length;
+        Assert.InRange(fence.DirectoryEnumerationCount, 1, 2 * pathDepth + 3);
+    }
+
+    [Fact]
+    public void WideCacheSubtreeDeletionCachesAncestorRulesWithoutQuadraticReevaluation()
+    {
+        string target = Directory.CreateDirectory(Path.Combine(_root, ".triton", "cache")).FullName;
+        for (int i = 0; i < 64; i++)
+        {
+            string childDir = Directory.CreateDirectory(Path.Combine(target, $"h{i:D4}")).FullName;
+            File.WriteAllText(Path.Combine(childDir, "kernel.bin"), "safe");
+        }
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        var fence = new LiveTreeProtectionFence(new ExecutionPathFence(), new(RulePackEvaluator.Default, []), catalog);
+
+        SafeFileOperations.SafeDeleteNoReparse(target, default, pathFence: fence, reviewOptions: ReviewTargetIdentity.CaptureOptions([target]));
+
+        Assert.False(Directory.Exists(target));
+        Assert.Equal(1, fence.KeepReadCount);
+        int pathDepth = target.Split(Path.DirectorySeparatorChar).Length;
+        Assert.InRange(fence.AncestorRuleEvaluationCount, 1, 2 * pathDepth + 4);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RetainedDeletionUsesSharedSiblingMarkers(bool protectedFile)
+    {
+        string parent = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        string target = Directory.CreateDirectory(Path.Combine(parent, "node_modules")).FullName;
+        File.WriteAllText(Path.Combine(parent, "package.json"), "{}");
+        string payload = Path.Combine(target, "payload.tmp");
+        File.WriteAllText(payload, "payload");
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        var rules = protectedFile
+            ? new RulePackEvaluator([new("test", "1", null, [new("protected-marker", "资产", "test", RiskTier.T3ProtectedAsset,
+                new(PathSegments: ["payload.tmp"], NextTo: ["protected.marker"]))])])
+            : RulePackEvaluator.Default;
+        if (protectedFile) File.WriteAllText(Path.Combine(target, "protected.marker"), "marker");
+        else Assert.Equal(RiskTier.T2ReviewConfirm, rules.Evaluate(target, ["package.json", "node_modules"])!.EffectiveRiskTier);
+        var fence = new LiveTreeProtectionFence(new ExecutionPathFence(), new(rules, []), catalog);
+        using var retained = RetainedPathHandle.Open(target, deleteAccess: true);
+
+        if (protectedFile)
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => SafeFileOperations.DeleteRetained(retained, default, fence));
+            Assert.Equal("payload", File.ReadAllText(payload));
+        }
+        else
+        {
+            SafeFileOperations.DeleteRetained(retained, default, fence);
+            Assert.False(File.Exists(payload));
+        }
+        Assert.Equal(1, fence.KeepReadCount);
+    }
+
+    [Fact]
+    public async Task EntityOnlyRuleAllowsSafeSubtreeWithRealPermanentDeletion()
+    {
+        string app = Directory.CreateDirectory(Path.Combine(_root, "app")).FullName;
+        string cache = Directory.CreateDirectory(Path.Combine(app, "cache")).FullName;
+        string asset = Path.Combine(app, "model.gguf");
+        File.WriteAllText(asset, "model");
+        File.WriteAllText(Path.Combine(cache, "safe.tmp"), "safe");
+        var rules = new RulePackEvaluator([new("test", "1", null, [new("test.app", "应用", "test", RiskTier.T3ProtectedAsset,
+            new(PathSegments: ["app"]), SafeSubs: ["cache"], ProtectSubs: ["*.gguf"], DirectDeleteAllowed: true)])]);
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        var report = await new V4CleanupExecutor(catalog).ExecuteOrdersAsync([Order(cache, true, rules)], false, null, default);
+
+        Assert.Equal(CleanupDisposition.Executed, Assert.Single(report.ItemOutcomes).Disposition);
+        Assert.False(Directory.Exists(cache));
+        Assert.Equal("model", File.ReadAllText(asset));
+    }
+
+    private static SignedCleanupOrder Order(string path, bool permanent, RulePackEvaluator rules) =>
+        new("order", "scan", "tree", permanent ? ExecutorAction.DirectDelete : ExecutorAction.RecycleBin,
+            [path], [path], ReviewTargetIdentity.CaptureOptions([path]), 4) { ProtectionContext = new(rules, []) };
+
+    private sealed class CallbackLocks(Action callback) : ILockDetector
+    {
+        public int Calls { get; private set; }
+        public LockCheckResult CheckLocks(string canonicalPath, CancellationToken ct = default)
+        {
+            Calls++;
+            callback();
+            return LockCheckResult.Unlocked;
+        }
+    }
+
+    private sealed class CallbackFence(Action<string> callback, bool rejectPreliminaryWalk = false) : IExecutionPathFence
+    {
+        private readonly ExecutionPathFence _inner = new();
+        public PathFenceResult Evaluate(string path, ExecutorAction action) => _inner.Evaluate(path, action);
+        public PathFenceResult CheckAncestorsOnly(string path) => _inner.CheckAncestorsOnly(path);
+        public PathFenceResult CheckProtectedDescendants(string path, ExecutorAction action, CancellationToken ct = default) =>
+            rejectPreliminaryWalk ? throw new InvalidOperationException("Unpinned traversal must not run.") : _inner.CheckProtectedDescendants(path, action, ct);
+        public string? GetProtectedDescendantReason(string path, uint attributes, uint tag)
+        {
+            callback(path);
+            return _inner.GetProtectedDescendantReason(path, attributes, tag);
+        }
+    }
+
+    private sealed class CallbackRecycle(Action callback) : IRecycleBinService
+    {
+        public int Attempts { get; private set; }
+        public int Completed { get; private set; }
+        public void SendToRecycleBin(string canonicalPath, Action<string>? preDeleteVerify = null)
+        {
+            Attempts++;
+            callback();
+            preDeleteVerify!(canonicalPath);
+            Completed++;
+            Directory.Delete(canonicalPath, true);
+        }
+    }
+
+    public void Dispose()
+    {
+        SqliteCatalogStore.ClearConnectionPools();
+        Directory.Delete(_root, true);
+    }
+}

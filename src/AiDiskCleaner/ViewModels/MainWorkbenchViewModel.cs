@@ -25,6 +25,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IReadOnlySet<string>, CancellationToken, Task<SemanticAggregationResult>> _aggregateAsync;
     private readonly IFastDiskAiAnalyzer _aiAnalyzer;
     private readonly IV4CleanupExecutor _cleanupExecutor;
+    private readonly IExecutionPathFence _pathFence;
+    private string? _directoryNodeBlockReason;
     private readonly SqliteCatalogStore _catalogStore;
     private readonly V4ModelConfigStore _modelConfigStore;
     private readonly IUiDispatcher _dispatcher;
@@ -52,13 +54,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private string _scanId = string.Empty;
     private SemanticAggregationResult? _lastAggregation;
     private ScanArena? _lastArena;
+    private IReadOnlyList<string> _aiProtectedSubtreePaths = [];
+    private IReadOnlyList<string> _aiProtectedEntityPaths = [];
     private VolumeReconciliation? _lastVolumeReconciliation;
 
     private DriveOptionItem? _selectedDrive;
     private WorkbenchItemViewModel? _selectedItem;
     private KeptItemViewModel? _selectedKeptItem;
     private CleanFilterTab _activeFilter;
-    private KeptSubFilter _keptFilterMode;
+    private KeptSubFilter _keptFilterMode = KeptSubFilter.UserManual;
     private CleanSortMode _sortMode = CleanSortMode.SizeDesc;
     private RightInspectorMode _rightMode;
     private PrimaryViewTab _activePrimaryTab;
@@ -106,6 +110,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     private IReadOnlyList<SignedCleanupOrder>? _pendingConfirmOrders;
     private IReadOnlyList<string>? _pendingConfirmCardIds;
     private string? _pendingConfirmScanId;
+    private bool _pendingConfirmIsDirectoryNode;
 
     public MainWorkbenchViewModel() : this(CreateProductionServices()) { }
 
@@ -140,13 +145,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         string? logDirectoryPath = null,
         Action? evictCachedArenas = null,
         Action? openRecycleBin = null,
-        Action? exitApplication = null)
+        Action? exitApplication = null,
+        IExecutionPathFence? pathFence = null)
     {
         _scanAsync = scanAsync ?? throw new ArgumentNullException(nameof(scanAsync));
         _collectAnchorsAsync = collectAnchorsAsync ?? throw new ArgumentNullException(nameof(collectAnchorsAsync));
         _aggregateAsync = aggregateAsync ?? throw new ArgumentNullException(nameof(aggregateAsync));
         _aiAnalyzer = aiAnalyzer ?? throw new ArgumentNullException(nameof(aiAnalyzer));
         _cleanupExecutor = cleanupExecutor ?? throw new ArgumentNullException(nameof(cleanupExecutor));
+        _pathFence = pathFence ?? new ExecutionPathFence();
         _catalogStore = catalogStore ?? throw new ArgumentNullException(nameof(catalogStore));
         _modelConfigStore = modelConfigStore ?? throw new ArgumentNullException(nameof(modelConfigStore));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
@@ -165,6 +172,11 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IsElevationPromptOpen = !IsElevated;
 
         DirectoryBrowser = new DirectoryBrowserViewModel();
+        DirectoryBrowser.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(DirectoryBrowser.SelectedNode)) return;
+            RefreshDirectoryNodeProtection();
+        };
         ModelSettings = new ModelSettingsViewModel(_modelConfigStore, llmClient, _dispatcher, _getIsDarkTheme, _applyTheme);
         ModelSettings.SavedSuccessfully += () =>
         {
@@ -182,6 +194,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         CancelAiAnalysisCommand = new RelayCommand(CancelAiAnalysis, () => IsAiAnalyzing);
         SetFilterCommand = new RelayCommand<object?>(SetFilter);
         SetKeptSubFilterCommand = new RelayCommand<object?>(SetKeptSubFilter);
+        ToggleSystemProtectedInKeptCommand = new RelayCommand(() => ShowSystemProtectedInKept = !ShowSystemProtectedInKept);
         ToggleSortModeCommand = new RelayCommand(ToggleSortMode);
         ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
         SetPrimaryTabCommand = new RelayCommand<object?>(SetPrimaryTab);
@@ -190,8 +203,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ClearSelectionCommand = new RelayCommand(ClearSelection, () => SelectedCount > 0);
         ToggleSelectAllFilteredCommand = new RelayCommand(ToggleSelectAllFiltered, () => FilteredItems.Count > 0 && !IsScanning && !IsExecutingCleanup);
         RequestCleanupCommand = new RelayCommand(RequestCleanup, () => CanExecuteCleanup);
-        ConfirmCleanupCommand = new AsyncRelayCommand(ConfirmCleanupAsync, () => IsConfirmDialogOpen && CanExecuteCleanup);
-        CancelConfirmCommand = new RelayCommand(() => IsConfirmDialogOpen = false, () => IsConfirmDialogOpen);
+        RequestRecycleDirectoryNodeCommand = new RelayCommand(RequestRecycleDirectoryNode, () => CanRecycleDirectoryNode);
+        ConfirmCleanupCommand = new AsyncRelayCommand(ConfirmCleanupAsync, () => IsConfirmDialogOpen && _pendingConfirmOrders is { Count: > 0 } && !IsBusy);
+        CancelConfirmCommand = new RelayCommand(InvalidatePendingConfirmation, () => IsConfirmDialogOpen);
         DismissBannerCommand = new RelayCommand(() => LastCleanupBanner = null, () => HasCleanupBanner);
         OpenRecycleBinCommand = new RelayCommand(openRecycleBin ?? (() =>
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "shell:RecycleBinFolder")
@@ -273,10 +287,19 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         private set
         {
             if (!SetProperty(ref _keptFilterMode, value)) return;
+            OnPropertyChanged(nameof(ShowSystemProtectedInKept));
+            OnPropertyChanged(nameof(SystemProtectedToggleText));
             _keptDirty = true;
             RefreshFilteredItems();
         }
     }
+
+    public bool ShowSystemProtectedInKept
+    {
+        get => KeptFilterMode == KeptSubFilter.All;
+        set => KeptFilterMode = value ? KeptSubFilter.All : KeptSubFilter.UserManual;
+    }
+    public string SystemProtectedToggleText => $"{(ShowSystemProtectedInKept ? "隐藏" : "显示")}系统保护项 ({KeptSystemCount})";
 
     public CleanSortMode SortMode
     {
@@ -399,7 +422,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public string AllTabLabel => $"全部 {AllCount}";
     public string SafeTabLabel => $"安全清理 {SafeCount}";
     public string ReviewTabLabel => $"待确认 {ReviewCount}";
-    public string KeptTabLabel => $"已保留 {KeptCount}";
+    public string KeptTabLabel => $"已保留 {KeptManualCount}";
     public string KeptAllSubLabel => $"全部 {KeptCount}";
     public string KeptManualSubLabel => $"手动保留 {KeptManualCount}";
     public string KeptSystemSubLabel => $"系统保护 {KeptSystemCount}";
@@ -424,8 +447,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ? "未选择项目。"
         : $"已选择 {SelectedCount} 项，预计可释放 {FormatSizeHelper.FormatBytes(SelectedTotalBytes)}。";
     public string PrimaryCleanupButtonText => SelectedCount == 0
-        ? "执行清理"
-        : $"执行清理 ({SelectedCount} 项 · {FormatSizeHelper.FormatBytes(SelectedTotalBytes)})";
+        ? "移入回收站"
+        : $"移入回收站 ({SelectedCount} 项 · {FormatSizeHelper.FormatBytes(SelectedTotalBytes)})";
 
     public bool? IsAllFilteredSelected
     {
@@ -455,9 +478,11 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public string EmptyListMessage => IsScanning
         ? "正在扫描并构建磁盘目录索引…"
         : IsKeptTabActive
-            ? (!string.IsNullOrWhiteSpace(SearchQuery) || KeptFilterMode != KeptSubFilter.All
+            ? (!string.IsNullOrWhiteSpace(SearchQuery)
                 ? "没有符合当前筛选条件的保留项目。"
-                : "暂无保留项目。")
+                : KeptManualCount == 0 && !ShowSystemProtectedInKept
+                    ? KeptSystemCount > 0 ? "暂无手动保留项目，可点击「显示系统保护项」查看自动保护的位置。" : "暂无手动保留项目。"
+                    : "暂无保留项目。")
             : _items.Count == 0
                 ? (IsAiAnalyzing ? "本地规则无直接匹配项，正在等待 AI 深度分析结果…" : "扫描后将在此显示可处理项目。")
                 : "没有符合当前筛选条件的项目。";
@@ -505,7 +530,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     public bool IsElevated { get; }
     public string PrivilegeDetailText => IsElevated
-        ? "当前已以管理员身份运行，支持 $MFT 高速索引与完整系统路径检测。"
+        ? "当前已以管理员身份运行，支持磁盘文件索引加速与完整系统路径检测。"
         : "磁盘索引分析需要管理员权限，请以管理员身份重新启动。";
     private string? _elevationErrorText;
     public string? ElevationErrorText { get => _elevationErrorText; private set => SetProperty(ref _elevationErrorText, value); }
@@ -541,6 +566,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public ICommand CancelAiAnalysisCommand { get; }
     public ICommand SetFilterCommand { get; }
     public ICommand SetKeptSubFilterCommand { get; }
+    public ICommand ToggleSystemProtectedInKeptCommand { get; }
     public ICommand ToggleSortModeCommand { get; }
     public ICommand ClearSearchCommand { get; }
     public ICommand SetPrimaryTabCommand { get; }
@@ -549,6 +575,12 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
     public ICommand ClearSelectionCommand { get; }
     public ICommand ToggleSelectAllFilteredCommand { get; }
     public ICommand RequestCleanupCommand { get; }
+    public ICommand RequestRecycleDirectoryNodeCommand { get; }
+    public bool CanRecycleDirectoryNode => DirectoryBrowser.SelectedNode is not null &&
+        _directoryNodeBlockReason is null && !IsBusy && !string.IsNullOrEmpty(_scanId);
+    public string DirectoryNodeRecycleHint => DirectoryBrowser.SelectedNode is null
+        ? "选择一个文件或目录以查看操作。"
+        : _directoryNodeBlockReason ?? "移入 Windows 回收站后可还原。";
     public ICommand ConfirmCleanupCommand { get; }
     public ICommand CancelConfirmCommand { get; }
     public ICommand DismissBannerCommand { get; }
@@ -624,6 +656,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         ActiveProgressText = "正在校验磁盘并读取索引…";
         InvalidatePendingConfirmation();
         AiProgressText = string.Empty;
+        KeptFilterMode = KeptSubFilter.UserManual;
         WarningBannerText = null;
         StatusHeadline = $"正在扫描 {drive.DisplayLabel}";
         _lastArena = null;
@@ -654,7 +687,6 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
             var scan = await _scanAsync(drive.RootPath, progress, cts.Token);
             if (!IsCurrent(generation)) return;
-            DirectoryBrowser.LoadArena(scan.Arena);
 
             ActiveProgressText = "正在收集系统与进程锚点…";
             var anchors = await _collectAnchorsAsync(cts.Token);
@@ -671,6 +703,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             _lastAggregation = aggregation;
             _lastArena = scan.Arena;
             _lastVolumeReconciliation = scan.Snapshot.Reconciliation;
+            _aiProtectedSubtreePaths = [];
+            _aiProtectedEntityPaths = [];
+            DirectoryBrowser.LoadArena(scan.Arena);
 
             _items.Clear();
             foreach (var card in aggregation.OfflineT1Cards)
@@ -836,13 +871,15 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             ct.ThrowIfCancellationRequested();
             if (!IsCurrentAi(scanGeneration, aiGeneration)) return;
             MergeKeptItems(aggregation.ProtectedItems.Concat(result.KeptItems), keeps, resetScanDerived: true, notifyCounts: false);
+            _aiProtectedSubtreePaths = result.ProtectedSubtreePaths?.ToArray() ?? [];
+            _aiProtectedEntityPaths = result.ProtectedEntityPaths?.ToArray() ?? [];
             RecalculateStorageBar();
             OnCountsChanged();
             AutoSelectFirstIfNeeded();
             if (mutated) InvalidatePendingConfirmation();
             AiProgressText = result.CompletedPacks == 0 && result.ApprovedCards.Count == 0
                 ? "当前磁盘没有需要 AI 复核的候选项目。"
-                : $"已完成 {result.CompletedPacks} 批次 AI 复核。";
+                : $"AI 复核完成：已完成 {result.CompletedPacks} 批，新增 {result.ApprovedCards.Count} 项可处理结果。";
         }
         finally
         {
@@ -888,7 +925,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
                 }
                 IsProgressIndeterminate = false;
                 ProgressPercent = Math.Clamp(p.CompletedEntities * 100.0 / p.TotalEntities, 0.0, 100.0);
-                ActiveProgressText = $"AI 深度分析中 · 已复核 {p.CompletedEntities}/{p.TotalEntities} 项 ({ProgressPercent:0}%)";
+                ActiveProgressText = $"已完成 {p.CompletedPartitions}/{p.TotalPartitions} 批 · 结果将实时补充";
                 break;
             case AgentUiEventKind.SessionWarning:
                 WarningBannerText = "部分候选项目未能完成 AI 复核，尚未确认的项目不会执行。";
@@ -898,27 +935,16 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private string FormatCandidateSummary(SemanticAggregationResult aggregation)
     {
-        if (!IsModelConfigured) return "未配置模型，已显示本地规则结果；目录浏览仍可使用。";
-        if (aggregation.AiUnits.Count == 0) return "本地规则已全面覆盖，当前没有额外 AI 候选项目。";
-        if (aggregation.Coverage is { } cov)
-        {
-            string pct = Math.Clamp(cov.DirectCoverageRatio * 100.0, 0.0, 100.0)
-                .ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            if (aggregation.OverflowMergedCount > 0 && cov.OverflowBytes > 0)
-            {
-                return $"另有 {cov.DirectUnitCount} 个候选单元（覆盖 {pct}% 未知占用），剩余 {aggregation.OverflowMergedCount:N0} 个零散小项共 {FormatSizeHelper.FormatBytes(cov.OverflowBytes)}，可点击「AI 深度分析」进行复核。";
-            }
-            if (aggregation.OverflowMergedCount > 0)
-            {
-                return $"另有 {cov.DirectUnitCount} 个候选单元（覆盖 {pct}% 未知占用），剩余 {aggregation.OverflowMergedCount:N0} 个零散小项，可点击「AI 深度分析」进行复核。";
-            }
-            return $"另有 {cov.DirectUnitCount} 个候选单元（已 {pct}% 覆盖未知占用），可点击「AI 深度分析」进行复核。";
-        }
-        return $"另有 {aggregation.AiUnits.Count} 个候选单元，可点击「AI 深度分析」进行复核。";
+        string local = $"本地规则已完成 {AllCount} 项识别";
+        if (aggregation.AiUnits.Count == 0) return $"{local}，无额外待研判目录。";
+        return IsModelConfigured
+            ? $"{local}；还有 {aggregation.AiUnits.Count} 项未知目录可点击「AI 深度分析」深度研判。"
+            : $"{local}；如需深入研判 {aggregation.AiUnits.Count} 项未知目录，请先配置 AI 模型。";
     }
 
     private bool AddCardCore(DecisionCardV2 card)
     {
+        if (card.TargetPaths.Any(path => PersistentKeepPolicy.FindOverlap(DirectoryBrowser.DeletedPaths, path) is not null)) return false;
         if (_items.Any(item => string.Equals(item.CardId, card.CardId, StringComparison.Ordinal))) return false;
         _items.Add(new WorkbenchItemViewModel(card, OnItemSelectionChanged));
         return true;
@@ -969,7 +995,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         {
             merged[item.CanonicalPath] = new KeptItemViewModel(item.CanonicalPath, item.DisplayName,
                 FormatSizeHelper.FormatBytes(item.AllocatedBytes), item.ReasonProtected, item.SourceJudge,
-                persistedPaths.Contains(NormalizePathSafe(item.CanonicalPath)), item.AllocatedBytes);
+                persistedPaths.Contains(NormalizePathSafe(item.CanonicalPath)), item.AllocatedBytes, item.Scope);
         }
         foreach (var row in ReadPersistedKeeps())
         {
@@ -1047,6 +1073,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
 
         _scanId = string.Empty;
+        KeptFilterMode = KeptSubFilter.UserManual;
         _lastAggregation = null;
         _lastArena = null;
         _lastVolumeReconciliation = null;
@@ -1098,7 +1125,9 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             _items.Select(static i => i.Card).ToArray(),
             _keptItems.ToArray(),
             StatusHeadline,
-            AiProgressText);
+            AiProgressText,
+            KeptFilterMode,
+            DirectoryBrowser.DeletedPaths.ToArray(), _aiProtectedSubtreePaths, _aiProtectedEntityPaths);
     }
 
     private void RestoreDriveSession(DriveScanSession session)
@@ -1107,7 +1136,10 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _lastArena = session.Arena;
         _lastAggregation = session.Aggregation;
         _lastVolumeReconciliation = session.Reconciliation;
-        DirectoryBrowser.LoadArena(session.Arena, arenaEvicted: session.Arena is null);
+        _aiProtectedSubtreePaths = session.AiProtectedSubtreePaths;
+        _aiProtectedEntityPaths = session.AiProtectedEntityPaths;
+        DirectoryBrowser.LoadArena(session.Arena, arenaEvicted: session.Arena is null, deletedPaths: session.DeletedPaths);
+        KeptFilterMode = session.KeptFilterMode;
 
         _items.Clear();
         foreach (var card in session.Cards)
@@ -1223,16 +1255,124 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         if (item is not null) item.IsSelected = !item.IsSelected;
     }
 
+    private void RefreshDirectoryNodeProtection()
+    {
+        _directoryNodeBlockReason = GetDirectoryNodeBlockReason(DirectoryBrowser.SelectedNode);
+        OnPropertyChanged(nameof(CanRecycleDirectoryNode));
+        OnPropertyChanged(nameof(DirectoryNodeRecycleHint));
+        ((RelayCommand)RequestRecycleDirectoryNodeCommand).RaiseCanExecuteChanged();
+    }
+
+    private string? GetDirectoryNodeBlockReason(DirectoryNodeViewModel? node)
+    {
+        if (!HasAuthoritativeDirectoryScan) return "当前扫描未完成，请完成扫描后再清理。";
+        if (node is null) return "请先选择文件或目录。";
+        try
+        {
+            var protectedPaths = (_lastAggregation?.ProtectedItems ?? [])
+                .Where(static item => item.SourceJudge != "用户保留记录")
+                .Select(static item => (item.CanonicalPath, item.Scope))
+                .Concat(_keptItems.Where(static item => !item.IsUserPersistedKeep && item.SourceText != "用户保留记录")
+                    .Select(static item => (item.CanonicalPath, item.Scope))).ToArray();
+            var subtrees = new WindowsPathOverlapIndex(protectedPaths
+                .Where(static item => item.Scope == KeepPathScope.Subtree).Select(static item => item.CanonicalPath).Concat(_aiProtectedSubtreePaths));
+            var entities = new WindowsPathOverlapIndex(protectedPaths
+                .Where(static item => item.Scope == KeepPathScope.EntityOnly).Select(static item => item.CanonicalPath).Concat(_aiProtectedEntityPaths));
+            if (subtrees.Overlaps(node.CanonicalPath) || entities.ContainsOrHasDescendant(node.CanonicalPath))
+                return "该路径或其子项受安全规则保护，已阻止清理。";
+            var guard = UnifiedPathGuard.Default.Evaluate(node.CanonicalPath);
+            if (guard.Policy == PathGuardPolicy.BlockSubtree || !guard.CanRecycle || guard.MinimumRiskTier >= RiskTier.T3ProtectedAsset)
+                return "此位置受系统保护，不能移入回收站。";
+            var fence = _pathFence.Evaluate(node.CanonicalPath, ExecutorAction.RecycleBin);
+            if (!fence.IsAllowed) return "路径保护已阻止此操作。";
+            if (!Directory.Exists(fence.CanonicalPath) && !File.Exists(fence.CanonicalPath))
+                return "此位置已不存在或无法访问，请重新扫描。";
+            if (PersistentKeepPolicy.FindOverlap(ReadPersistentKeepPaths(), fence.CanonicalPath) is not null)
+                return "此位置或其子项已被手动保留，请先取消保留。";
+            if (SemanticDiskAggregator.HasIndependentTreeProtection(_lastArena!, node.CanonicalPath, _lastAggregation!.ActiveAnchors,
+                _lastAggregation.EffectiveRules))
+                return "该路径或其子项受安全规则或在用应用保护，已阻止清理。";
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return "无法核对路径保护状态，请重新扫描。";
+        }
+    }
+
+    private void RequestRecycleDirectoryNode()
+    {
+        if (IsBusy || !HasAuthoritativeDirectoryScan) return;
+        InvalidatePendingConfirmation();
+        RefreshDirectoryNodeProtection();
+        if (!CanRecycleDirectoryNode || DirectoryBrowser.SelectedNode is not { } node) return;
+        try
+        {
+            var fence = _pathFence.Evaluate(node.CanonicalPath, ExecutorAction.RecycleBin);
+            string canonical = fence.CanonicalPath;
+            if (!fence.IsAllowed || (!Directory.Exists(canonical) && !File.Exists(canonical)))
+            {
+                RefreshDirectoryNodeProtection();
+                return;
+            }
+            string options = ReviewTargetIdentity.CaptureOptions([canonical]);
+            if (!ReviewTargetIdentity.VerifyTarget(options, canonical))
+            {
+                WarningBannerText = "无法记录目标身份，请重新扫描后重试。";
+                return;
+            }
+            RefreshDirectoryNodeProtection();
+            if (!CanRecycleDirectoryNode) return;
+            var protection = new CleanupProtectionContext(_lastAggregation!.EffectiveRules ?? RulePackEvaluator.Default,
+                _lastAggregation.ActiveAnchors.ToArray());
+            var live = new LiveTreeProtectionFence(_pathFence, protection, _catalogStore)
+                .CheckProtectedDescendants(canonical, ExecutorAction.RecycleBin);
+            if (!live.IsAllowed)
+            {
+                _directoryNodeBlockReason = "实时安全规则保护已阻止清理：" + live.Reason;
+                WarningBannerText = _directoryNodeBlockReason;
+                OnPropertyChanged(nameof(CanRecycleDirectoryNode));
+                OnPropertyChanged(nameof(DirectoryNodeRecycleHint));
+                ((RelayCommand)RequestRecycleDirectoryNodeCommand).RaiseCanExecuteChanged();
+                return;
+            }
+            string cardId = "tree:" + canonical;
+            _pendingConfirmOrders = [new SignedCleanupOrder(Guid.NewGuid().ToString("N"), _scanId, cardId,
+                ExecutorAction.RecycleBin, [canonical], [canonical], options, node.AllocatedBytes) { ProtectionContext = protection }];
+            _pendingConfirmCardIds = [cardId];
+            _pendingConfirmScanId = _scanId;
+            _pendingConfirmIsDirectoryNode = true;
+            BypassRecycleBinPermanentDelete = false;
+            PendingConfirmSummary = new CleanupConfirmSummary(1, 0, 1, 0, node.AllocatedBytes, [node.Name],
+                "即将处理 1 项内容", "将移入 Windows 回收站，可随时在回收站中还原", node.SizeText,
+                "安全清理 0 项 · 0 B", $"待确认 1 项 · {node.SizeText}",
+                [new CleanupConfirmItem(node.Name, canonical, "手动选择", node.SizeText, false)]);
+            IsConfirmDialogOpen = true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            WarningBannerText = "无法核对目标身份，请重新扫描后重试。";
+        }
+    }
+
+    private bool HasAuthoritativeDirectoryScan => _lastArena is not null && _lastAggregation is not null &&
+        !string.IsNullOrEmpty(_scanId) && string.Equals(_scanId, _lastAggregation.ScanId, StringComparison.Ordinal) &&
+        DirectoryBrowser.IsShowingArena(_lastArena);
+
     private void RequestCleanup()
     {
         var selected = _items.Where(static item => item.IsSelected).ToArray();
         if (selected.Length == 0 || string.IsNullOrEmpty(_scanId)) return;
+        _pendingConfirmIsDirectoryNode = false;
         BypassRecycleBinPermanentDelete = false;
+        var protection = new CleanupProtectionContext(_lastAggregation?.EffectiveRules ?? RulePackEvaluator.Default,
+            _lastAggregation?.ActiveAnchors.ToArray() ?? []);
         var orders = selected.Select(item => new SignedCleanupOrder(
             Guid.NewGuid().ToString("N"), item.Card.ScanId, item.Card.CardId,
             ExecutorAction.RecycleBin, item.Card.TargetPaths, item.Card.TargetPaths,
             item.Card.ActionOptionsJson,
-            item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes)).ToArray();
+            item.Card.ExclusiveFreeableBytes ?? item.Card.TotalAllocatedBytes) { ProtectionContext = protection }).ToArray();
         _pendingConfirmOrders = orders;
         _pendingConfirmCardIds = selected.Select(static item => item.CardId).ToArray();
         _pendingConfirmScanId = _scanId;
@@ -1278,6 +1418,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }).ToArray();
         var cardIds = _pendingConfirmCardIds;
         var expectedScanId = _pendingConfirmScanId;
+        bool isDirectoryNode = _pendingConfirmIsDirectoryNode;
         InvalidatePendingConfirmation();
         if (orders is null || orders.Length == 0 || cardIds is null || string.IsNullOrEmpty(_scanId)
             || !string.Equals(expectedScanId, _scanId, StringComparison.Ordinal))
@@ -1310,8 +1451,17 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
             }
 
             foreach (var id in removed) RemoveCardCore(id);
+            var deletedPaths = report.ItemOutcomes
+                .Where(static outcome => outcome.Disposition == CleanupDisposition.Executed &&
+                    outcome.Action is ExecutorAction.RecycleBin or ExecutorAction.DirectDelete)
+                .Select(static outcome => outcome.CanonicalPath).ToArray();
+            if (deletedPaths.Length > 0) DirectoryBrowser.RemoveDeletedPaths(deletedPaths);
+            // Overlapping cards contain stale size/identity evidence and must be reviewed again.
+            foreach (var item in _items.Where(item => item.TargetPaths.Any(path =>
+                PersistentKeepPolicy.FindOverlap(deletedPaths, path) is not null)).ToArray())
+                RemoveCardCore(item.CardId);
             LastCleanupBanner = BuildCleanupBanner(report);
-            ClearSelection();
+            if (!isDirectoryNode) ClearSelection();
             RecalculateStorageBar();
             OnCountsChanged();
             AutoSelectFirstIfNeeded();
@@ -1339,6 +1489,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         _pendingConfirmOrders = null;
         _pendingConfirmCardIds = null;
         _pendingConfirmScanId = null;
+        _pendingConfirmIsDirectoryNode = false;
         PendingConfirmSummary = null;
         if (IsConfirmDialogOpen) IsConfirmDialogOpen = false;
     }
@@ -1690,6 +1841,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private void OnCountsChanged()
     {
+        RefreshDirectoryNodeProtection();
         OnPropertyChanged(nameof(AllCount));
         OnPropertyChanged(nameof(SafeCount));
         OnPropertyChanged(nameof(ReviewCount));
@@ -1703,6 +1855,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(KeptAllSubLabel));
         OnPropertyChanged(nameof(KeptManualSubLabel));
         OnPropertyChanged(nameof(KeptSystemSubLabel));
+        OnPropertyChanged(nameof(SystemProtectedToggleText));
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(SelectedTotalBytes));
         OnPropertyChanged(nameof(SelectedSummaryText));
@@ -1728,6 +1881,8 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     private void RaiseCommands()
     {
+        OnPropertyChanged(nameof(CanRecycleDirectoryNode));
+        ((RelayCommand)RequestRecycleDirectoryNodeCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)StartScanCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)StartAiAnalysisCommand).RaiseCanExecuteChanged();
         ((RelayCommand<object?>)SelectDriveCommand).RaiseCanExecuteChanged();
@@ -1819,7 +1974,11 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         IReadOnlyList<DecisionCardV2> Cards,
         IReadOnlyList<KeptItemViewModel> KeptItems,
         string StatusHeadline,
-        string AiProgressText);
+        string AiProgressText,
+        KeptSubFilter KeptFilterMode,
+        IReadOnlyList<string> DeletedPaths,
+        IReadOnlyList<string> AiProtectedSubtreePaths,
+        IReadOnlyList<string> AiProtectedEntityPaths);
 
     private sealed record ProductionServices(
         Func<string, IProgress<string>?, CancellationToken, Task<InMemoryVolumeScanResult>> ScanAsync,

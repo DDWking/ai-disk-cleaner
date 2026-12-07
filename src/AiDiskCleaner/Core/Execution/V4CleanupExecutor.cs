@@ -64,6 +64,8 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         {
             ApprovedCanonicalPaths = Array.AsReadOnly(order.ApprovedCanonicalPaths.ToArray()),
             SelectedSubsetPaths = Array.AsReadOnly(order.SelectedSubsetPaths.ToArray()),
+            ProtectionContext = order.ProtectionContext is { } context
+                ? context with { ActiveAnchors = Array.AsReadOnly(context.ActiveAnchors.ToArray()) } : null,
         }).ToArray();
         using var op = AppLog.Begin("Cleanup");
         op.Stage("start", $"dryRun={dryRunOnly} orders={orders.Count}", orders.Count);
@@ -167,9 +169,11 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
         List<CleanupItemOutcome> outcomes, CancellationToken ct)
     {
         long bytes = 0;
+        IExecutionPathFence pathFence = order.ProtectionContext is { } context
+            ? new LiveTreeProtectionFence(_pathFence, context, _catalogStore) : _pathFence;
         try
         {
-            var fence = _pathFence.Evaluate(path, order.Action);
+            var fence = pathFence.Evaluate(path, order.Action);
             if (!fence.IsAllowed)
             {
                 Finish(CleanupDisposition.SkippedProtected, "路径保护已阻止：" + fence.Reason);
@@ -178,14 +182,16 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             var canonical = fence.CanonicalPath;
             if (!ExecutionNative.TryGetAttributes(canonical, out var attrs, out var error))
             {
-                Finish(error is ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND
+                Finish(error is ExecutionNative.ERROR_FILE_NOT_FOUND or ExecutionNative.ERROR_PATH_NOT_FOUND or ExecutionNative.ERROR_ACCESS_DENIED
                     ? CleanupDisposition.SkippedProtected : CleanupDisposition.FailedIoError,
-                    $"无法访问已确认的目标，请重新扫描。(Win32 {error})");
+                    error == ExecutionNative.ERROR_ACCESS_DENIED
+                        ? "目标受访问权限保护，已跳过。(Win32 5)"
+                        : $"无法访问已确认的目标，请重新扫描。(Win32 {error})");
                 return;
             }
-            if ((attrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0)
+            if ((attrs & ExecutionNative.FILE_ATTRIBUTE_DIRECTORY) != 0 || pathFence is LiveTreeProtectionFence)
             {
-                var descendant = _pathFence.CheckProtectedDescendants(canonical, order.Action, ct);
+                var descendant = pathFence.CheckProtectedDescendants(canonical, order.Action, ct);
                 if (!descendant.IsAllowed)
                 {
                     Finish(CleanupDisposition.SkippedProtected, "子目录保护已阻止：" + descendant.Reason);
@@ -215,7 +221,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
             {
                 if (!TryRecordMutationIntent(outcomes, transactionId, order, canonical, bytes)) return;
                 // SafeDeleteNoReparse retains and rechecks the reviewed handle through deletion.
-                SafeFileOperations.SafeDeleteNoReparse(canonical, ct, _pathFence, order.ActionOptionsJson);
+                SafeFileOperations.SafeDeleteNoReparse(canonical, ct, pathFence, order.ActionOptionsJson);
                 Finish(CleanupDisposition.Executed, "已永久删除。");
             }
             else
@@ -223,6 +229,7 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                 // IFileOperation is path-based; NTFS cannot move an open directory handle. Pin all ancestors
                 // without FILE_SHARE_DELETE from identity verification through MutationIntent and PerformOperations;
                 // PreDeleteItem releases its reverified leaf before S_OK, while DirectDelete pins it through deletion.
+                // shortcut: Shell validation and move are not atomic; concurrent-writer exclusion needs filesystem support.
                 using var ancestorPin = OpenRecyclePath(ancestorsOnly: true);
                 VerifyRecycleTarget(canonical);
                 if (!TryRecordMutationIntent(outcomes, transactionId, order, canonical, bytes)) return;
@@ -247,15 +254,16 @@ public sealed class V4CleanupExecutor : IV4CleanupExecutor
                 ct.ThrowIfCancellationRequested();
                 if (!string.Equals(shellPath, canonical, StringComparison.OrdinalIgnoreCase))
                     throw new UnauthorizedAccessException("Shell target path differs from the approved path.");
-                var currentFence = _pathFence.Evaluate(shellPath, order.Action);
+                var currentFence = pathFence.Evaluate(shellPath, order.Action);
                 if (!currentFence.IsAllowed || !string.Equals(currentFence.CanonicalPath, canonical, StringComparison.OrdinalIgnoreCase))
                     throw new UnauthorizedAccessException("路径保护已阻止：" + currentFence.Reason);
                 using (var leafCheck = OpenRecyclePath(ancestorsOnly: false))
                 {
                     leafCheck.VerifyApproval(order.ActionOptionsJson);
-                    if (leafCheck.IsDirectory)
+                    if (leafCheck.IsDirectory || pathFence is LiveTreeProtectionFence)
                     {
-                        var desc = _pathFence.CheckProtectedDescendants(canonical, order.Action, ct);
+                        var desc = pathFence is LiveTreeProtectionFence live ? live.CheckRetained(leafCheck, ct)
+                            : pathFence.CheckProtectedDescendants(canonical, order.Action, ct);
                         if (!desc.IsAllowed) throw new UnauthorizedAccessException("子目录保护已阻止：" + desc.Reason);
                     }
                     // Dispose the leaf before returning to Shell; ancestorPin outlives PerformOperations.
