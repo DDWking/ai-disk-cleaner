@@ -51,12 +51,12 @@ internal sealed class ScanPathSafety : IDisposable
     }
 
     internal static void WalkDirectories(string root, bool strict, CancellationToken ct,
-        Func<string, bool> visit)
+        Func<string, bool> visit, int maxDepth = int.MaxValue)
     {
-        var stack = new Stack<(string Path, ScanPathSafety Chain, IEnumerator<string> Children)>();
+        var stack = new Stack<(string Path, int Depth, ScanPathSafety Chain, IEnumerator<string> Children)>();
         try
         {
-            if (!Enter(root, null)) return;
+            if (!Enter(root, 0, null)) return;
             while (stack.TryPeek(out var current))
             {
                 ct.ThrowIfCancellationRequested();
@@ -65,12 +65,12 @@ internal sealed class ScanPathSafety : IDisposable
                 catch (Exception ex) when (!strict || (ex is UnauthorizedAccessException && current.Path != root))
                 { Leave(); continue; }
                 if (!next) { Leave(); continue; }
-                if (!Enter(current.Children.Current, current.Chain)) return;
+                if (!Enter(current.Children.Current, current.Depth + 1, current.Chain)) return;
             }
         }
         finally { while (stack.Count > 0) Leave(); }
 
-        bool Enter(string path, ScanPathSafety? parent)
+        bool Enter(string path, int depth, ScanPathSafety? parent)
         {
             ScanPathSafety? chain = null;
             try
@@ -87,7 +87,9 @@ internal sealed class ScanPathSafety : IDisposable
                     ValidateEntry(path, InspectHandle(handle), parent.VolumeSerial, isDirectory: true);
                 }
                 if (!visit(path)) return false;
-                stack.Push((path, chain, Directory.EnumerateDirectories(path).GetEnumerator()));
+                ct.ThrowIfCancellationRequested();
+                if (depth >= maxDepth) return true;
+                stack.Push((path, depth, chain, Directory.EnumerateDirectories(path).GetEnumerator()));
                 chain = null;
                 return true;
             }

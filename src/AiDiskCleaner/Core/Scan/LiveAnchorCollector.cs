@@ -1969,16 +1969,12 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
     private static IReadOnlyList<LiveAnchorRecord> CollectShellShortcuts(CancellationToken ct, bool strict = false)
     {
-        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.DesktopDirectory, strict);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.CommonDesktopDirectory, strict);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.Programs, strict);
-        AddSpecialFolderIfExists(roots, Environment.SpecialFolder.CommonPrograms, strict);
+        var roots = GetShellShortcutRoots(Environment.GetFolderPath, strict);
 
         var results = new List<LiveAnchorRecord>(64);
         int processed = 0;
 
-        foreach (string root in roots)
+        foreach (var (root, maxDepth) in roots)
         {
             if ((!strict && processed >= MaxShortcutFiles) || ct.IsCancellationRequested)
             {
@@ -2034,7 +2030,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
 
                     return (strict || processed < MaxShortcutFiles) && !ct.IsCancellationRequested;
-                });
+                }, maxDepth);
         }
 
         return results;
@@ -2381,19 +2377,33 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    private static void AddSpecialFolderIfExists(HashSet<string> roots, Environment.SpecialFolder folder, bool strict = false)
+    internal static Dictionary<string, int> GetShellShortcutRoots(
+        Func<Environment.SpecialFolder, string> getFolderPath, bool strict = false)
     {
-        try
+        var roots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // Desktop subdirectories are user data; only Start Menu folders need recursive discovery.
+        AddSpecialFolderIfExists(Environment.SpecialFolder.DesktopDirectory, 0);
+        AddSpecialFolderIfExists(Environment.SpecialFolder.CommonDesktopDirectory, 0);
+        AddSpecialFolderIfExists(Environment.SpecialFolder.Programs, int.MaxValue);
+        AddSpecialFolderIfExists(Environment.SpecialFolder.CommonPrograms, int.MaxValue);
+        return roots;
+
+        void AddSpecialFolderIfExists(Environment.SpecialFolder folder, int maxDepth)
         {
-            string dir = Environment.GetFolderPath(folder);
-            if (!string.IsNullOrWhiteSpace(dir) && DirectoryExistsForCollection(dir, strict))
+            try
             {
-                roots.Add(LiveAnchorMap.NormalizePath(dir));
+                string dir = getFolderPath(folder);
+                if (!string.IsNullOrWhiteSpace(dir) && DirectoryExistsForCollection(dir, strict))
+                {
+                    string root = LiveAnchorMap.NormalizePath(dir);
+                    roots.TryGetValue(root, out int existingDepth);
+                    roots[root] = Math.Max(existingDepth, maxDepth);
+                }
             }
-        }
-        catch when (!strict)
-        {
-            // Ignore unavailable special folder.
+            catch when (!strict)
+            {
+                // Ignore unavailable special folder.
+            }
         }
     }
 

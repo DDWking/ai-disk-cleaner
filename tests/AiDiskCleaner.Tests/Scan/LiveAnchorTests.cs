@@ -32,6 +32,48 @@ public sealed class LiveAnchorTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShellShortcutRootsLimitDesktopsButRecurseThroughStartMenus(bool strict)
+    {
+        var folders = new Dictionary<Environment.SpecialFolder, string>
+        {
+            [Environment.SpecialFolder.DesktopDirectory] = Path.Combine(_tempDir, "desktop"),
+            [Environment.SpecialFolder.CommonDesktopDirectory] = Path.Combine(_tempDir, "common-desktop"),
+            [Environment.SpecialFolder.Programs] = Path.Combine(_tempDir, "programs"),
+            [Environment.SpecialFolder.CommonPrograms] = Path.Combine(_tempDir, "common-programs"),
+        };
+        foreach (string path in folders.Values) Directory.CreateDirectory(path);
+
+        var roots = LiveAnchorCollector.GetShellShortcutRoots(folder => folders[folder], strict);
+
+        Assert.Equal(4, roots.Count);
+        Assert.Equal(0, roots[LiveAnchorMap.NormalizePath(folders[Environment.SpecialFolder.DesktopDirectory])]);
+        Assert.Equal(0, roots[LiveAnchorMap.NormalizePath(folders[Environment.SpecialFolder.CommonDesktopDirectory])]);
+        Assert.Equal(int.MaxValue, roots[LiveAnchorMap.NormalizePath(folders[Environment.SpecialFolder.Programs])]);
+        Assert.Equal(int.MaxValue, roots[LiveAnchorMap.NormalizePath(folders[Environment.SpecialFolder.CommonPrograms])]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShellShortcutRootsMergeNormalizedPathsUsingMaximumDepth(bool strict)
+    {
+        var roots = LiveAnchorCollector.GetShellShortcutRoots(folder => folder switch
+        {
+            Environment.SpecialFolder.DesktopDirectory => _tempDir,
+            Environment.SpecialFolder.CommonDesktopDirectory => _tempDir.ToUpperInvariant(),
+            Environment.SpecialFolder.Programs => _tempDir.Replace('\\', '/') + "/",
+            Environment.SpecialFolder.CommonPrograms => _tempDir.ToLowerInvariant() + "\\",
+            _ => throw new ArgumentOutOfRangeException(nameof(folder)),
+        }, strict);
+
+        var root = Assert.Single(roots);
+        Assert.Equal(LiveAnchorMap.NormalizePath(_tempDir), root.Key);
+        Assert.Equal(int.MaxValue, root.Value);
+    }
+
     // =========================================================================
     // BinaryShellLinkParser Tests
     // =========================================================================

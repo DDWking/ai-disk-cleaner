@@ -10,6 +10,64 @@ namespace AiDiskCleaner.Tests.Scan;
 public sealed class ScanSafetyRegressionTests
 {
     [Theory]
+    [InlineData(true, 0, 1)]
+    [InlineData(false, 0, 1)]
+    [InlineData(true, 1, 2)]
+    [InlineData(false, 1, 2)]
+    [InlineData(true, int.MaxValue, 3)]
+    [InlineData(false, int.MaxValue, 3)]
+    public void DirectoryWalkHonorsDepthLimitWhilePinningVisitedDirectories(bool strict, int maxDepth, int expectedCount)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-walk-depth-").FullName;
+        string moved = root + "-moved";
+        try
+        {
+            string child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            string deep = Directory.CreateDirectory(Path.Combine(child, "deep")).FullName;
+            string[] directories = [root, child, deep];
+            foreach (string path in directories) File.WriteAllText(Path.Combine(path, "fixture.lnk"), "fixture");
+            var visited = new List<string>();
+            var shortcuts = new List<string>();
+
+            ScanPathSafety.WalkDirectories(root, strict, CancellationToken.None, path =>
+            {
+                visited.Add(path);
+                Assert.Throws<IOException>(() => Directory.Move(root, moved));
+                Assert.Throws<IOException>(() => Directory.Move(path, path + "-moved"));
+                shortcuts.AddRange(Directory.EnumerateFiles(path, "*.lnk"));
+                return true;
+            }, maxDepth);
+
+            Assert.Equal(directories.Take(expectedCount), visited);
+            Assert.Equal(directories.Take(expectedCount).Select(path => Path.Combine(path, "fixture.lnk")), shortcuts);
+            Directory.Move(root, moved);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (Directory.Exists(moved)) Directory.Delete(moved, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DirectoryWalkAtDepthLimitStillPropagatesCancellationAndReleasesHandles(bool strict)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-walk-cancel-").FullName;
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            Assert.Throws<OperationCanceledException>(() => ScanPathSafety.WalkDirectories(root, strict, cts.Token, _ =>
+            {
+                cts.Cancel();
+                return true;
+            }, maxDepth: 0));
+        }
+        finally { Directory.Delete(root); }
+    }
+
+    [Theory]
     [InlineData("complete")]
     [InlineData("root-io")]
     [InlineData("root-acl")]
