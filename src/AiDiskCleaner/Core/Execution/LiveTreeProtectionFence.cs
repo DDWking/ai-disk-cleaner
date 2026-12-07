@@ -12,8 +12,7 @@ internal sealed class LiveTreeProtectionFence(
     IExecutionPathFence inner, CleanupProtectionContext context, SqliteCatalogStore catalog) : IExecutionPathFence
 {
     private readonly LiveAnchorMap _anchors = LiveAnchorMap.Build(context.ActiveAnchors.Where(a => !a.IsGhostRegistry).ToArray());
-    private readonly WindowsPathOverlapIndex _anchorRoots = new(context.ActiveAnchors.Where(a => !a.IsGhostRegistry)
-        .SelectMany(a => new[] { a.InstallPath, a.ExecutablePath }).OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p)));
+    private readonly WindowsPathOverlapIndex _anchorRoots = new(LiveAnchorMap.EnumerateCanonicalLocalRoots(context.ActiveAnchors));
     private readonly Dictionary<string, string[]> _directoryNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> _ancestorReasons = new(StringComparer.OrdinalIgnoreCase);
     private WindowsPathOverlapIndex? _keeps;

@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
 using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Graph;
 using AiDiskCleaner.Native;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
@@ -164,6 +165,20 @@ public sealed class LiveAnchorMap
 
         s = s.Replace('/', '\\');
 
+        if (s.Length >= 3 && char.IsAsciiLetter(s[0]) && s[1] == ':' && s[2] == '\\' &&
+            (s.Contains("..", StringComparison.Ordinal) || s.Contains(@"\.\", StringComparison.Ordinal) ||
+             s.EndsWith(@"\.", StringComparison.Ordinal)))
+        {
+            try
+            {
+                s = Path.GetFullPath(s);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return string.Empty;
+            }
+        }
+
         if (s.Length == 2 && char.IsAsciiLetter(s[0]) && s[1] == ':')
         {
             return char.ToUpperInvariant(s[0]) + @":\";
@@ -180,6 +195,23 @@ public sealed class LiveAnchorMap
         }
 
         return s.TrimEnd('\\');
+    }
+
+    internal static IEnumerable<string> EnumerateCanonicalLocalRoots(IEnumerable<LiveAnchorRecord> anchors)
+    {
+        foreach (var anchor in anchors)
+        {
+            if (anchor.IsGhostRegistry) continue;
+
+            string install = NormalizePath(anchor.InstallPath);
+            if (!IsBareDriveRoot(install) &&
+                UnifiedPathGuard.TryNormalizeLocalWindowsPath(install, out string canonicalInstall, out _, out _))
+                yield return canonicalInstall;
+
+            string exe = NormalizePath(anchor.ExecutablePath);
+            if (UnifiedPathGuard.TryNormalizeLocalWindowsPath(exe, out string canonicalExe, out _, out _))
+                yield return canonicalExe;
+        }
     }
 
     private static bool IsBareDriveRoot(string normalizedPath)
@@ -1633,6 +1665,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
 
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
+                    if (!Path.IsPathFullyQualified(normExe) || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
                     string? rawDisplayName = ReadRegistryString(svcKey, "DisplayName");
                     string displayName = !string.IsNullOrWhiteSpace(rawDisplayName) && !rawDisplayName.StartsWith('@')
                         ? rawDisplayName
@@ -1718,6 +1751,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
 
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
+                    if (!Path.IsPathFullyQualified(normExe) || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
                     add(new LiveAnchorRecord(
                         AnchorId: string.Empty,
                         Kind: AnchorKind.WindowsServiceOrTask,
@@ -1777,7 +1811,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     string? exePath = ExtractExecutablePath(TryExtractTaskXmlCommand(file));
                     if (string.IsNullOrWhiteSpace(exePath)) continue;
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
-                    if (normExe.Length == 0 || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
+                    if (!Path.IsPathFullyQualified(normExe) || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
 
                     string relName = Path.GetRelativePath(tasksRoot, file);
                     results.Add(new LiveAnchorRecord(
@@ -1901,7 +1935,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                             parsed.IsNetworkTarget || string.IsNullOrWhiteSpace(parsed.TargetPath)) continue;
 
                         string normTarget = LiveAnchorMap.NormalizePath(parsed.TargetPath);
-                        if (normTarget.Length == 0 || normTarget.StartsWith(@"\\", StringComparison.Ordinal)) continue;
+                        if (!Path.IsPathFullyQualified(normTarget) || normTarget.StartsWith(@"\\", StringComparison.Ordinal)) continue;
 
                         string? installPath = null;
                         string? executablePath = null;
@@ -2130,14 +2164,14 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
     }
 
-    private static string? NormalizeNonSharedDir(string? rawDir)
+    internal static string? NormalizeNonSharedDir(string? rawDir)
     {
         string norm = LiveAnchorMap.NormalizePath(
             string.IsNullOrWhiteSpace(rawDir)
                 ? null
                 : Environment.ExpandEnvironmentVariables(rawDir));
 
-        if (norm.Length == 0 || IsSharedSystemOrContainerDir(norm))
+        if (!Path.IsPathFullyQualified(norm) || norm.StartsWith(@"\\", StringComparison.Ordinal) || IsSharedSystemOrContainerDir(norm))
         {
             return null;
         }

@@ -1297,6 +1297,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
         {
+            AppLog.Record("TreeGuard", ex, "check directory node protection");
             return "无法核对路径保护状态，请重新扫描。";
         }
     }
@@ -1352,6 +1353,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
         {
+            AppLog.Record("TreeGuard", ex, "prepare directory node recycle");
             WarningBannerText = "无法核对目标身份，请重新扫描后重试。";
         }
     }

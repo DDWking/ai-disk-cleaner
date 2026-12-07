@@ -163,8 +163,7 @@ public sealed class SemanticDiskAggregator
         var target = InMemoryVolumeScanService.ResolveNodeByPath(arena, path);
         if (target is null) return true;
         var live = LiveAnchorMap.Build(anchors.Where(a => !a.IsGhostRegistry).ToArray());
-        var roots = anchors.Where(a => !a.IsGhostRegistry).SelectMany(a => new[] { a.InstallPath, a.ExecutablePath })
-            .Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!).ToArray();
+        var roots = LiveAnchorMap.EnumerateCanonicalLocalRoots(anchors);
         if (new AiDiskCleaner.Core.Agent.WindowsPathOverlapIndex(roots).ContainsOrHasDescendant(path)) return true;
         var rules = effectiveRules ?? RulePackEvaluator.Default;
         var namesByParent = new Dictionary<int, HashSet<string>>();

@@ -1406,6 +1406,57 @@ public sealed class MainWorkbenchViewModelTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public async Task NonCanonicalAnchorsAllowTreeRecycleButStillProtectTraversalInstallSubfolders()
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-anchor-auth-").FullName;
+        try
+        {
+            string cache = Directory.CreateDirectory(Path.Combine(root, "Cache")).FullName;
+            string safe = Path.Combine(cache, "safe.tmp");
+            File.WriteAllText(safe, "safe");
+            string app = Directory.CreateDirectory(Path.Combine(root, "ProtectedApp")).FullName;
+            string child = Directory.CreateDirectory(Path.Combine(app, "data")).FullName;
+            var scan = Harness.MakeScan(root);
+            int appSlot = scan.Arena.GetOrAddFileSlot(99, 0, true, true, 0, 0, 0, 0, 0, 0x10, 0, 1, true, false, false, false);
+            int appNode = scan.Arena.AddTreeLink(scan.Arena.RootNodeIdx, appSlot, "ProtectedApp");
+            int childSlot = scan.Arena.GetOrAddFileSlot(100, 0, true, true, 0, 0, 0, 0, 0, 0x10, 0, 1, true, false, false, false);
+            scan.Arena.AddTreeLink(appNode, childSlot, "data");
+            scan.Arena.ComputeRollups();
+            var aggregation = Harness.MakeAggregation([]) with
+            {
+                ActiveAnchors =
+                [
+                    new("nahimic", AnchorKind.WindowsServiceOrTask, "Nahimic", null, null,
+                        @"C:\WINDOWS\system32\..\SysWOW64", @"C:\WINDOWS\system32\..\SysWOW64\NahimicSvc32.exe"),
+                    new("upnp", AnchorKind.WindowsServiceOrTask, "UPnPHostConfig", null, null, null, "sc.exe"),
+                    new("bth", AnchorKind.WindowsServiceOrTask, "UninstallDeviceTask", null, null, null, "BthUdTask.exe"),
+                    new("app", AnchorKind.WindowsServiceOrTask, "App", null, null, Path.Combine(root, @"sub\..\ProtectedApp"), null),
+                ],
+            };
+            using var harness = new Harness(false, aggregation: aggregation, scanOverride: (_, _, _) => Task.FromResult(scan));
+            var vm = harness.ViewModel;
+            harness.ExecuteScan();
+            await harness.WaitForAsync(() => !vm.IsBusy && vm.DirectoryBrowser.HasArena);
+            vm.DirectoryBrowser.NavigateToPath(cache);
+            vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            Assert.True(vm.CanRecycleDirectoryNode, vm.DirectoryNodeRecycleHint);
+            Assert.True(vm.RequestRecycleDirectoryNodeCommand.CanExecute(null));
+            vm.RequestRecycleDirectoryNodeCommand.Execute(null);
+            Assert.True(vm.IsConfirmDialogOpen);
+            vm.CancelConfirmCommand.Execute(null);
+
+            vm.DirectoryBrowser.NavigateToPath(app);
+            vm.DirectoryBrowser.SelectedNode = Assert.Single(vm.DirectoryBrowser.Children);
+            Assert.Equal(child, vm.DirectoryBrowser.SelectedNode.CanonicalPath);
+            AssertTreeProtected(vm);
+            Assert.Contains("在用应用", vm.DirectoryNodeRecycleHint);
+            Assert.Equal(0, harness.Executor.Calls);
+            Assert.Equal("safe", File.ReadAllText(safe));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void AssertTreeProtected(MainWorkbenchViewModel vm)
     {
         Assert.False(vm.CanRecycleDirectoryNode);

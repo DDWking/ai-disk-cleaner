@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using AiDiskCleaner.Core.Agent;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Native;
@@ -424,6 +425,71 @@ public sealed class LiveAnchorTests : IDisposable
     // LiveAnchorMap Index & Path Matching Tests
     // =========================================================================
 
+    [Theory]
+    [InlineData(@"C:\WINDOWS\system32\..\SysWOW64\NahimicSvc32.exe", @"C:\WINDOWS\SysWOW64\NahimicSvc32.exe")]
+    [InlineData(@"C:\WINDOWS\system32\..\SysWOW64", @"C:\WINDOWS\SysWOW64")]
+    [InlineData(@"D:\Apps\.\Bar\app.exe", @"D:\Apps\Bar\app.exe")]
+    [InlineData(@"D:\Apps\Bar\.", @"D:\Apps\Bar")]
+    [InlineData(@"\\?\D:\Apps\Foo\..\Bar\", @"D:\Apps\Bar")]
+    [InlineData("d:/Apps/Foo/../Bar/app.exe", @"d:\Apps\Bar\app.exe")]
+    [InlineData(@"d:\Apps\Bar\", @"d:\Apps\Bar")]
+    [InlineData(@"c:\", @"C:\")]
+    [InlineData("c:", @"C:\")]
+    [InlineData(@"c:\Apps\..\", @"C:\")]
+    [InlineData(@"\\?\UNC\server\share\", @"\\server\share")]
+    [InlineData(@"\\server\share\..\app.exe", @"\\server\share\..\app.exe")]
+    [InlineData("sc.exe", "sc.exe")]
+    [InlineData("C:\\Apps\\..\\bad\0.exe", "")]
+    public void NormalizePathResolvesLocalDotSegmentsWithoutChangingOtherPathForms(string path, string expected)
+    {
+        Assert.Equal(expected, LiveAnchorMap.NormalizePath(path));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("relative")]
+    [InlineData(@"D:relative")]
+    [InlineData(@"\relative")]
+    [InlineData(@"\\server\share")]
+    [InlineData(@"D:\")]
+    public void NormalizeNonSharedDirRejectsRelativeNetworkAndDriveRoots(string? path)
+    {
+        Assert.Null(LiveAnchorCollector.NormalizeNonSharedDir(path));
+    }
+
+    [Fact]
+    public void NormalizeNonSharedDirResolvesTraversalBeforeCheckingSharedSystemDirectories()
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        Assert.Null(LiveAnchorCollector.NormalizeNonSharedDir(Path.Combine(windows, @"system32\..\SysWOW64")));
+        Assert.Equal(@"D:\Apps\Bar", LiveAnchorCollector.NormalizeNonSharedDir(@"D:\Apps\Foo\..\Bar"));
+    }
+
+    [Fact]
+    public void CanonicalLocalRootsFilterInvalidAnchorsAndPreserveTraversalProtection()
+    {
+        LiveAnchorRecord[] anchors =
+        [
+            new("nahimic", AnchorKind.WindowsServiceOrTask, "Nahimic", null, null,
+                @"C:\WINDOWS\system32\..\SysWOW64", @"C:\WINDOWS\system32\..\SysWOW64\NahimicSvc32.exe"),
+            new("upnp", AnchorKind.WindowsServiceOrTask, "UPnPHostConfig", null, null, null, "sc.exe"),
+            new("bth", AnchorKind.WindowsServiceOrTask, "UninstallDeviceTask", null, null, null, "BthUdTask.exe"),
+            new("app", AnchorKind.WindowsServiceOrTask, "App", null, null, @"D:\Apps\Foo\..\Bar", @"D:\Apps\Foo\..\Bar\app.exe"),
+            new("ghost", AnchorKind.Win32RegistryUninstall, "Ghost", null, null, @"D:\Ghost", @"D:\Ghost\app.exe", IsGhostRegistry: true),
+            new("drive", AnchorKind.WindowsServiceOrTask, "Drive", null, null, @"D:\", null),
+            new("unc", AnchorKind.ShellShortcut, "UNC", null, null, @"\\server\share", @"\\server\share\app.exe"),
+            new("relative", AnchorKind.ShellShortcut, "Relative", null, null, @"Apps\Bar", @"D:app.exe"),
+            new("invalid", AnchorKind.ShellShortcut, "Invalid", null, null, "D:\\Apps\\bad\0", "D:\\Apps\\..\\bad\0.exe"),
+        ];
+
+        string[] roots = LiveAnchorMap.EnumerateCanonicalLocalRoots(anchors).ToArray();
+        Assert.Equal(new[] { @"C:\WINDOWS\SysWOW64", @"C:\WINDOWS\SysWOW64\NahimicSvc32.exe", @"D:\Apps\Bar", @"D:\Apps\Bar\app.exe" }, roots);
+        var index = new WindowsPathOverlapIndex(roots);
+        Assert.True(index.Overlaps(@"C:\WINDOWS\SysWOW64\NahimicSvc32.exe"));
+        Assert.True(index.Overlaps(@"D:\Apps\Bar\data"));
+        Assert.False(index.Overlaps(@"D:\Apps\Unrelated\safe.tmp"));
+    }
+
     [Fact]
     public void LiveAnchorMap_BuildsIndexesAndMatchesExactAndAncestorPathsWithSegmentBoundaries()
     {
@@ -505,6 +571,12 @@ public sealed class LiveAnchorTests : IDisposable
         {
             Assert.False(string.IsNullOrWhiteSpace(a.AnchorId));
             Assert.False(string.IsNullOrWhiteSpace(a.DisplayName));
+            if (a.Kind is AnchorKind.WindowsServiceOrTask or AnchorKind.ShellShortcut && a.ExecutablePath is { } exe)
+            {
+                Assert.True(Path.IsPathFullyQualified(exe), exe);
+                Assert.False(exe.StartsWith(@"\\", StringComparison.Ordinal), exe);
+                Assert.Equal(ReviewTargetIdentity.NormalizeCanonicalPath(exe), exe, ignoreCase: true);
+            }
         });
 
         int uniqueIdCount = anchors.Select(a => a.AnchorId).Distinct(StringComparer.Ordinal).Count();

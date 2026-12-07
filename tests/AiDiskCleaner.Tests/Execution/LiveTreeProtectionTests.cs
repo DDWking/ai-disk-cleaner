@@ -14,6 +14,48 @@ public sealed class LiveTreeProtectionTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task NonCanonicalAnchorsAllowUnrelatedRecycleButStillProtectCanonicalTargets(bool installRoot)
+    {
+        string app = Directory.CreateDirectory(Path.Combine(_root, "Bar")).FullName;
+        string target = Path.Combine(app, installRoot ? "data.tmp" : "app.exe");
+        string safe = Path.Combine(_root, "unrelated.tmp");
+        File.WriteAllText(target, "protected");
+        File.WriteAllText(safe, "safe");
+        LiveAnchorRecord[] anchors =
+        [
+            new("nahimic", AnchorKind.WindowsServiceOrTask, "Nahimic", null, null,
+                @"C:\WINDOWS\system32\..\SysWOW64", @"C:\WINDOWS\system32\..\SysWOW64\NahimicSvc32.exe"),
+            new("upnp", AnchorKind.WindowsServiceOrTask, "UPnPHostConfig", null, null, null, "sc.exe"),
+            new("bth", AnchorKind.WindowsServiceOrTask, "UninstallDeviceTask", null, null, null, "BthUdTask.exe"),
+            new("app", AnchorKind.WindowsServiceOrTask, "App", null, null,
+                installRoot ? Path.Combine(_root, @"Foo\..\Bar") : null, Path.Combine(_root, @"Foo\..\Bar\app.exe")),
+        ];
+        var context = new CleanupProtectionContext(RulePackEvaluator.Default, anchors);
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        var fence = new LiveTreeProtectionFence(new ExecutionPathFence(), context, catalog);
+        Assert.True(fence.CheckProtectedDescendants(safe, ExecutorAction.RecycleBin).IsAllowed);
+        var blocked = fence.CheckProtectedDescendants(target, ExecutorAction.RecycleBin);
+        Assert.False(blocked.IsAllowed);
+        Assert.Contains("在用应用", blocked.Reason);
+
+        var recycle = new CallbackRecycle(() => { });
+        var executor = new V4CleanupExecutor(catalog, recycleBinService: recycle);
+        var blockedReport = await executor.ExecuteOrdersAsync(
+            [Order(target, false, RulePackEvaluator.Default) with { ProtectionContext = context }], false, null, default);
+        Assert.Equal(CleanupDisposition.SkippedProtected, Assert.Single(blockedReport.ItemOutcomes).Disposition);
+        Assert.Equal(0, recycle.Attempts);
+        var safeReport = await executor.ExecuteOrdersAsync(
+            [Order(safe, false, RulePackEvaluator.Default) with { ProtectionContext = context }], false, null, default);
+        Assert.Equal(CleanupDisposition.Executed, Assert.Single(safeReport.ItemOutcomes).Disposition);
+        Assert.Equal(1, recycle.Completed);
+        Assert.False(File.Exists(safe));
+        Assert.Equal("protected", File.ReadAllText(target));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ProtectionAddedAtFinalMutationBoundaryIsRejected(bool permanent)
     {
         string target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
@@ -282,7 +324,8 @@ public sealed class LiveTreeProtectionTests : IDisposable
             callback();
             preDeleteVerify!(canonicalPath);
             Completed++;
-            Directory.Delete(canonicalPath, true);
+            if (Directory.Exists(canonicalPath)) Directory.Delete(canonicalPath, true);
+            else File.Delete(canonicalPath);
         }
     }
 
