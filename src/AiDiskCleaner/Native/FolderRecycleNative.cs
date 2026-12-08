@@ -1,6 +1,5 @@
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Runtime.ExceptionServices;
 
 namespace AiDiskCleaner.Native;
 
@@ -45,8 +44,8 @@ internal static class FolderRecycleNative
     private static extern int SHQueryRecycleBin(
         [MarshalAs(UnmanagedType.LPWStr)] string pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHCreateItemFromParsingName(
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(
         [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
         IntPtr pbc,
         ref Guid riid,
@@ -77,134 +76,41 @@ internal static class FolderRecycleNative
     /// <summary>
     /// 用 IFileOperation 删除单个路径，并要求必须进回收站。返回 HRESULT（0 = 成功）。
     /// </summary>
-    public static void RecycleRequired(string path, Action<string>? preDeleteVerify = null)
-    {
-        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
-        {
-            RecycleRequiredOnSta(path, preDeleteVerify);
-            return;
-        }
-
-        ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { RecycleRequiredOnSta(path, preDeleteVerify); }
-            catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
-        }) { IsBackground = true };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        failure?.Throw();
-    }
-
-    private static void RecycleRequiredOnSta(string path, Action<string>? preDeleteVerify)
+    public static void RecycleRequired(string path)
     {
         IFileOperationNative? op = null;
         IShellItemNative? item = null;
-        var sink = new RecycleProgressSink(Path.GetFullPath(path), preDeleteVerify);
-        IntPtr sinkPointer = IntPtr.Zero;
-        uint cookie = 0;
-        bool advised = false;
         try
         {
             op = CreateFileOperation();
-            sinkPointer = Marshal.GetComInterfaceForObject(sink, typeof(IFileOperationProgressSink));
-            ThrowIfOperationFailed(op.Advise(sinkPointer, out cookie), "Advise");
-            advised = true;
-            ThrowIfOperationFailed(op.SetOperationFlags(RecycleRequiredFlags), "SetOperationFlags");
-            ThrowIfOperationFailed(op.SetOwnerWindow(IntPtr.Zero), "SetOwnerWindow");
+            int flagsHr = op.SetOperationFlags(RecycleRequiredFlags);
+            if (flagsHr != 0)
+                throw new IOException("SetOperationFlags failed 0x" + flagsHr.ToString("X8")) { HResult = flagsHr };
+            op.SetOwnerWindow(IntPtr.Zero);
 
             item = CreateShellItem(path);
-            ThrowIfOperationFailed(op.DeleteItem(item, IntPtr.Zero), "DeleteItem");
+            int delHr = op.DeleteItem(item, IntPtr.Zero);
+            if (delHr != 0)
+                throw new IOException("DeleteItem failed 0x" + delHr.ToString("X8")) { HResult = delHr };
 
             int perfHr = op.PerformOperations();
-            sink.Failure?.Throw();
-            ThrowIfOperationFailed(perfHr, "IFileOperation");
+            if (perfHr != 0)
+                throw new IOException("IFileOperation failed 0x" + perfHr.ToString("X8")) { HResult = perfHr };
 
             int abortedHr = op.GetAnyOperationsAborted(out bool aborted);
-            ThrowIfOperationFailed(abortedHr, "GetAnyOperationsAborted");
+            if (abortedHr != 0)
+                throw new IOException("GetAnyOperationsAborted failed 0x" + abortedHr.ToString("X8")) { HResult = abortedHr };
             if (aborted)
                 throw new OperationCanceledException("IFileOperation reported aborted")
                 {
                     HResult = unchecked((int)0x800704C7), // ERROR_CANCELLED
                 };
-            if (!sink.Verified)
-                throw new UnauthorizedAccessException("Shell did not verify the item before deletion.");
         }
         finally
         {
-            try { if (advised) op!.Unadvise(cookie); }
-            finally
-            {
-                if (sinkPointer != IntPtr.Zero) Marshal.Release(sinkPointer);
-                Release(item);
-                Release(op);
-                GC.KeepAlive(sink);
-            }
+            Release(item);
+            Release(op);
         }
-    }
-
-    internal static void ThrowIfOperationFailed(int hr, string operation)
-    {
-        if (hr == 0) return;
-        string message = $"{operation} failed 0x{hr:X8}: {Marshal.GetExceptionForHR(hr)?.Message}";
-        if (hr is unchecked((int)0x800704C7) or unchecked((int)0x80004004) or unchecked((int)0x80270000))
-            throw new OperationCanceledException(message) { HResult = hr };
-        if (hr == unchecked((int)0x80070005))
-            throw new UnauthorizedAccessException(message) { HResult = hr };
-        throw new IOException(message) { HResult = hr };
-    }
-
-    internal static void VerifyPreDeletePath(string canonical, string? shellPath, Action<string>? preDeleteVerify)
-    {
-        if (string.IsNullOrEmpty(shellPath) || !string.Equals(canonical, shellPath, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("Shell item filesystem path is unavailable or differs from the approved path.");
-        preDeleteVerify?.Invoke(shellPath);
-    }
-
-    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-    private sealed class RecycleProgressSink(string canonical, Action<string>? preDeleteVerify) : IFileOperationProgressSink
-    {
-        internal ExceptionDispatchInfo? Failure { get; private set; }
-        internal bool Verified { get; private set; }
-
-        public int PreDeleteItem(uint dwFlags, IShellItemNative psiItem)
-        {
-            if (Failure is not null) return unchecked((int)0x80070005);
-            IntPtr name = IntPtr.Zero;
-            try
-            {
-                const uint SIGDN_FILESYSPATH = 0x80058000;
-                if (psiItem.GetDisplayName(SIGDN_FILESYSPATH, out name) < 0 || name == IntPtr.Zero)
-                    throw new UnauthorizedAccessException("Cannot resolve Shell item filesystem path.");
-                VerifyPreDeletePath(canonical, Marshal.PtrToStringUni(name), preDeleteVerify);
-                Verified = true;
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                // Preserve the managed protection/cancellation reason across the COM HRESULT boundary.
-                Failure = ExceptionDispatchInfo.Capture(ex);
-                return unchecked((int)0x80070005); // E_ACCESSDENIED cancels all queued operations.
-            }
-            finally { if (name != IntPtr.Zero) Marshal.FreeCoTaskMem(name); }
-        }
-
-        public int StartOperations() => 0;
-        public int FinishOperations(int hrResult) => 0;
-        public int PreRenameItem(uint flags, IntPtr item, string name) => 0;
-        public int PostRenameItem(uint flags, IntPtr item, string name, int hr, IntPtr created) => 0;
-        public int PreMoveItem(uint flags, IntPtr item, IntPtr destination, string name) => 0;
-        public int PostMoveItem(uint flags, IntPtr item, IntPtr destination, string name, int hr, IntPtr created) => 0;
-        public int PreCopyItem(uint flags, IntPtr item, IntPtr destination, string name) => 0;
-        public int PostCopyItem(uint flags, IntPtr item, IntPtr destination, string name, int hr, IntPtr created) => 0;
-        public int PostDeleteItem(uint flags, IntPtr item, int hr, IntPtr created) => 0;
-        public int PreNewItem(uint flags, IntPtr destination, string name) => 0;
-        public int PostNewItem(uint flags, IntPtr destination, string name, string template, uint attributes, int hr, IntPtr created) => 0;
-        public int UpdateProgress(uint total, uint soFar) => 0;
-        public int ResetTimer() => 0;
-        public int PauseTimer() => 0;
-        public int ResumeTimer() => 0;
     }
 
     private static IFileOperationNative CreateFileOperation()
@@ -217,8 +123,7 @@ internal static class FolderRecycleNative
     private static IShellItemNative CreateShellItem(string path)
     {
         var iid = IidShellItem;
-        ThrowIfOperationFailed(SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out var item),
-            "SHCreateItemFromParsingName");
+        SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out var item);
         return item;
     }
 
@@ -257,40 +162,14 @@ internal static class FolderRecycleNative
         [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool pfAnyOperationsAborted);
     }
 
-}
-
-// Public visibility is required for the managed COM callback interface; the sink stays private.
-// shobjidl_core.h: preserve the SDK vtable order, including unused callbacks.
-[ComVisible(true), Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2"),
- InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IFileOperationProgressSink
-{
-    [PreserveSig] int StartOperations();
-    [PreserveSig] int FinishOperations(int hrResult);
-    [PreserveSig] int PreRenameItem(uint flags, IntPtr item, [MarshalAs(UnmanagedType.LPWStr)] string name);
-    [PreserveSig] int PostRenameItem(uint flags, IntPtr item, [MarshalAs(UnmanagedType.LPWStr)] string name, int hr, IntPtr created);
-    [PreserveSig] int PreMoveItem(uint flags, IntPtr item, IntPtr destination, [MarshalAs(UnmanagedType.LPWStr)] string name);
-    [PreserveSig] int PostMoveItem(uint flags, IntPtr item, IntPtr destination, [MarshalAs(UnmanagedType.LPWStr)] string name, int hr, IntPtr created);
-    [PreserveSig] int PreCopyItem(uint flags, IntPtr item, IntPtr destination, [MarshalAs(UnmanagedType.LPWStr)] string name);
-    [PreserveSig] int PostCopyItem(uint flags, IntPtr item, IntPtr destination, [MarshalAs(UnmanagedType.LPWStr)] string name, int hr, IntPtr created);
-    [PreserveSig] int PreDeleteItem(uint dwFlags, IShellItemNative psiItem);
-    [PreserveSig] int PostDeleteItem(uint flags, IntPtr item, int hr, IntPtr created);
-    [PreserveSig] int PreNewItem(uint flags, IntPtr destination, [MarshalAs(UnmanagedType.LPWStr)] string name);
-    [PreserveSig] int PostNewItem(uint flags, IntPtr destination, [MarshalAs(UnmanagedType.LPWStr)] string name,
-        [MarshalAs(UnmanagedType.LPWStr)] string template, uint attributes, int hr, IntPtr created);
-    [PreserveSig] int UpdateProgress(uint total, uint soFar);
-    [PreserveSig] int ResetTimer();
-    [PreserveSig] int PauseTimer();
-    [PreserveSig] int ResumeTimer();
-}
-
-[ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"),
- InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IShellItemNative
-{
-    [PreserveSig] int BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-    [PreserveSig] int GetParent(out IShellItemNative ppsi);
-    [PreserveSig] int GetDisplayName(uint sigdnName, out IntPtr ppszName);
-    [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
-    [PreserveSig] int Compare(IShellItemNative psi, uint hint, out int piOrder);
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemNative
+    {
+        [PreserveSig] int BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int GetParent(out IShellItemNative ppsi);
+        [PreserveSig] int GetDisplayName(uint sigdnName, out IntPtr ppszName);
+        [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        [PreserveSig] int Compare(IShellItemNative psi, uint hint, out int piOrder);
+    }
 }

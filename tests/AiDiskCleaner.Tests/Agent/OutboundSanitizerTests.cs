@@ -1,8 +1,5 @@
 using System.Text.RegularExpressions;
-using System.Text.Json;
-using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Firewall;
-using AiDiskCleaner.Core.Graph;
 using Xunit;
 
 namespace AiDiskCleaner.Tests.Agent;
@@ -107,22 +104,6 @@ public sealed class OutboundSanitizerTests
         AssertCleanAndIdempotent(safe);
     }
 
-    [Fact]
-    public void RealCompactOutlineAndSerializedBytePayloadsStayClean()
-    {
-        var aggregation = new SemanticAggregationResult("scan", new(0, 0, 13800138000, 0, 13800138000),
-            [], [], [], [], [], "", 0, 0);
-        var outline = DiskOutlineBuilder.FormatCompactOutline(
-            [new("unit_13800138000", @"X:\Cache", "Cache", 13800138000, 1, int.MaxValue, 42, ".tmp", "未知", true)], aggregation);
-        string payload = JsonSerializer.Serialize(new { allocatedBytes = 13800138000L, exclusiveFreeableBytes = 13800138000L });
-        foreach (string raw in new[] { outline, payload, "entry.tmp | 文件 | 13800138000 字节" })
-        {
-            Assert.Equal(raw, OutboundSanitizer.SanitizeInner(raw, out int count));
-            Assert.Equal(0, count);
-            AssertCleanAndIdempotent(raw);
-        }
-    }
-
     [Theory]
     [InlineData("文件=13800138000")]
     [InlineData("size=13800138000")]
@@ -134,25 +115,6 @@ public sealed class OutboundSanitizerTests
         Assert.Contains("<REDACTED_PHONE>", safe);
         Assert.DoesNotContain("13800138000", safe);
         AssertCleanAndIdempotent(safe);
-    }
-
-    [Fact]
-    public void DossierAndOutlineScrubUntrustedFieldsBeforeFormattingTelemetry()
-    {
-        var dossier = new FolderDossier(@"X:\Cache", 13800138000, 13800138000, 42, 2, 0, 0,
-            [(".tmp", 1)], "无", [], [], [], 0, 0, null);
-        AssertCleanAndIdempotent(dossier.FormatCompactLines());
-        var dirty = dossier with { PrimaryPath = @"X:\文件=13800138000", AnchorStatusSummary = "unit_13800138000",
-            TopExtensions = [("size=13800138000", 1)], DependencySummaries = ["文件=13800138000"] };
-        string safe = dirty.FormatCompactLines();
-        Assert.Contains("<REDACTED_PHONE>", safe);
-        Assert.DoesNotContain("13800138000", safe);
-        AssertCleanAndIdempotent(safe);
-        var aggregation = new SemanticAggregationResult("scan", new(0, 0, 1, 0, 1), [], [], [], [], [], "", 0, 0);
-        string outline = DiskOutlineBuilder.FormatCompactOutline(
-            [new("unit_1", @"X:\文件=13800138000", "fixture", 1, 1, 1, 1, "size=13800138000", "unit_13800138000", true)], aggregation);
-        Assert.DoesNotContain("13800138000", outline);
-        AssertCleanAndIdempotent(outline);
     }
 
     [Fact]

@@ -121,7 +121,7 @@ public sealed record UnifiedLlmResponse(
 /// <summary>
 /// Unified transport with explicit protocol selection.
 /// </summary>
-public interface IUnifiedLlmClient : IModelTransport
+public interface IUnifiedLlmClient
 {
     Task<GatewayProbeResult> ProbeSingleModelAsync(
         SingleModelConfig config,

@@ -58,27 +58,25 @@ public sealed class ShellRecycleOperation : IFolderRecycleOperation
         return FolderRecycleNative.TryQueryRecycleBin(root, out tech);
     }
 
-    public RecycleShellResult Recycle(string path) => Recycle(path, null);
-
-    public RecycleShellResult Recycle(string path, Action<string>? preDeleteVerify)
+    public RecycleShellResult Recycle(string path)
     {
         if (!CanRecycle(path, out var why))
             return RecycleShellResult.Fail(unchecked((int)0x80070032), "recycle unavailable: " + why);
 
         try
         {
-            FolderRecycleNative.RecycleRequired(path, preDeleteVerify);
+            FolderRecycleNative.RecycleRequired(path);
             return RecycleShellResult.Ok("IFileOperation + FOFX_RECYCLEONDELETE");
         }
-        catch (UnauthorizedAccessException) { throw; }
-        catch (OperationCanceledException) when (preDeleteVerify is not null) { throw; }
         catch (OperationCanceledException ex)
         {
-            return RecycleShellResult.Abort(ex.HResult, ex.Message);
+            return RecycleShellResult.Abort(ex.HResult,
+                "shell reported aborted (0x" + (ex.HResult & 0xFFFFFFFF).ToString("X8") + ")");
         }
         catch (Exception ex)
         {
-            return RecycleShellResult.Fail(ex.HResult, ex.Message);
+            return RecycleShellResult.Fail(ex.HResult,
+                ex.GetType().Name + " 0x" + (ex.HResult & 0xFFFFFFFF).ToString("X8"));
         }
     }
 }

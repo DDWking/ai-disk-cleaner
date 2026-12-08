@@ -27,8 +27,10 @@ public sealed record ProtocolRequestOptions
 /// <summary>
 /// Extended protocol adapter contract exposing wire protocol encoding, decoding, and HTTP 400 parameter downgrade.
 /// </summary>
-public interface IUnifiedProtocolAdapter : IProtocolAdapter
+public interface IUnifiedProtocolAdapter
 {
+    string Name { get; }
+    string ProtocolKey { get; }
     LlmWireProtocol WireProtocol { get; }
 
     HttpRequestMessage BuildRequest(

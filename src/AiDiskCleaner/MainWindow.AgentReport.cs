@@ -1,0 +1,1120 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using AiDiskCleaner.Models;
+using AiDiskCleaner.Services;
+using AiDiskCleaner.Services.Agent;
+
+namespace AiDiskCleaner;
+
+/// <summary>
+/// 「AI 分析」入口与报告面板（服务「按文件夹删除」页）。
+///
+/// L1 单发报告：本地选候选 → 证据卡 → 一次/少量批次问模型 → 本地校验 → 可交互报告。
+/// 默认以右侧分屏面板停靠在「按文件夹删除」页右侧，点「去处理」直接展开/定位左侧目标文件夹，
+/// 不关闭报告面板，方便边看报告边勾选；同时保留「大窗查看」弹层模式。
+/// 这里**只读**：不改勾选、不碰文件，勾选与删除仍然全部由用户自己操作。
+/// </summary>
+public partial class MainWindow
+{
+    /// <summary>当前这份报告对应的扫描会话（folderId → FileEntry 要靠它解析）。</summary>
+    private ScanSession? _agentSession;
+
+    /// <summary>最近一次生成的 AI 报告（供右侧分屏与大窗弹层复用）。</summary>
+    private AgentReport? _lastAgentReport;
+    private AgentReport? _dockedReportRenderedFor;
+
+    /// <summary>AI 分析是否在跑：同一时间只允许一次，避免重复扣费。</summary>
+    private bool _agentBusy;
+
+    private CancellationTokenSource? _agentCts;
+
+    /// <summary>大窗报告弹层顶部的临时状态行。</summary>
+    private TextBlock? _reportStatusText;
+
+    /// <summary>右侧分屏报告顶部的临时状态行。</summary>
+    private TextBlock? _dockedReportStatusText;
+
+    /// <summary>最近一次 AI 分析失败时的简短说明（用于展示在左侧诊断面板）。</summary>
+    private string _lastAgentError = "";
+    private ChatErrorKind _lastAgentErrorKind = ChatErrorKind.Unknown;
+
+    /// <summary>当前 AI 分析进度文本（用于展示在预留面板）。</summary>
+    private string _agentProgressText = "";
+
+    // ==================== 入口 ====================
+
+    /// <summary>
+    /// 入口按钮在清理中心页头：有扫描结果才可点；没配置模型时先打开设置。
+    /// </summary>
+    private async void AiReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (_agentBusy) return;
+        if (_root == null)
+        {
+            SetOrganizeNote(Loc.AiReportNeedScan);
+            RefreshDockedReportPlaceholder();
+            return;
+        }
+        if (!AiConfigured())
+        {
+            SetOrganizeNote(Loc.AiReportNotConfigured);
+            RefreshDockedReportPlaceholder();
+            OpenOverlay(Loc.SettingsTitle, settings: true);
+            return;
+        }
+
+        _agentBusy = true;
+        _lastAgentError = "";
+        _lastAgentErrorKind = ChatErrorKind.Unknown;
+        _agentProgressText = "";
+        UpdateAiReportButton();
+        SetOrganizeNote(Loc.AiReportBusy);
+        if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var provider = App.Settings.DecisionProvider();
+            var modelId = App.Settings.DecisionModelId();
+            if (provider == null || string.IsNullOrWhiteSpace(modelId))
+            {
+                _lastAgentError = Loc.AiReportNotConfigured;
+                SetOrganizeNote(_lastAgentError);
+                return;
+            }
+
+            using var cts = new CancellationTokenSource();
+            _agentCts = cts;
+            var root = _root;
+            var quality = _scanQuality;
+            string driveRoot = Path.GetPathRoot(root.FullPath ?? "") ?? "";
+            // 用扫描已用总量作为上限参考，避免在剩余空间紧张时把文件夹可清理体积按比例缩水到几百 MB。
+            long sessionCapBytes = Math.Max(root.Size, FreeBytesOf(root));
+
+            var model = ChatModelFactory.Create(provider.BaseUrl, modelId, provider.ApiKey);
+            var service = new AgentReportService(model);
+            var progress = new Progress<AgentReportProgress>(p =>
+            {
+                string step = !string.IsNullOrWhiteSpace(p.Message)
+                    ? p.Message
+                    : (p.Total > 0 ? Loc.AiReportProgress(Math.Min(p.Completed, p.Total), p.Total) : Loc.AiReportBusy);
+                if (AiReportBtnText != null)
+                {
+                    AiReportBtnText.Text = p.Phase == "calling" && p.Total > 0
+                        ? Loc.AiReportProgress(Math.Min(p.Completed + 1, p.Total), p.Total)
+                        : Loc.AiReportBusy;
+                }
+                _agentProgressText = step;
+                if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+            });
+
+            _agentProgressText = "正在同步分析垃圾并开启逐行智能排序归拢…";
+            if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+
+            CancelStartupChoreographyAndFlush();
+            // 若左侧当前正展示上一次报告（点击了「重分析」），先平滑切回四色圆环舞台再启动灵动旋转
+            SetDockedReportVisible(false);
+            SetRadialAiRotating(true);
+
+            var reportTask = RunDockedAgentReportCoreAsync(service, root, driveRoot, quality, sessionCapBytes, modelId, progress, sw, cts.Token);
+            var classifyTask = RunUnifiedClassifyStreamingAsync(model, root, cts.Token);
+
+            await Task.WhenAll(reportTask, classifyTask);
+            var classifyOutcome = classifyTask.Result;
+            var result = reportTask.Result;
+
+            SetRadialAiRotating(false);
+
+            if (result.Ok && result.Report != null)
+            {
+                // 等右侧所有 1200ms 慢赏排序落地完成后，左侧四色圆环丝滑转换为 AI 清理报告面板！
+                ShowDockedAgentReport(result.Report);
+                if (!classifyOutcome.Ok && !string.IsNullOrWhiteSpace(classifyOutcome.Error))
+                    SetOrganizeNote(Loc.AiReportMeta(modelId, result.Report.AllItems.Count(),
+                        FileEntry.FormatSize(result.Report.TotalReclaimableBytes)) + " · 整理分类：" + classifyOutcome.Error);
+            }
+            else
+            {
+                // AI 报告失败（如 HTTP 402 欠费、密钥无效、限流或断网）：
+                // 左侧立刻平滑切入醒目诊断面板告知用户原因并提供「打开设置 / 重试」，绝不静默停在圆环上！
+                string errText = !string.IsNullOrWhiteSpace(result.Error)
+                    ? result.Error!
+                    : (!string.IsNullOrWhiteSpace(classifyOutcome.Error) ? classifyOutcome.Error : "AI 服务请求失败，请检查配置或重试");
+                ShowDockedAgentError(errText, result.ErrorKind);
+                SetOrganizeNote(Loc.AiReportFailed(errText));
+            }
+
+            // 同步落入当前盘符的内存会话缓存，切去其他盘再切回秒恢复报告与彩色分组
+            SaveActiveDriveToCache();
+            RefreshDriveCards();
+        }
+        catch (OperationCanceledException)
+        {
+            SetOrganizeNote(Loc.AiReportNeedScan);
+        }
+        catch (Exception ex)
+        {
+            string errText = AppError.From(ex, "ai-report").UserMessage;
+            ShowDockedAgentError(errText, ChatErrorKind.Unknown);
+            SetOrganizeNote(Loc.AiReportFailed(errText));
+            AppLog.Record("AI", ex, "agent-report");
+        }
+        finally
+        {
+            _agentBusy = false;
+            _agentCts = null;
+            _agentProgressText = "";
+            SetRadialAiRotating(false);
+            if (AiReportBtnText != null) AiReportBtnText.Text = Loc.AiReportBtn;
+            UpdateAiReportButton();
+            if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+        }
+    }
+
+    private async Task<AgentReportResult> RunDockedAgentReportCoreAsync(
+        AgentReportService service,
+        FileEntry root,
+        string driveRoot,
+        ScanQuality? quality,
+        long sessionCapBytes,
+        string modelId,
+        IProgress<AgentReportProgress> progress,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        var (session, result) = await Task.Run(async () =>
+        {
+            var s = ScanSession.Create(driveRoot, root, quality, freeBytes: sessionCapBytes);
+            var r = await service.AnalyzeAsync(s, progress, ct);
+            return (s, r);
+        }, ct);
+
+        _agentSession = session;
+
+        if (result.Ok && result.Report != null)
+        {
+            _lastAgentReport = result.Report;
+            _lastAgentError = "";
+            SetOrganizeNote(Loc.AiReportMeta(modelId, result.Report.AllItems.Count(),
+                FileEntry.FormatSize(result.Report.TotalReclaimableBytes)));
+            ApplyReportToOrganizeTree(result.Report);
+            AppLog.Info("AI", $"agent-report ok items={result.Report.AllItems.Count()} calls={result.Calls} in={result.Usage.InputTokens} out={result.Usage.OutputTokens} ms={sw.ElapsedMilliseconds}");
+        }
+        else
+        {
+            AppLog.Warn("AI", $"agent-report failed kind={result.ErrorKind} calls={result.Calls} ms={sw.ElapsedMilliseconds} err={result.Error}");
+        }
+
+        return result;
+    }
+
+    /// <summary>按钮可用性只由「有没有扫描结果 + 是否在扫描/分析」决定，与清理列表无关。</summary>
+    private void UpdateAiReportButton()
+    {
+        if (AiReportBtn == null) return;
+        AiReportBtn.IsEnabled = _root != null && !_scanning && !_agentBusy;
+        UpdateAiReportDockToggle();
+    }
+
+    /// <summary>重扫/关窗时取消正在跑的 AI 分析，清掉旧报告标色并回到预留引导状态。</summary>
+    private void CancelAgentReport()
+    {
+        try { _agentCts?.Cancel(); } catch { /* 已经释放/取消过 */ }
+        SetRadialAiRotating(false);
+        SetDockedReportVisible(false);
+        ResetClassifyStageOnScanChange();
+        _lastAgentReport = null;
+        _dockedReportRenderedFor = null;
+        _lastAgentError = "";
+        _lastAgentErrorKind = ChatErrorKind.Unknown;
+        _agentProgressText = "";
+        _aiReportAnnotations.Clear();
+        foreach (var node in _organizeAll) node.ClearAiAnnotation();
+        RefreshOrganizeRows();
+        RefreshDockedReportPlaceholder();
+        UpdateAiReportDockToggle();
+    }
+
+    private static long FreeBytesOf(FileEntry root)
+    {
+        try
+        {
+            var path = Path.GetPathRoot(root.FullPath ?? "");
+            if (string.IsNullOrEmpty(path)) return 0;
+            var info = new DriveInfo(path);
+            return info.IsReady ? info.AvailableFreeSpace : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    // ==================== 右侧分屏面板 & 大窗弹层 ====================
+
+    /// <summary>将 AI 报告结果同步到左侧文件夹树的三色标记与结论摘要（绝不修改勾选状态）。</summary>
+    private void ApplyReportToOrganizeTree(AgentReport report)
+    {
+        _aiReportAnnotations.Clear();
+        foreach (var node in _organizeAll) node.ClearAiAnnotation();
+
+        foreach (var item in report.AllItems)
+        {
+            var folder = ResolveReportFolder(item.FolderId);
+            if (folder == null) continue;
+
+            var (tone, badge) = item.Verdict switch
+            {
+                ReportVerdict.Recommend => (FolderColorTone.Green, Loc.AiReportRecommend),
+                ReportVerdict.Consider => (FolderColorTone.Yellow, Loc.AiReportConsider),
+                ReportVerdict.Keep => (FolderColorTone.Red, Loc.AiReportKeep),
+                _ => (FolderColorTone.Yellow, Loc.AiReportConsider),
+            };
+            string brief = !string.IsNullOrWhiteSpace(item.Why) ? item.Why.Trim() : item.Title;
+            string summary = brief;
+            if (!string.IsNullOrWhiteSpace(item.Risk))
+                summary += " · " + Loc.AiReportRisk(item.Risk);
+
+            string norm = CleanListSnapshot.NormPath(folder.FullPath);
+            if (norm.Length > 0)
+                _aiReportAnnotations[norm] = (tone, badge, summary, brief);
+
+            if (_organizeByDir.TryGetValue(folder, out var node))
+                node.ApplyAiAnnotation(tone, badge, summary, brief);
+        }
+
+        if (!_classifySortActive)
+            RefreshOrganizeRows();
+    }
+
+    /// <summary>AI 分析完成后，在左侧主栏丝滑展示清理建议报告（替代圆环舞台，右侧始终保持宽敞双栏）。</summary>
+    private void ShowDockedAgentReport(AgentReport report)
+    {
+        _lastAgentReport = report;
+        if (OrganizeReportHeaderTitle != null)
+        {
+            string driveTag = !string.IsNullOrWhiteSpace(_activeDriveKey) ? _activeDriveKey.TrimEnd('\\') : "";
+            OrganizeReportHeaderTitle.Text = driveTag.Length > 0
+                ? $"{Loc.AiReportTitle} · {driveTag}"
+                : Loc.AiReportTitle;
+        }
+        if (OrganizeReportExpandBtn != null)
+            OrganizeReportExpandBtn.Visibility = Visibility.Collapsed;
+        if (OrganizeReportCloseBtn != null)
+            OrganizeReportCloseBtn.Visibility = Visibility.Collapsed;
+
+        _dockedReportRenderedFor = null;
+        if (OrganizeReportContent != null)
+        {
+            PopulateReportPanel(OrganizeReportContent, report, isDocked: true);
+            _dockedReportRenderedFor = report;
+        }
+        SetDockedReportVisible(true);
+        UpdateAiReportDockToggle();
+    }
+
+    /// <summary>AI 调用失败（如欠费 HTTP 402 / 密钥失效 / 断网）时，左侧切入醒目诊断卡提醒用户。</summary>
+    private void ShowDockedAgentError(string errorMessage, ChatErrorKind errorKind)
+    {
+        _lastAgentReport = null;
+        _dockedReportRenderedFor = null;
+        _lastAgentError = (errorMessage ?? "").Trim();
+        _lastAgentErrorKind = errorKind;
+        RefreshDockedReportPlaceholder();
+        SetDockedReportVisible(true);
+        UpdateAiReportDockToggle();
+    }
+
+    private static (string Headline, string Advice) DescribeAgentErrorForUser(string err, ChatErrorKind kind)
+    {
+        string raw = err ?? "";
+        if (raw.Contains("HTTP 402", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("insufficient balance", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("quota exceeded", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("余额", StringComparison.Ordinal)
+            || raw.Contains("额度不足", StringComparison.Ordinal))
+        {
+            return (
+                "AI 账户余额或额度不足",
+                "当前配置的模型接口提示余额耗尽，未能生成 AI 深度清理建议。右侧目录已由本地规则完成软件内初步分类（不改动磁盘文件）；请前往对应平台充值，或在设置中切换其他可用模型。");
+        }
+
+        if (kind == ChatErrorKind.Auth
+            || raw.Contains("HTTP 401", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("HTTP 403", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("密钥无效", StringComparison.Ordinal))
+        {
+            return (
+                "API 密钥无效或无权限",
+                "模型服务端拒绝了当前 API Key。请打开设置检查密钥是否填写正确、是否已过期或拥有该模型权限。");
+        }
+
+        if (raw.Contains("HTTP 429", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("限流", StringComparison.Ordinal)
+            || raw.Contains("频繁", StringComparison.Ordinal))
+        {
+            return (
+                "接口触发限流（请求过频）",
+                "当前账号触发了速率限制，请稍等几秒后重试，或在设置中切换到其他可用模型。");
+        }
+
+        if (kind == ChatErrorKind.Timeout || raw.Contains("超时", StringComparison.Ordinal))
+        {
+            return (
+                "连接 AI 接口超时",
+                "等待模型响应超时。请检查当前网络/代理连接，或切换响应更快的对话模型后重试。");
+        }
+
+        if (kind == ChatErrorKind.Network || raw.Contains("无法连接", StringComparison.Ordinal))
+        {
+            return (
+                "无法连接到 AI 服务",
+                "未能连上配置的模型接口，请检查网络、代理状态或接口地址（Base URL）。");
+        }
+
+        return (
+            "AI 深度分析未能完成",
+            "模型服务返回异常，右侧目录已由本地规则完成初步归类。请查看下方详细报错，或打开设置切换模型后重试。");
+    }
+
+    /// <summary>在尚未生成报告或 AI 调用异常时，在左侧面板渲染极简状态或醒目错误诊断卡。</summary>
+    private void RefreshDockedReportPlaceholder()
+    {
+        if (OrganizeReportContent == null || _lastAgentReport != null) return;
+        string driveTag = !string.IsNullOrWhiteSpace(_activeDriveKey) ? _activeDriveKey.TrimEnd('\\') : "";
+        if (OrganizeReportHeaderTitle != null)
+        {
+            OrganizeReportHeaderTitle.Text = !_agentBusy && _lastAgentError.Length > 0
+                ? (driveTag.Length > 0 ? $"AI 连接异常 · {driveTag}" : "AI 连接异常")
+                : Loc.AiReportTitle;
+        }
+        if (OrganizeReportExpandBtn != null)
+            OrganizeReportExpandBtn.Visibility = Visibility.Collapsed;
+
+        OrganizeReportContent.Children.Clear();
+
+        var ctaStyle = TryFindResource("OrangePillButton") as Style ?? TryFindResource("PrimaryButton") as Style;
+        var chipStyle = TryFindResource("ChipButton") as Style;
+        var ghostStyle = TryFindResource("GhostButton") as Style;
+
+        // AI 调用失败：在左侧栏展示醒目、人话、可一键修复的诊断卡
+        if (!_agentBusy && _lastAgentError.Length > 0)
+        {
+            var (headline, advice) = DescribeAgentErrorForUser(_lastAgentError, _lastAgentErrorKind);
+            var errStack = new StackPanel
+            {
+                Margin = new Thickness(4, 14, 4, 12),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+
+            var cardBody = new StackPanel();
+            cardBody.Children.Add(new TextBlock
+            {
+                Text = "⚠  " + headline,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeService.Brush("BrandAccent"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+            cardBody.Children.Add(new TextBlock
+            {
+                Text = advice,
+                FontSize = 11.5,
+                Foreground = ThemeService.Brush("Text"),
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 18,
+                Margin = new Thickness(0, 8, 0, 10),
+            });
+            cardBody.Children.Add(new Border
+            {
+                Background = ThemeService.Brush("CardSurface"),
+                BorderBrush = ThemeService.Brush("Border"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(9, 7, 9, 7),
+                Child = new TextBlock
+                {
+                    Text = _lastAgentError,
+                    FontSize = 10.5,
+                    Foreground = ThemeService.Brush("TextDim"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+            });
+
+            errStack.Children.Add(new Border
+            {
+                Background = ThemeService.Brush("BrandAccentSoft"),
+                BorderBrush = ThemeService.Brush("BrandAccent"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(13, 12, 13, 12),
+                Margin = new Thickness(0, 0, 0, 12),
+                Child = cardBody,
+            });
+
+            var openSettingsBtn = new Button
+            {
+                Content = "打开设置 · 切换模型 / 密钥",
+                Style = ctaStyle,
+                Height = 34,
+                Padding = new Thickness(14, 0, 14, 0),
+                FontSize = 11.5,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            openSettingsBtn.Click += (_, _) => OpenOverlay(Loc.SettingsTitle, settings: true);
+            errStack.Children.Add(openSettingsBtn);
+
+            var retryBtn = new Button
+            {
+                Content = "↻ 重新连接并分析",
+                Style = chipStyle,
+                Height = 32,
+                Padding = new Thickness(12, 0, 12, 0),
+                FontSize = 11.5,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 0, 6),
+            };
+            retryBtn.Click += AiReport_Click;
+            errStack.Children.Add(retryBtn);
+
+            var backRingBtn = new Button
+            {
+                Content = "返回磁盘概览圆环",
+                Style = ghostStyle,
+                Height = 30,
+                Padding = new Thickness(10, 0, 10, 0),
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            backRingBtn.Click += (_, _) => SetDockedReportVisible(false);
+            errStack.Children.Add(backRingBtn);
+
+            OrganizeReportContent.Children.Add(errStack);
+            return;
+        }
+
+        var stack = new StackPanel
+        {
+            Margin = new Thickness(8, 28, 8, 12),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        if (_agentBusy)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = _agentProgressText.Length > 0 ? _agentProgressText : (Loc.IsEn ? "Analyzing..." : "分析中…"),
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeService.Brush("BrandAccent"),
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+            });
+            stack.Children.Add(new ProgressBar
+            {
+                Height = 3,
+                IsIndeterminate = true,
+                Margin = new Thickness(16, 10, 16, 0),
+            });
+        }
+        else if (_scanning)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = Loc.IsEn ? "Scanning..." : "扫描中…",
+                FontSize = 11.5,
+                Foreground = ThemeService.Brush("TextMuted"),
+                TextAlignment = TextAlignment.Center,
+            });
+        }
+        else if (_root == null)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = Loc.IsEn ? "Scan a drive first" : "请先扫描",
+                FontSize = 11.5,
+                Foreground = ThemeService.Brush("TextMuted"),
+                TextAlignment = TextAlignment.Center,
+            });
+        }
+        else if (!AiConfigured())
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = Loc.IsEn ? "AI not configured" : "未配置 AI",
+                FontSize = 11.5,
+                Foreground = ThemeService.Brush("TextDim"),
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 12),
+            });
+            var settingsBtn = new Button
+            {
+                Content = Loc.AiReportPlaceholderOpenSettings,
+                Style = ctaStyle,
+                Padding = new Thickness(18, 6, 18, 6),
+                FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            settingsBtn.Click += (_, _) => OpenOverlay(Loc.SettingsTitle, settings: true);
+            stack.Children.Add(settingsBtn);
+        }
+        else
+        {
+            var runBtn = new Button
+            {
+                Content = Loc.AiReportPlaceholderAction,
+                Style = ctaStyle,
+                Padding = new Thickness(20, 7, 20, 7),
+                FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            runBtn.Click += AiReport_Click;
+            stack.Children.Add(runBtn);
+        }
+
+        OrganizeReportContent.Children.Add(stack);
+    }
+
+    private void SetDockedReportVisible(bool visible)
+    {
+        if (OrganizeReportPanel == null) return;
+
+        // 报告现已常驻左侧舞台栏，右侧第 3 栏永久归零，确保文件列表永远宽敞双栏
+        if (OrganizeReportSplitter != null) OrganizeReportSplitter.Visibility = Visibility.Collapsed;
+        if (OrganizeReportSplitterCol != null) OrganizeReportSplitterCol.Width = new GridLength(0);
+        if (OrganizeReportCol != null)
+        {
+            OrganizeReportCol.MinWidth = 0;
+            OrganizeReportCol.Width = new GridLength(0);
+        }
+
+        if (visible)
+        {
+            bool wasHidden = OrganizeReportPanel.Visibility != Visibility.Visible;
+            if (_lastAgentReport == null)
+            {
+                RefreshDockedReportPlaceholder();
+            }
+            else if (!ReferenceEquals(_dockedReportRenderedFor, _lastAgentReport) && OrganizeReportContent != null)
+            {
+                PopulateReportPanel(OrganizeReportContent, _lastAgentReport, isDocked: true);
+                _dockedReportRenderedFor = _lastAgentReport;
+            }
+
+            OrganizeReportPanel.Visibility = Visibility.Visible;
+            if (wasHidden && CanAnimate)
+            {
+                // 左侧圆环舞台轻柔上浮淡出，AI 清理报告面板从下方丝滑滑入接管左侧栏
+                if (RadialRingStageContainer != null && RadialRingStageContainer.Visibility == Visibility.Visible)
+                {
+                    int ringEpoch = NextMotionEpoch(RadialRingStageContainer);
+                    var (rTr, _) = EnsureCompositeTransform(RadialRingStageContainer);
+                    var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    var rY = new DoubleAnimation(0.0, -18.0, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease };
+                    var rO = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease };
+                    rO.Completed += (_, _) =>
+                    {
+                        if (!IsMotionEpoch(RadialRingStageContainer, ringEpoch)) return;
+                        RadialRingStageContainer.Visibility = Visibility.Collapsed;
+                        RadialRingStageContainer.BeginAnimation(OpacityProperty, null);
+                        rTr.BeginAnimation(TranslateTransform.YProperty, null);
+                        RadialRingStageContainer.Opacity = 1.0;
+                        rTr.Y = 0.0;
+                    };
+                    rTr.BeginAnimation(TranslateTransform.YProperty, rY);
+                    RadialRingStageContainer.BeginAnimation(OpacityProperty, rO);
+                }
+
+                AnimateSlideFadeIn(OrganizeReportPanel, offsetX: 0, offsetY: 22, durationMs: 420, fromOpacity: 0.0);
+            }
+            else
+            {
+                if (RadialRingStageContainer != null)
+                {
+                    NextMotionEpoch(RadialRingStageContainer);
+                    RadialRingStageContainer.Visibility = Visibility.Collapsed;
+                    RadialRingStageContainer.Opacity = 1.0;
+                }
+                OrganizeReportPanel.BeginAnimation(OpacityProperty, null);
+                OrganizeReportPanel.Opacity = 1.0;
+            }
+        }
+        else
+        {
+            bool wasReportVisible = OrganizeReportPanel.Visibility == Visibility.Visible;
+            NextMotionEpoch(OrganizeReportPanel);
+            OrganizeReportPanel.BeginAnimation(OpacityProperty, null);
+            OrganizeReportPanel.Visibility = Visibility.Collapsed;
+            OrganizeReportPanel.Opacity = 1.0;
+
+            if (RadialRingStageContainer != null)
+            {
+                NextMotionEpoch(RadialRingStageContainer);
+                RadialRingStageContainer.BeginAnimation(OpacityProperty, null);
+                if (RadialRingStageContainer.RenderTransform is TransformGroup)
+                {
+                    var (rTr, _) = EnsureCompositeTransform(RadialRingStageContainer);
+                    rTr.BeginAnimation(TranslateTransform.YProperty, null);
+                    rTr.Y = 0.0;
+                }
+                RadialRingStageContainer.Visibility = Visibility.Visible;
+                RadialRingStageContainer.Opacity = 1.0;
+                if (wasReportVisible && CanAnimate)
+                    AnimateSlideFadeIn(RadialRingStageContainer, offsetX: 0, offsetY: -12, durationMs: 280, fromOpacity: 0.0);
+            }
+        }
+        UpdateAiReportDockToggle();
+    }
+
+    private void UpdateAiReportDockToggle()
+    {
+        if (AiReportToggleBtn == null) return;
+        // 报告直接由左侧圆环栏丝滑转换呈现，不再显示多余的切换按钮
+        AiReportToggleBtn.Visibility = Visibility.Collapsed;
+    }
+
+    private void AiReportToggle_Click(object sender, RoutedEventArgs e)
+    {
+        bool isOpen = OrganizeReportPanel?.Visibility == Visibility.Visible;
+        SetDockedReportVisible(!isOpen);
+    }
+
+    private void OrganizeReportClose_Click(object sender, RoutedEventArgs e)
+        => SetDockedReportVisible(false);
+
+    private void OrganizeReportExpand_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastAgentReport == null) return;
+        ShowAgentReport(_lastAgentReport);
+    }
+
+    private void ShowAgentReport(AgentReport report)
+    {
+        _lastAgentReport = report;
+        DialogTitle.Text = Loc.AiReportTitle;
+        SettingsBody.Visibility = Visibility.Collapsed;
+        ProvEditBody.Visibility = Visibility.Collapsed;
+        AboutBody.Visibility = Visibility.Collapsed;
+        ScanDetailsBody.Visibility = Visibility.Collapsed;
+        SelectionBody.Visibility = Visibility.Collapsed;
+        RuleSelectBody.Visibility = Visibility.Collapsed;
+        AlertBody.Visibility = Visibility.Collapsed;
+        ConfirmButtons.Visibility = Visibility.Collapsed;
+        ReportBody.Visibility = Visibility.Visible;
+        DialogCard.Width = 940;
+        DialogCard.MaxHeight = 760;
+        DialogClose.Visibility = Visibility.Visible;
+        DialogClose.Content = Loc.Close;
+
+        BuildReportContent(report);
+        ShowOverlay();
+    }
+
+    private void BuildReportContent(AgentReport report)
+    {
+        PopulateReportPanel(ReportContent, report, isDocked: false);
+    }
+
+    private void PopulateReportPanel(StackPanel container, AgentReport report, bool isDocked, bool animate = true)
+    {
+        container.Children.Clear();
+        bool runStagger = animate && CanAnimate;
+
+        var allItems = report.AllItems.ToList();
+        var recommendItems = allItems.Where(x => x.Verdict == ReportVerdict.Recommend).ToList();
+        var considerItems = allItems.Where(x => x.Verdict == ReportVerdict.Consider).ToList();
+
+        // 顶部双列 KPI 指标；模型元信息与自然语言总括收进悬停提示，保持面板极简
+        var kpiGrid = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
+        kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        string meta = Loc.AiReportMeta(report.Model, report.AllItems.Count(), FileEntry.FormatSize(report.TotalReclaimableBytes));
+        kpiGrid.ToolTip = string.IsNullOrWhiteSpace(report.Summary)
+            ? meta
+            : meta + "\n" + report.Summary.Trim();
+
+        var kpiGreen = MakeKpiTile("ToneGreenAccent",
+            Loc.IsEn ? "Cleanable" : "可清理",
+            recommendItems.Sum(x => x.SizeBytes > 0 ? x.SizeBytes : x.ReclaimableBytes),
+            recommendItems.Count);
+        Grid.SetColumn(kpiGreen, 0);
+        kpiGrid.Children.Add(kpiGreen);
+
+        var kpiYellow = MakeKpiTile("ToneYellowAccent",
+            Loc.IsEn ? "Review" : "待复核",
+            considerItems.Sum(x => x.SizeBytes > 0 ? x.SizeBytes : x.ReclaimableBytes),
+            considerItems.Count);
+        Grid.SetColumn(kpiYellow, 2);
+        kpiGrid.Children.Add(kpiYellow);
+
+        container.Children.Add(kpiGrid);
+        if (runStagger)
+            AnimateSlideFadeIn(kpiGrid, offsetY: 6, durationMs: 200, delayMs: 0, fromOpacity: 0.0);
+
+        var statusBlock = AddText("", 11, "TextMuted", FontWeights.Normal, new Thickness(0, 0, 0, 8));
+        statusBlock.Visibility = Visibility.Collapsed;
+        if (isDocked) _dockedReportStatusText = statusBlock;
+        else _reportStatusText = statusBlock;
+        container.Children.Add(statusBlock);
+
+        if (!string.IsNullOrEmpty(report.Degraded))
+        {
+            var reason = report.Warnings.Count > 0 ? report.Warnings[0] : "degraded";
+            container.Children.Add(AddText(Loc.AiReportDegraded(reason), 11, "ToneYellowAccent", FontWeights.Normal, new Thickness(0, 0, 0, 8)));
+        }
+
+        if (!report.AllItems.Any())
+        {
+            container.Children.Add(AddText(Loc.AiReportEmpty, 12, "TextDim", FontWeights.Normal, new Thickness(0, 6, 0, 6)));
+        }
+
+        int cardIdx = 0;
+        foreach (var group in report.Groups)
+        {
+            if (group.Items.Count == 0) continue;
+            var groupAccent = group.Items[0].Verdict switch
+            {
+                ReportVerdict.Recommend => "ToneGreenAccent",
+                ReportVerdict.Consider => "ToneYellowAccent",
+                ReportVerdict.Keep => "ToneRedAccent",
+                _ => "Accent",
+            };
+            var header = new DockPanel { Margin = new Thickness(0, 8, 0, 5) };
+            var leftHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            leftHeader.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = ThemeService.Brush(groupAccent),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+            });
+            leftHeader.Children.Add(new TextBlock
+            {
+                Text = $"{group.Group} · {group.Items.Count}",
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeService.Brush(groupAccent),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            long groupBytes = group.Items.Sum(x => x.SizeBytes > 0 ? x.SizeBytes : x.ReclaimableBytes);
+            var bytes = new TextBlock
+            {
+                Text = FileEntry.FormatSize(groupBytes),
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = ThemeService.Brush("TextMuted"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DockPanel.SetDock(bytes, Dock.Right);
+            DockPanel.SetDock(leftHeader, Dock.Left);
+            header.Children.Add(bytes);
+            header.Children.Add(leftHeader);
+            container.Children.Add(header);
+
+            foreach (var item in group.Items)
+            {
+                var card = BuildReportItem(item, closeModalOnJump: !isDocked);
+                container.Children.Add(card);
+                if (runStagger && cardIdx < 10)
+                {
+                    AnimateSlideFadeIn(card, offsetY: 10, durationMs: 210, delayMs: (cardIdx + 1) * 24, fromOpacity: 0.0);
+                    cardIdx++;
+                }
+            }
+        }
+    }
+
+    private static Border MakeKpiTile(string accentKey, string label, long bytes, int count)
+    {
+        var stack = new StackPanel();
+        var top = new DockPanel();
+        var countText = new TextBlock
+        {
+            Text = count.ToString(),
+            FontSize = 10.5,
+            Foreground = ThemeService.Brush("TextMuted"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(countText, Dock.Right);
+
+        var labelRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        labelRow.Children.Add(new System.Windows.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = ThemeService.Brush(accentKey),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0),
+        });
+        labelRow.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 11,
+            Foreground = ThemeService.Brush("TextDim"),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        DockPanel.SetDock(labelRow, Dock.Left);
+        top.Children.Add(countText);
+        top.Children.Add(labelRow);
+
+        stack.Children.Add(top);
+        stack.Children.Add(new TextBlock
+        {
+            Text = count > 0 ? FileEntry.FormatSize(bytes) : "0 B",
+            FontSize = 16,
+            FontWeight = FontWeights.Bold,
+            Foreground = ThemeService.Brush(accentKey),
+            Margin = new Thickness(0, 4, 0, 0),
+        });
+        return new Border
+        {
+            Background = ThemeService.Brush("CardSurface"),
+            BorderBrush = ThemeService.Brush("Border"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            Child = stack,
+        };
+    }
+
+    private Border BuildReportItem(ReportItem item, bool closeModalOnJump = true)
+    {
+        var accentKey = item.Verdict switch
+        {
+            ReportVerdict.Recommend => "ToneGreenAccent",
+            ReportVerdict.Consider => "ToneYellowAccent",
+            ReportVerdict.Keep => "ToneRedAccent",
+            _ => "Border",
+        };
+
+        long displayBytes = item.SizeBytes > 0 ? item.SizeBytes : item.ReclaimableBytes;
+
+        var tipParts = new List<string>
+        {
+            $"{item.RelPath} · {FileEntry.FormatSize(displayBytes)}",
+        };
+        if (!string.IsNullOrWhiteSpace(item.Why)) tipParts.Add(item.Why);
+        if (!string.IsNullOrWhiteSpace(item.Risk)) tipParts.Add(Loc.AiReportRisk(item.Risk));
+        if (item.Evidence.Count > 0)
+            tipParts.Add(Loc.AiReportEvidence + string.Join(" · ", item.Evidence.Select(x => x.Label)));
+        tipParts.Add(Loc.AiReportJumpTip);
+
+        var card = new Border
+        {
+            BorderBrush = ThemeService.Brush("Border"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Background = ThemeService.Brush("CardSurface"),
+            Padding = closeModalOnJump ? new Thickness(12, 10, 12, 10) : new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 6),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = string.Join("\n", tipParts),
+            RenderTransform = new TranslateTransform(0, 0),
+        };
+        card.MouseEnter += (_, _) =>
+        {
+            card.BorderBrush = ThemeService.Brush("BrandAccent");
+            card.Background = ThemeService.Brush("HoverBg");
+            AnimateHoverLift(card, lifted: true);
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            card.BorderBrush = ThemeService.Brush("Border");
+            card.Background = ThemeService.Brush("CardSurface");
+            AnimateHoverLift(card, lifted: false);
+        };
+        card.MouseLeftButtonUp += (_, e) =>
+        {
+            if (e.Handled) return;
+            e.Handled = true;
+            RevealReportFolder(item, closeModal: closeModalOnJump);
+        };
+
+        var body = new StackPanel();
+        bool showPathInModal = closeModalOnJump && !string.IsNullOrWhiteSpace(item.RelPath) && item.RelPath.Contains('\\');
+        string detailLine = !string.IsNullOrWhiteSpace(item.Why) ? item.Why.Trim() : (item.Risk?.Trim() ?? "");
+        bool hasSubline = showPathInModal || !string.IsNullOrWhiteSpace(detailLine);
+
+        // 第 1 行：状态圆点 + 名称 + 右侧实际容量 & 跳转箭头
+        var top = new Grid { Margin = hasSubline ? new Thickness(0, 0, 0, 2) : new Thickness(0) };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var badge = MakeBadge(item.Verdict, compact: !closeModalOnJump);
+        badge.Margin = new Thickness(0, 0, 7, 0);
+        Grid.SetColumn(badge, 0);
+        top.Children.Add(badge);
+
+        var title = new TextBlock
+        {
+            Text = item.Title,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeService.Brush(item.Verdict == ReportVerdict.Keep ? "TextDim" : "Text"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(title, 1);
+        top.Children.Add(title);
+
+        var sizeText = new TextBlock
+        {
+            Text = FileEntry.FormatSize(displayBytes) + "  ›",
+            FontSize = 11.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = ThemeService.Brush(accentKey == "Border" ? "TextDim" : accentKey),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        Grid.SetColumn(sizeText, 2);
+        top.Children.Add(sizeText);
+
+        body.Children.Add(top);
+
+        // 大窗查看才展示完整等宽路径；右侧抽屉收进悬停提示保持极简
+        if (showPathInModal)
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = item.RelPath,
+                FontSize = 10.5,
+                FontFamily = Application.Current?.TryFindResource("MonoFont") as FontFamily ?? new FontFamily("Consolas"),
+                Foreground = ThemeService.Brush("TextMuted"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = !string.IsNullOrWhiteSpace(detailLine) ? new Thickness(0, 0, 0, 2) : new Thickness(0),
+            });
+        }
+
+        // 第 2 行：仅保留单行简短说明（风险与证据完整详情放在 ToolTip）
+        if (!string.IsNullOrWhiteSpace(detailLine))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = detailLine,
+                FontSize = 10.5,
+                Foreground = ThemeService.Brush("TextMuted"),
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+
+        card.Child = body;
+        return card;
+    }
+
+    private Border MakeBadge(ReportVerdict verdict, bool compact = false)
+    {
+        var (text, fgKey) = verdict switch
+        {
+            ReportVerdict.Recommend => (Loc.AiReportRecommend, "ToneGreenAccent"),
+            ReportVerdict.Consider => (Loc.AiReportConsider, "ToneYellowAccent"),
+            ReportVerdict.Keep => (Loc.AiReportKeep, "ToneRedAccent"),
+            _ => (Loc.AiReportConsider, "TextMuted"),
+        };
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = ThemeService.Brush(fgKey),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (compact)
+        {
+            return new Border
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = dot,
+            };
+        }
+
+        dot.Margin = new Thickness(0, 0, 4, 0);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(dot);
+        row.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeService.Brush(fgKey),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        return new Border
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = row,
+        };
+    }
+
+    private static TextBlock AddText(string text, double size, string brush, FontWeight weight,
+        Thickness margin, Panel? parent = null)
+    {
+        var block = new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            FontWeight = weight,
+            Foreground = ThemeService.Brush(brush),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = margin,
+        };
+        if (parent != null) parent.Children.Add(block);
+        return block;
+    }
+
+    private void SetReportStatus(string text, bool muted = false)
+    {
+        foreach (var block in new[] { _reportStatusText, _dockedReportStatusText })
+        {
+            if (block == null) continue;
+            block.Text = text;
+            block.Foreground = ThemeService.Brush(muted ? "TextMuted" : "Accent");
+            block.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    // ==================== 动作（只切页 + 定位，不勾选、不删除） ====================
+
+    /// <summary>
+    /// 定位并高亮「按文件夹删除」页里的目标文件夹行。
+    /// 分屏模式下不关闭右侧报告面板；大窗弹层模式下关闭弹层并保持右侧分屏可用。
+    /// </summary>
+    private void RevealReportFolder(ReportItem item, bool closeModal = false)
+    {
+        var folder = ResolveReportFolder(item.FolderId);
+        if (folder == null)
+        {
+            SetReportStatus(Loc.AiReportNotInTree, muted: true);
+            SetOrganizeNote(Loc.AiReportNotInTree);
+            return;
+        }
+
+        if (closeModal)
+            HideOverlay();
+        ShowRightTab(RightTab.Organize);
+        var result = RevealOrganizeFolder(folder);
+        string note = result.Kind switch
+        {
+            OrganizeRevealKind.Located when result.Node != null => Loc.AiReportJumped(result.Node.Name),
+            OrganizeRevealKind.Partial => Loc.AiReportJumpPartial(result.Node?.Name ?? folder.Name),
+            _ => Loc.AiReportNotInTree,
+        };
+        SetReportStatus(note, muted: false);
+        SetOrganizeNote(note);
+    }
+
+    private FileEntry? ResolveReportFolder(string folderId)
+    {
+        if (_agentSession == null || string.IsNullOrWhiteSpace(folderId)) return null;
+        return _agentSession.Index.TryGet(folderId, out var folder) ? folder : null;
+    }
+}
