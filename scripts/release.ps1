@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath $outputRoot) {
 $stage = $null
 Push-Location $repoRoot
 try {
-    # BCU outputs are shared: build, test and both publishes must stay sequential.
+    # BCU outputs are shared: build, test and publish must stay sequential.
     & dotnet build AiDiskCleaner.sln -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)." }
     if (!$SkipTests) {
@@ -44,9 +44,9 @@ try {
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipNames = @()
-    foreach ($distribution in @('portable', 'fdd')) {
+    foreach ($distribution in @('portable')) {
         $payload = Join-Path $stage $distribution
-        $selfContained = if ($distribution -eq 'portable') { 'true' } else { 'false' }
+        $selfContained = 'true'
         & dotnet publish $project -c Release -r win-x64 --self-contained $selfContained `
             -p:DebugType=None -p:DebugSymbols=false --nologo -o $payload
         if ($LASTEXITCODE -ne 0) { throw "$distribution publish failed ($LASTEXITCODE)." }
