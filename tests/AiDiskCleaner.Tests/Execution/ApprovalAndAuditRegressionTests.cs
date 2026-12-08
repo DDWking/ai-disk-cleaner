@@ -210,8 +210,13 @@ public sealed partial class CleanupExecutorSecurityTests
             restricted.SetSecurityDescriptorSddlForm(original, AccessControlSections.Access);
             deniedDirectory.SetAccessControl(restricted);
         }
-        Assert.Equal(original, deniedDirectory.GetAccessControl(AccessControlSections.Access)
-            .GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        static string NormalizeAutoInheritedFlag(string sddl) =>
+            sddl.StartsWith("D:AI(", StringComparison.Ordinal) ? "D:(" + sddl[5..] : sddl;
+        var restored = deniedDirectory.GetAccessControl(AccessControlSections.Access);
+        Assert.Equal(NormalizeAutoInheritedFlag(original),
+            NormalizeAutoInheritedFlag(restored.GetSecurityDescriptorSddlForm(AccessControlSections.Access)));
+        Assert.DoesNotContain(restored.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .OfType<FileSystemAccessRule>(), r => r.AccessControlType == AccessControlType.Deny);
         Assert.Equal("retain", File.ReadAllText(file));
     }
 

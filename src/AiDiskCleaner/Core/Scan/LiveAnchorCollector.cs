@@ -254,6 +254,32 @@ public sealed class LiveAnchorMap
 
         return basePriority;
     }
+
+    internal static bool AllowsCleanupInsideActiveAnchor(RuleEvaluationMatch? match, LiveAnchorRecord? anchor)
+    {
+        if (match is null || (!match.IsSafeSubMatch && !match.DirectDeleteEligible))
+            return false;
+        if (anchor is null)
+            return true;
+
+        string normInstall = NormalizePath(anchor.InstallPath);
+        if (normInstall.Length == 0 || IsBareDriveRoot(normInstall))
+            return false;
+
+        string ruleScopeRoot = NormalizePath(match.MatchedEffectivePath ?? match.MatchedAnchorRootPath);
+        if (ruleScopeRoot.Length == 0)
+            return false;
+
+        bool isInstallOrDescendant = ruleScopeRoot.Equals(normInstall, StringComparison.OrdinalIgnoreCase)
+            || ruleScopeRoot.StartsWith(normInstall + "\\", StringComparison.OrdinalIgnoreCase);
+        if (!isInstallOrDescendant)
+            return false;
+
+        if (ruleScopeRoot.Equals(normInstall, StringComparison.OrdinalIgnoreCase))
+            return match.IsSafeSubMatch;
+
+        return true;
+    }
 }
 
 /// <summary>
@@ -517,7 +543,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         return MergeChannels(collectedChannels);
     }
 
-    public Task<IReadOnlyList<LiveAnchorRecord>> CollectAnchorsStrictlyAsync(CancellationToken ct, int timeoutMs = 5000)
+    public Task<IReadOnlyList<LiveAnchorRecord>> CollectAnchorsStrictlyAsync(CancellationToken ct, int timeoutMs = 15000)
         => RunStrictChannelsAsync(CreateStrictChannels(), ct, timeoutMs, status => LastCollectionStatus = status);
 
     internal static IReadOnlyList<(string Name, Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> Collect)> CreateStrictChannels()
@@ -544,7 +570,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
 
     internal static async Task<IReadOnlyList<LiveAnchorRecord>> RunStrictChannelsAsync(
         IReadOnlyList<(string Name, Func<CancellationToken, Task<IReadOnlyList<LiveAnchorRecord>>> Collect)> channels,
-        CancellationToken ct, int timeoutMs = 5000, Action<IReadOnlyList<ChannelStatus>>? reportStatus = null)
+        CancellationToken ct, int timeoutMs = 15000, Action<IReadOnlyList<ChannelStatus>>? reportStatus = null)
     {
         ct.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutMs);
@@ -1865,21 +1891,15 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
 
         int processed = 0;
-        var stack = new Stack<string>();
-        stack.Push(tasksRoot);
-
-        while (stack.Count > 0 && (strict || processed < MaxTaskXmlFiles) && !ct.IsCancellationRequested)
+        ScanPathSafety.WalkDirectories(tasksRoot, strict, ct, (currentDir, volumeSerial) =>
         {
-            string currentDir = stack.Pop();
-
             try
             {
-                using var directoryChain = ScanPathSafety.OpenDirectory(currentDir);
                 foreach (string file in Directory.EnumerateFiles(currentDir))
                 {
                     if ((!strict && processed >= MaxTaskXmlFiles) || ct.IsCancellationRequested)
                     {
-                        break;
+                        return false;
                     }
 
                     processed++;
@@ -1888,7 +1908,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         continue;
                     }
 
-                    string? exePath = ExtractExecutablePath(TryExtractTaskXmlCommand(file, strict));
+                    string? exePath = ExtractExecutablePath(TryExtractTaskXmlCommandCore(file, volumeSerial, strict));
                     if (string.IsNullOrWhiteSpace(exePath)) continue;
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
                     if (!Path.IsPathFullyQualified(normExe) || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
@@ -1904,26 +1924,15 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         ExecutablePath: normExe,
                         SourceKeyOrPath: file));
                 }
-
-                foreach (string subDir in Directory.EnumerateDirectories(currentDir))
-                {
-                    if (ct.IsCancellationRequested)
-                    {
-                        break;
-                    }
-
-                    if (!IsReparsePoint(subDir, strict))
-                    {
-                        stack.Push(subDir);
-                    }
-                }
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception) when (!strict)
             {
                 // Best-effort collection may skip inaccessible task folders.
             }
-        }
+
+            return (!strict && processed >= MaxTaskXmlFiles) || ct.IsCancellationRequested ? false : true;
+        });
     }
 
     internal static string? TryExtractTaskXmlCommand(string xmlPath, bool strict = false)
@@ -1933,8 +1942,21 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
             string? parent = Path.GetDirectoryName(xmlPath);
             if (string.IsNullOrEmpty(parent)) return null;
             using var chain = ScanPathSafety.OpenDirectory(parent);
+            return TryExtractTaskXmlCommandCore(xmlPath, chain.VolumeSerial, strict);
+        }
+        catch (Exception ex) when (ex is XmlException || (!strict && (ex is IOException or UnauthorizedAccessException or ArgumentException)))
+        {
+            // Ignore unsafe, inaccessible, or malformed task definitions.
+            return null;
+        }
+    }
+
+    private static string? TryExtractTaskXmlCommandCore(string xmlPath, uint expectedVolumeSerial, bool strict)
+    {
+        try
+        {
             using var handle = ScanPathSafety.OpenPinned(xmlPath, V4ScanNative.GENERIC_READ);
-            ScanPathSafety.ValidateEntry(xmlPath, ScanPathSafety.InspectHandle(handle), chain.VolumeSerial, isDirectory: false);
+            ScanPathSafety.ValidateEntry(xmlPath, ScanPathSafety.InspectHandle(handle), expectedVolumeSerial, isDirectory: false);
             using var stream = new FileStream(handle, FileAccess.Read);
             long length = stream.Length;
             if (length <= 0 || length > MaxTaskXmlBytes) return null;

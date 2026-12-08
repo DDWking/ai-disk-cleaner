@@ -1,4 +1,4 @@
-# 大扫货（AiDiskCleaner）v4.0.0
+# 大扫货（AiDiskCleaner）v4.0.1
 
 Windows 电脑上的 AI 辅助磁盘空间分析、垃圾清理与软件卸载工具。软件的核心能力是接入你自己的大语言模型（**AI 深度分析**），结合目录层级、容量分布与修改时间去识别陌生大目录和软件残留；内置的纯本地规则仅作为未配置 AI 或离线时的退避方案，只处理常见的已知软件缓存。
 
@@ -6,14 +6,14 @@ Windows 电脑上的 AI 辅助磁盘空间分析、垃圾清理与软件卸载�
 
 ## 下载与运行环境要求
 
-在发布页（Releases）只提供唯一一个完整便携压缩包 `AiDiskCleaner-v4.0.0-win-x64-portable.zip`：程序已内置全部 `.NET 8` 运行环境，无需额外下载或安装任何运行库，解压到任意文件夹后即可使用。
+在发布页（Releases）只提供唯一一个完整便携压缩包 `AiDiskCleaner-v4.0.1-win-x64-portable.zip`：程序已内置全部 `.NET 8` 运行环境，无需额外下载或安装任何运行库，解压到任意文件夹后即可使用。
 
 运行前请留意以下 4 点：
 
 1. **必须以管理员身份运行**：解压后双击 `AiDiskCleaner.exe` 时，请在 Windows 用户账户控制弹窗中点击「是」；若通过普通权限强制启动，软件会拦截扫盘并提示重新以管理员身份运行。
 2. **系统要求**：仅支持 **Windows 10（18362 及以上版本）** 或 **Windows 11（64 位）**。
 3. **SmartScreen 安全提示处理**：本程序目前没有购买商业数字签名，首次打开时如果 Windows Defender SmartScreen 弹出拦截提示，点击「更多信息 -> 仍要运行」即可。
-4. **校验压缩包完整性（可选）**：可在 PowerShell 中运行 `Get-FileHash AiDiskCleaner-v4.0.0-win-x64-portable.zip -Algorithm SHA256`，与发布页附带的 `SHA256SUMS.txt` 核对一致即可。
+4. **校验压缩包完整性（可选）**：可在 PowerShell 中运行 `Get-FileHash AiDiskCleaner-v4.0.1-win-x64-portable.zip -Algorithm SHA256`，与发布页附带的 `SHA256SUMS.txt` 核对一致即可。
 
 ## 推荐操作流程（AI 深度分析为主）
 
@@ -73,7 +73,7 @@ dotnet build AiDiskCleaner.sln -c Debug --nologo
 dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Debug --no-build --nologo
 ```
 
-构建完整便携版压缩包（顺序执行 Release 编译、全量单元测试、生成 `AiDiskCleaner-v4.0.0-win-x64-portable.zip` 与 `SHA256SUMS.txt`）：
+构建完整便携版压缩包（顺序执行 Release 编译、全量单元测试、生成 `AiDiskCleaner-v4.0.1-win-x64-portable.zip` 与 `SHA256SUMS.txt`）：
 
 ```powershell
 pwsh -NoProfile -File scripts/release.ps1

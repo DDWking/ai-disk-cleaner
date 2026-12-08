@@ -566,7 +566,7 @@ public sealed class MainWorkbenchViewModel : ObservableObject, IDisposable
 
     public string DataDirectoryPath => _dataDirectoryPath;
     public string LogDirectoryPath => _logDirectoryPath;
-    public string AppVersionText => "大扫货 v4.0.0";
+    public string AppVersionText => "大扫货 v4.0.1";
 
     public DirectoryBrowserViewModel DirectoryBrowser { get; }
     public ModelSettingsViewModel ModelSettings { get; }

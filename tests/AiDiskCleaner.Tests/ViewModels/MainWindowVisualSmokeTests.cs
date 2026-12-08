@@ -1043,40 +1043,40 @@ public sealed class MainWindowVisualSmokeTests
                 int parent = root;
                 ulong id = 200;
                 var segments = treeFixturePath[Path.GetPathRoot(treeFixturePath)!.Length..].Split('\\');
-                foreach (string segment in segments[..^1]) parent = AddDir(arena, parent, id++, segment);
+                foreach (string segment in segments[..^1]) parent = GetOrAddDir(arena, parent, id++, segment);
                 AddFile(arena, parent, id, segments[^1], 7);
             }
 
-            int usersDir = AddDir(arena, root, 100, "Users");
-            int adminDir = AddDir(arena, usersDir, 101, "Admin");
-            int appDataDir = AddDir(arena, adminDir, 102, "AppData");
-            int localDir = AddDir(arena, appDataDir, 103, "Local");
-            int npmDir = AddDir(arena, localDir, 104, "npm-cache");
+            int usersDir = GetOrAddDir(arena, root, 100, "Users");
+            int adminDir = GetOrAddDir(arena, usersDir, 101, "Admin");
+            int appDataDir = GetOrAddDir(arena, adminDir, 102, "AppData");
+            int localDir = GetOrAddDir(arena, appDataDir, 103, "Local");
+            int npmDir = GetOrAddDir(arena, localDir, 104, "npm-cache");
             AddFile(arena, npmDir, 105, "cacache-bundle.bin", 3L * gib + 220 * mib);
-            int tempDir = AddDir(arena, localDir, 106, "Temp");
+            int tempDir = GetOrAddDir(arena, localDir, 106, "Temp");
             AddFile(arena, tempDir, 107, "build-staging.tmp", 1L * gib + 420 * mib);
 
-            int docsDir = AddDir(arena, adminDir, 108, "Documents");
-            int wechatDir = AddDir(arena, docsDir, 109, "WeChat Files");
-            int wechatCache = AddDir(arena, wechatDir, 110, "Cache");
+            int docsDir = GetOrAddDir(arena, adminDir, 108, "Documents");
+            int wechatDir = GetOrAddDir(arena, docsDir, 109, "WeChat Files");
+            int wechatCache = GetOrAddDir(arena, wechatDir, 110, "Cache");
             AddFile(arena, wechatCache, 111, "media-cache.dat", 4L * gib + 640 * mib);
 
-            int modelsDir = AddDir(arena, adminDir, 112, "Models");
+            int modelsDir = GetOrAddDir(arena, adminDir, 112, "Models");
             AddFile(arena, modelsDir, 113, "qwen2.5-14b-q4.gguf", 8L * gib + 920 * mib);
 
-            int progDataDir = AddDir(arena, root, 120, "ProgramData");
-            int nvidiaDir = AddDir(arena, progDataDir, 121, "NVIDIA Corporation");
-            int downloaderDir = AddDir(arena, nvidiaDir, 122, "Downloader");
+            int progDataDir = GetOrAddDir(arena, root, 120, "ProgramData");
+            int nvidiaDir = GetOrAddDir(arena, progDataDir, 121, "NVIDIA Corporation");
+            int downloaderDir = GetOrAddDir(arena, nvidiaDir, 122, "Downloader");
             AddFile(arena, downloaderDir, 123, "driver-archive.exe", 2L * gib + 940 * mib);
-            int pkgCacheDir = AddDir(arena, progDataDir, 124, "Package Cache");
+            int pkgCacheDir = GetOrAddDir(arena, progDataDir, 124, "Package Cache");
             AddFile(arena, pkgCacheDir, 125, "vs_installer_cache.cab", 1L * gib + 930 * mib);
 
-            int progFilesDir = AddDir(arena, root, 130, "Program Files");
+            int progFilesDir = GetOrAddDir(arena, root, 130, "Program Files");
             AddFile(arena, progFilesDir, 131, "visualstudio-core.pak", 98L * gib);
 
-            int windowsDir = AddDir(arena, root, 140, "Windows");
-            int softDistDir = AddDir(arena, windowsDir, 141, "SoftwareDistribution");
-            int downloadDir = AddDir(arena, softDistDir, 142, "Download");
+            int windowsDir = GetOrAddDir(arena, root, 140, "Windows");
+            int softDistDir = GetOrAddDir(arena, windowsDir, 141, "SoftwareDistribution");
+            int downloadDir = GetOrAddDir(arena, softDistDir, 142, "Download");
             AddFile(arena, downloadDir, 143, "cumulative-update.esd", 1L * gib + 840 * mib);
             AddFile(arena, windowsDir, 144, "WinSxS.dat", 42L * gib);
 
@@ -1087,6 +1087,16 @@ public sealed class MainWindowVisualSmokeTests
             var snapshot = new VolumeScanSnapshot("scan-visual-c", reconciliation, "NTFS", ScanTierMode.MftPrivileged,
                 0, 0, DateTimeOffset.UtcNow, arena.BuildRootAndTopNodes(static index => index, 16), []) { HasCompleteNodeIndex = true };
             return new InMemoryVolumeScanResult(snapshot, arena);
+        }
+
+        private static int GetOrAddDir(ScanArena arena, int parentIndex, ulong frn, string name)
+        {
+            for (int c = arena.GetFirstChild(parentIndex); c >= 0; c = arena.GetNextSibling(c))
+            {
+                if (arena.IsDirectoryNode(c) && string.Equals(arena.GetNodeName(c), name, StringComparison.OrdinalIgnoreCase))
+                    return c;
+            }
+            return AddDir(arena, parentIndex, frn, name);
         }
 
         private static int AddDir(ScanArena arena, int parentIndex, ulong frn, string name)

@@ -76,4 +76,5 @@ public sealed record RuleEvaluationMatch(
     string? MatchedMarkerName,
     string? ResolvedEnvOrCliSource,
     string Evidence,
-    string? MatchedAnchorRootPath = null);
+    string? MatchedAnchorRootPath = null,
+    string? MatchedEffectivePath = null);

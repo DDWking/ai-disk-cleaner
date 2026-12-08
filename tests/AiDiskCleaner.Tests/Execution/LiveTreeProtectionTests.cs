@@ -330,7 +330,7 @@ public sealed class LiveTreeProtectionTests : IDisposable
         var rules = protectedFile
             ? new RulePackEvaluator([new("test", "1", null, [new("protected-marker", "资产", "test", RiskTier.T3ProtectedAsset,
                 new(PathSegments: ["payload.tmp"], NextTo: ["protected.marker"]))])])
-            : RulePackEvaluator.Default;
+            : DefaultRulesWithoutWindowsTemp();
         if (protectedFile) File.WriteAllText(Path.Combine(target, "protected.marker"), "marker");
         else Assert.Equal(RiskTier.T2ReviewConfirm, rules.Evaluate(target, ["package.json", "node_modules"])!.EffectiveRiskTier);
         var fence = new LiveTreeProtectionFence(new ExecutionPathFence(), new(rules, []), catalog);
@@ -365,6 +365,79 @@ public sealed class LiveTreeProtectionTests : IDisposable
         Assert.Equal(CleanupDisposition.Executed, Assert.Single(report.ItemOutcomes).Disposition);
         Assert.False(Directory.Exists(cache));
         Assert.Equal("model", File.ReadAllText(asset));
+    }
+
+    [Fact]
+    public void ActiveInstallUnderAppDataLocalTempIsNotBypassedByTempRule()
+    {
+        string tempRoot = Directory.CreateDirectory(Path.Combine(_root, "AppData", "Local", "Temp")).FullName;
+        string activeApp = Directory.CreateDirectory(Path.Combine(tempRoot, "ActiveApp")).FullName;
+        string activeDataTmp = Path.Combine(activeApp, "data.tmp");
+        File.WriteAllText(activeDataTmp, "live-app-data");
+
+        string steamRoot = Directory.CreateDirectory(Path.Combine(_root, "Steam")).FullName;
+        string shaderDir = Directory.CreateDirectory(Path.Combine(steamRoot, "steamapps", "shadercache")).FullName;
+        string steamShaderBin = Path.Combine(shaderDir, "shader.bin");
+        File.WriteAllText(steamShaderBin, "shader-cache");
+
+        LiveAnchorRecord[] anchors =
+        [
+            new("active-temp-app", AnchorKind.Win32RegistryUninstall, "ActiveApp", null, null, activeApp, null),
+            new("steam", AnchorKind.Win32RegistryUninstall, "Steam", null, null, steamRoot, null),
+        ];
+
+        var catalog = new SqliteCatalogStore(Path.Combine(_root, "catalog.db"));
+        catalog.InitializeSchema();
+        var fence = new LiveTreeProtectionFence(new ExecutionPathFence(), new(RulePackEvaluator.Default, anchors), catalog);
+
+        var blocked = fence.CheckProtectedDescendants(activeDataTmp, ExecutorAction.RecycleBin);
+        Assert.False(blocked.IsAllowed);
+        Assert.Contains("在用应用", blocked.Reason);
+
+        var allowed = fence.CheckProtectedDescendants(steamShaderBin, ExecutorAction.RecycleBin);
+        Assert.True(allowed.IsAllowed, allowed.Reason);
+
+        var arena = new ScanArena("VOL-X", Path.GetPathRoot(_root)!, _root);
+        int rootNode = arena.AddRootNode();
+        int appData = AddArenaDir(arena, rootNode, 10, "AppData");
+        int local = AddArenaDir(arena, appData, 11, "Local");
+        int temp = AddArenaDir(arena, local, 12, "Temp");
+        int activeNode = AddArenaDir(arena, temp, 13, "ActiveApp");
+        int activeFile = arena.GetOrAddFileSlot(14, 0, true, false, 4096, 4096, 0, 0, 0, 0, 0, 1, true, false, false, false);
+        arena.AddTreeLink(activeNode, activeFile, "data.tmp");
+        int steamNode = AddArenaDir(arena, rootNode, 20, "Steam");
+        int steamApps = AddArenaDir(arena, steamNode, 21, "steamapps");
+        int shaderNode = AddArenaDir(arena, steamApps, 22, "shadercache");
+        int shaderFile = arena.GetOrAddFileSlot(23, 0, true, false, 4096, 4096, 0, 0, 0, 0, 0, 1, true, false, false, false);
+        arena.AddTreeLink(shaderNode, shaderFile, "shader.bin");
+        arena.ComputeRollups();
+
+        Assert.True(SemanticDiskAggregator.HasIndependentTreeProtection(arena, activeDataTmp, anchors, RulePackEvaluator.Default));
+        Assert.False(SemanticDiskAggregator.HasIndependentTreeProtection(arena, steamShaderBin, anchors, RulePackEvaluator.Default));
+
+        var aggregation = new SemanticDiskAggregator(RulePackEvaluator.Default).Aggregate("scan-temp-active", [arena], anchors);
+        Assert.DoesNotContain(aggregation.OfflineT1Cards, card =>
+            card.Tier == RiskTier.T1SafeRegenerable &&
+            card.TargetPaths.Any(p =>
+                p.StartsWith(activeApp, StringComparison.OrdinalIgnoreCase) ||
+                activeApp.StartsWith(p.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p, activeDataTmp, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static int AddArenaDir(ScanArena arena, int parentIndex, ulong frn, string name)
+    {
+        int slot = arena.GetOrAddFileSlot(frn, 0, true, true, 0, 0, 0, 0, 0, 0x10, 0, 1, true, false, false, false);
+        return arena.AddTreeLink(parentIndex, slot, name);
+    }
+
+    private static RulePackEvaluator DefaultRulesWithoutWindowsTemp()
+    {
+        var packs = new RulePackLoader().LoadFromDirectory(RulePackLoader.ResolveDefaultRulesDirectory()!).Packs
+            .Select(pack => pack with
+            {
+                Rules = pack.Rules.Where(r => !r.Id.Equals("system.windows-temp-and-crashdumps", StringComparison.OrdinalIgnoreCase)).ToArray(),
+            }).ToArray();
+        return new RulePackEvaluator(packs);
     }
 
     private static SignedCleanupOrder Order(string path, bool permanent, RulePackEvaluator rules) =>

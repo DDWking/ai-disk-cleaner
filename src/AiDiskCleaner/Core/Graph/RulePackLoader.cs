@@ -664,6 +664,7 @@ public sealed class RulePackEvaluator
             if (envSource is not null) score += 500;
 
             var anchorRootPath = BuildPathPrefix(segments, anchorEndSegmentIndex);
+            var effectiveMatchPath = BuildPathPrefix(segments, effectiveMatchEndIndex);
             var evidence = BuildEvidence(rule, anchorText, matchedSafeSub, matchedProtectSub, matchedMarker, envSource);
             var candidate = new RuleEvaluationMatch(
                 Rule: rule,
@@ -678,7 +679,8 @@ public sealed class RulePackEvaluator
                 MatchedMarkerName: matchedMarker,
                 ResolvedEnvOrCliSource: envSource,
                 Evidence: evidence,
-                MatchedAnchorRootPath: anchorRootPath);
+                MatchedAnchorRootPath: anchorRootPath,
+                MatchedEffectivePath: effectiveMatchPath);
 
             // Explicit protectSubs or T4 hard-stop from ANY matching rule ALWAYS overrides a competing deletable rule
             // (e.g. Tencent Files\acc\FileRecv\Slack\Cache stays protected by QQ's FileRecv protectSubs!).

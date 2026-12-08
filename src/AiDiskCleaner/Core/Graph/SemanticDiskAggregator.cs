@@ -193,12 +193,12 @@ public sealed class SemanticDiskAggregator
             if (guard.Policy is PathGuardPolicy.BlockSubtree or PathGuardPolicy.BlockedReparsePoint or
                 PathGuardPolicy.BlockedCloudPlaceholder or PathGuardPolicy.SpecialManagedBucket ||
                 arena.IsReparsePointNode(node) || arena.IsCloudPlaceholderNode(node) || arena.IsSystemMetaNode(node) || arena.IsQuarantineNode(node)) return true;
-            bool active = live.TryMatchPath(canonical, out _);
+            bool active = live.TryMatchPath(canonical, out var activeAnchor);
             var match = rules.Evaluate(canonical, Names(arena.GetParentNodeIdx(node)), Names(node),
                 allowDiskMarkerProbe: false, hasVerifiedAppContext: active);
             if (match is { IsProtectedSubMatch: true } or { EffectiveRiskTier: >= RiskTier.T3ProtectedAsset })
                 return !ancestor || match.IsProtectedSubMatch || match.Rule.SafeSubs is not { Count: > 0 };
-            return !ancestor && active && match is not { IsSafeSubMatch: true } && match is not { DirectDeleteEligible: true };
+            return !ancestor && active && !LiveAnchorMap.AllowsCleanupInsideActiveAnchor(match, activeAnchor);
         }
 
         HashSet<string>? Names(int parent)
@@ -296,6 +296,14 @@ public sealed class SemanticDiskAggregator
             }
 
             var known = f.Known;
+            LiveAnchorRecord? activeAnchor = installs.TryGetValue(f.Path, out var directInstall)
+                ? directInstall
+                : (f.Boundary?.Kind is Kind.Active or Kind.ActiveChild ? f.Boundary.Anchor : null);
+            if (activeAnchor is not null && known?.Kind == Kind.Cache
+                && !LiveAnchorMap.AllowsCleanupInsideActiveAnchor(known.Match, activeAnchor))
+            {
+                known = null;
+            }
             bool hasAppContext = f.HasAppContext || installs.ContainsKey(f.Path);
             bool cacheBlocked = f.CacheBlocked;
             bool executionBlocked = ExecutionPathFence.EvaluateStaticHardFence(f.Path) is not null;
@@ -318,7 +326,8 @@ public sealed class SemanticDiskAggregator
                 Kind? kind = match switch
                 {
                     { IsProtectedSubMatch: true } or { EffectiveRiskTier: >= RiskTier.T3ProtectedAsset } => Kind.Protected,
-                    { DirectDeleteEligible: true } when guard.CanDirectDelete && !executionBlocked => Kind.Cache,
+                    { DirectDeleteEligible: true } when guard.CanDirectDelete && !executionBlocked
+                        && (activeAnchor is null || LiveAnchorMap.AllowsCleanupInsideActiveAnchor(match, activeAnchor)) => Kind.Cache,
                     _ => null,
                 };
                 if (match is not null && kind is null && known?.Kind == Kind.Cache) known = null;

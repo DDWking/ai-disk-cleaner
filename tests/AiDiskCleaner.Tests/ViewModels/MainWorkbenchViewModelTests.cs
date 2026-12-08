@@ -1331,7 +1331,13 @@ public sealed class MainWorkbenchViewModelTests
                 int node = scan.Arena.AddTreeLink(scan.Arena.RootNodeIdx, slot, name);
                 AddIndexedFile(scan.Arena, node, "payload.bin", (ulong)(200 + i), 6 * 1024 * 1024);
             }
-            var aggregator = new SemanticDiskAggregator(RulePackEvaluator.Default);
+            var rulesWithoutTemp = new RulePackEvaluator(
+                new RulePackLoader().LoadFromDirectory(RulePackLoader.ResolveDefaultRulesDirectory()!).Packs
+                    .Select(pack => pack with
+                    {
+                        Rules = pack.Rules.Where(r => !r.Id.Equals("system.windows-temp-and-crashdumps", StringComparison.OrdinalIgnoreCase)).ToArray(),
+                    }).ToArray());
+            var aggregator = new SemanticDiskAggregator(rulesWithoutTemp);
             SemanticAggregationResult? captured = null;
             FastAiAnalysisResult? analysis = null;
             var wire = new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -1951,9 +1957,26 @@ public sealed class MainWorkbenchViewModelTests
 
         public void Dispose()
         {
+            var pendingCheck = ViewModel.WaitForDirectoryProtectionCheckAsync();
             ViewModel.Dispose();
-            SqliteCatalogStore.ClearConnectionPools();
-            try { Directory.Delete(_root, recursive: true); } catch (DirectoryNotFoundException) { }
+            try { pendingCheck.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                SqliteCatalogStore.ClearConnectionPools();
+                try
+                {
+                    Directory.Delete(_root, recursive: true);
+                    return;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    return;
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    Thread.Sleep(30 * (attempt + 1));
+                }
+            }
         }
 
         public void ExecuteScan() => ViewModel.StartScanCommand.Execute(null);

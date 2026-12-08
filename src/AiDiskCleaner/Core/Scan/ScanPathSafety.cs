@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
 using AiDiskCleaner.Core.Graph;
@@ -52,6 +53,10 @@ internal sealed class ScanPathSafety : IDisposable
 
     internal static void WalkDirectories(string root, bool strict, CancellationToken ct,
         Func<string, bool> visit, int maxDepth = int.MaxValue)
+        => WalkDirectories(root, strict, ct, (path, _) => visit(path), maxDepth);
+
+    internal static void WalkDirectories(string root, bool strict, CancellationToken ct,
+        Func<string, uint, bool> visit, int maxDepth = int.MaxValue)
     {
         var stack = new Stack<(string Path, int Depth, ScanPathSafety Chain, IEnumerator<string> Children)>();
         try
@@ -87,7 +92,7 @@ internal sealed class ScanPathSafety : IDisposable
                     chain._handles.Add(handle);
                     ValidateEntry(path, InspectHandle(handle), parent.VolumeSerial, isDirectory: true);
                 }
-                if (!visit(path)) return false;
+                if (!visit(path, chain.VolumeSerial)) return false;
                 ct.ThrowIfCancellationRequested();
                 if (depth >= maxDepth) return true;
                 stack.Push((path, depth, chain, Directory.EnumerateDirectories(path).GetEnumerator()));
@@ -140,10 +145,25 @@ internal sealed class ScanPathSafety : IDisposable
         if (!V4ScanNative.GetFileInformationByHandle(handle, out var info)
             || !V4ScanNative.TryGetAttributeTagOrFallback(handle, info.FileAttributes, out uint attrs, out uint reparseTag))
             throw new IOException("Cannot verify scan handle metadata and volume identity.");
-        var buffer = new char[32768];
-        uint length = V4ScanNative.GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
-        if (length == 0 || length >= buffer.Length) throw new IOException("Cannot resolve physical scan path.");
-        return new Metadata(attrs, reparseTag, info.VolumeSerialNumber, new string(buffer, 0, (int)length));
+        char[] buffer = ArrayPool<char>.Shared.Rent(1024);
+        try
+        {
+            uint length = V4ScanNative.GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
+            if (length >= buffer.Length && length <= 32768)
+            {
+                int needed = Math.Min(checked((int)length + 1), 32769);
+                char[] larger = ArrayPool<char>.Shared.Rent(needed);
+                ArrayPool<char>.Shared.Return(buffer);
+                buffer = larger;
+                length = V4ScanNative.GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
+            }
+            if (length == 0 || length >= buffer.Length) throw new IOException("Cannot resolve physical scan path.");
+            return new Metadata(attrs, reparseTag, info.VolumeSerialNumber, new string(buffer, 0, (int)length));
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(buffer);
+        }
     }
 
     public void Dispose()

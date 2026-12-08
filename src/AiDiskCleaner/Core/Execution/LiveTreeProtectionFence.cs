@@ -151,13 +151,13 @@ internal sealed class LiveTreeProtectionFence(
                 !guard.CanRecycle || guard.MinimumRiskTier >= RiskTier.T3ProtectedAsset) ||
             ancestor && guard.Policy is PathGuardPolicy.BlockSubtree or PathGuardPolicy.SpecialManagedBucket)
             return "实时路径受安全规则保护：" + path;
-        bool active = _anchors.TryMatchPath(path, out _);
+        bool active = _anchors.TryMatchPath(path, out var activeAnchor);
         var match = context.EffectiveRules.Evaluate(path, siblings, children, allowDiskMarkerProbe: false, hasVerifiedAppContext: active);
         if (match is { IsProtectedSubMatch: true } or { EffectiveRiskTier: >= RiskTier.T3ProtectedAsset } &&
             (!ancestor || match.IsProtectedSubMatch || match.Rule.SafeSubs is not { Count: > 0 }))
             return "实时路径受安全规则保护：" + path;
         if (!ancestor && (_anchorRoots.ContainsOrHasDescendant(path) ||
-            active && match is not { IsSafeSubMatch: true } && match is not { DirectDeleteEligible: true }))
+            active && !LiveAnchorMap.AllowsCleanupInsideActiveAnchor(match, activeAnchor)))
             return "实时路径受在用应用保护：" + path;
         return null;
     }
