@@ -1,90 +1,82 @@
 # 大扫货（AiDiskCleaner）v4.0.0
 
-Windows 本地磁盘空间分析、清理与软件卸载工具。本地规则先识别候选项，可选使用自备模型分析；最终勾选与清理由用户确认。
+Windows 电脑上的磁盘空间扫描、垃圾清理与软件卸载工具。本地规则先帮你找出常见软件缓存，也可以按需接入自己的 AI 模型分析未知大目录；所有项目默认不勾选，确认后统一移入 Windows 回收站。
 
-## 清理与保护
+## 下载与运行前准备
 
-- **默认移入 Windows 回收站**：T1/T2 清理卡片与目录树手动清理统一使用 `IFileOperation` + `FOFX_RECYCLEONDELETE`。无法回收时停止并报告失败，不会静默转为永久删除。
-- **零预选**：清理候选项、目录节点与卸载残留默认不勾选。确认弹窗提供“跳过回收站直接永久删除（仅当文件过大超出回收站上限时使用）”，每次打开均重置为未勾选；主动勾选后才执行不可从回收站恢复的永久删除。
-- **实时子树保护**：`LiveTreeProtectionFence`、`ExecutionPathFence` 与 `RetainedPathHandle` 配合，在句柄固定路径的同时重新核对实时子树规则、应用锚点与用户 Keep。清理卡片和目录树操作均检查扫描后新增的受保护资产；路径身份变化、重解析点或无法安全核对时拒绝执行。
-- **本地应用保护**：通过 Registry、Processes、Services、开始菜单/桌面 `.lnk` 和 `System32\Tasks` 等 OS 锚点识别已安装及便携应用，在本机参与保护判断。
-- **软件卸载**：集成 [Bulk Crap Uninstaller](https://github.com/Klocman/Bulk-Crap-Uninstaller) 的 `UninstallTools` 引擎，调用软件卸载程序；卸载残留由用户另行选择、确认处理。
+在发布页（Releases）中提供两个 Windows x64 安装包（按需要二选一）：
 
-## 扫描与使用流程
+- **`AiDiskCleaner-v4.0.0-win-x64-portable.zip`（推荐，便携版）**：内置全部运行环境，解压到任意文件夹后双击 `AiDiskCleaner.exe` 即可运行。
+- **`AiDiskCleaner-v4.0.0-win-x64-fdd.zip`（轻量版）**：压缩包更小，适合系统里已经装过 `.NET 8 Windows Desktop Runtime` 的电脑，同样解压后运行 `AiDiskCleaner.exe`。
 
-1. 以管理员身份启动并选择磁盘。NTFS 整卷读取 `$MFT`，进度显示“磁盘文件索引”；整卷扫描仅非 NTFS 卷（如 FAT32/exFAT）使用内部目录扫描，NTFS 索引读取失败会报错。
-2. 查看本地规则结果和目录树；按需点击“AI 深度分析”。通过“影响说明”和“查看判断依据”检查清理建议，在“已保留”中查看保留项。
-3. 手动勾选后点击“移入回收站”，核对确认弹窗。目录树同样提供“移入回收站”；“软件卸载”页面处理应用卸载。
+运行要求与提示：
 
-`app.manifest` 声明 `requireAdministrator`，正常启动请求 UAC 提权；若通过非提权宿主启动，界面显示阻断式“需要管理员权限运行”，必须提权重启才能扫描和分析。
+- 仅支持 **Windows 10（18362 及以上）** 或 **Windows 11（64 位）**，需要以**管理员权限**运行（启动时系统弹窗请点「是」；若通过普通权限强制打开，界面会提示提权重开，无法直接扫盘）。
+- 本程序目前没有购买商业数字签名，Windows Defender SmartScreen 弹出提示时点击「更多信息 -> 仍要运行」即可。
+- 如需核对文件完整性，可在 PowerShell 中运行 `Get-FileHash 文件名 -Algorithm SHA256`，与发布页附带的 `SHA256SUMS.txt` 逐一对照。
 
-## AI 与隐私
+## 具体怎么使用
 
-AI 分析只使用目录/文件元数据，不读取待分析文件正文，也不提供 `sample_safe_content` 工具。发往模型的磁盘元数据经 `OutboundSanitizer` 处理：脱敏用户名、用户路径、密钥、令牌、邮箱、IP、电话，并清理提示词分隔符和隐藏控制字符。本地 OS 锚点采集会解析快捷方式和计划任务以获取应用关联信息；这些文件的字节不会发送给模型。
+### 1. 扫描磁盘（不配 AI 也能直接用）
 
-全盘分析由 `DiskPartitionPlanner` 规划分区，`FastDiskAiAnalyzer` 分批研判，`BatchedRedTeamReviewer` 复核，`LlmRateGate` 统一控制模型请求并发与限流。未配置模型时仍可使用本地扫描、规则清理、目录树和软件卸载。
+1. 打开软件后，在顶部「本地磁盘」栏点选你要清理的盘符（例如 `C:\` 或 `D:\`）。
+2. 点击右上角 **开始扫描**。NTFS 分区会直接读取磁盘索引（`$MFT`），通常几秒内出结果；FAT32/exFAT 等分区会自动按目录遍历统计。
+3. 扫完后，左侧会立刻列出本地规则识别出的常见缓存和临时文件，分为 **安全清理** 和 **待确认** 两类，并标出精确到数字的「独占可释放」空间。点开任意一条可以查看占用大小、具体路径，点击「查看判断依据」可展开详细说明。
 
-模型设置直接选择一个协议：`OpenAI Chat Completions`、`OpenAI Responses`、`Anthropic Messages` 或 `Gemini`。六个一键预设为 `DeepSeek`、`OpenAI`、`Anthropic`、`Gemini`、`Ollama 本地`、`自定义`；切换预设保留已有 `ApiKey`，“自定义”保留当前地址、协议与模型供编辑。连接测试使用所选协议。密钥通过 Windows DPAPI 按当前用户加密保存。
+### 2. 配置 AI 模型（可选，不配置不影响本地清理与卸载）
 
-## 运行要求
+如果你想让 AI 帮你研判本地规则认不出来的陌生大目录：
 
-- Windows 10（内部版本 18362 及以上）或 Windows 11，x64，管理员权限。
-- 自包含 portable 包无需另装 .NET；fdd 包需要 .NET 8 Windows Desktop Runtime。
-- 源码构建使用 .NET 8 SDK；发布脚本使用 PowerShell 7（`pwsh`）。
+1. 点击右上角 **AI 模型配置**，从 6 个预设里选一个：`DeepSeek`、`OpenAI`、`Anthropic`、`Gemini`、`Ollama 本地`、`自定义`。
+2. 确认接口协议（`OpenAI Chat Completions`、`OpenAI Responses`、`Anthropic Messages` 或 `Gemini`），填入你的接口地址、模型名称和 API Key（本地跑 Ollama 可以留空密钥）。
+3. 点击 **测试连接**，提示成功后点保存。API Key 只会用当前 Windows 用户的 DPAPI 加密存在你自己的电脑里。
 
-## 构建、测试与发布
+### 3. 运行 AI 深度分析（可选）
+
+1. 扫盘完成后，右上角提示有多少个未知目录可分析时，点击 **AI 深度分析**。
+2. 软件只会把本地规则没有覆盖到、且不在系统保护区里的未知目录汇总发送给你配置的模型，随后在列表里陆续给出清理建议。
+3. 所有 AI 建议同样需要经过本地安全检查，出现不确定或高风险项时默认直接保留，不盲目推荐删除。
+
+### 4. 勾选并执行清理（默认进入 Windows 回收站）
+
+1. 列表默认 **不勾选任何项目**。你可以单条勾选，也可以点击底部 **勾选全部安全项**（仅勾选安全性最高的可再生缓存，需要人工确认的大项目不会自动勾选）。
+2. 点击右下角 **移入回收站**，弹出「确认清理操作」窗口核对清理明细。
+3. 点击弹窗里的 **移入回收站** 开始执行。清错文件时可以直接打开 Windows 桌面回收站原样还原。
+4. 只有当单个大文件超过系统回收站容量上限时，才需要在确认弹窗里临时勾选「跳过回收站直接永久删除（仅当文件过大超出回收站上限时使用）」。该开关每次打开确认弹窗都会自动恢复为未勾选，防止误操作。
+
+### 5. 目录树浏览、记住并保留与软件卸载
+
+- **目录树手动清理**：把右侧详情栏切到 **目录树** 标签，按从大到小的顺序逐层打开任意文件夹。选中文件或目录并完成保护核对后，可以直接点 **打开所在位置** 或 **移入回收站**。
+- **记住并保留**：不想让某个项目以后再被推荐清理，选中它后点 **记住并保留**，后续每次扫描和 AI 分析都会自动绕开。点击顶部的 **已保留** 按钮可以查看系统自动保护的目录清单，或者取消你之前手动保留的记录。
+- **软件卸载与残留清理**：切换到左侧顶部的 **软件卸载** 页面，可以查看已安装的程序，勾选后调用软件自带的官方卸载程序；卸载完成后可以扫描相关残留文件和注册表项，由你手动勾选再清理。卸载残留删除同样只走回收站并受保护规则拦截。
+
+## 安全与隐私说明
+
+- **默认只进回收站**：磁盘清理、目录树手动清理与卸载后文件残留统一走 Windows 回收站接口（`IFileOperation` + `FOFX_RECYCLEONDELETE`）。遇到回收站拒收或空间不足时会直接报错停止，绝不会在后台静默改成永久删除。
+- **删前实时核对在用软件**：每次点击清理后、真正动文件之前，程序都会在 5 秒超时保护内重新读取一次本机正在运行的程序、系统服务、Win32/商店安装项、计划任务、桌面/开始菜单快捷方式以及 `OLLAMA_MODELS`、`HF_HOME` 等环境变量路径，并钉住目标目录句柄。只要发现目录正被软件占用、属于系统/环境变量保护路径，或目标存在软链接篡改与权限异常，立刻阻止操作。
+- **AI 阶段严格脱敏且不读文件内容**：启用 AI 分析时，程序只发送目录路径、字节数、时间跨度、扩展名分布和少量大文件名字，**不读取任何文件内部正文**。所有发给模型的文本都会先在本地过滤用户名、用户目录、常见密钥/Token、邮箱、IP、手机号和座机号。
+
+## 从源码构建与打包（开发者）
+
+构建环境需要 `.NET 8 SDK`（Windows x64）和 `PowerShell 7`（`pwsh`）。仓库内置了 `Bulk-Crap-Uninstaller` 子模块，克隆时请带 `--recurse-submodules`：
 
 ```powershell
 git clone --recurse-submodules https://github.com/DDWking/ai-disk-cleaner.git
 cd ai-disk-cleaner
-# 已克隆的仓库补齐子模块：
+# 如果已经普通克隆，运行下面这句补齐子模块：
 git submodule update --init --recursive
 ```
 
-BCU 子项目共享 `UninstallTools.dll`，以下命令必须串行执行，不要同时运行其他构建、测试或发布：
+由于卸载子模块共享 `UninstallTools.dll` 输出，请按顺序串行执行命令，不要同时开多个终端构建或测试：
 
 ```powershell
-dotnet build AiDiskCleaner.sln -c Debug --nologo
 dotnet build AiDiskCleaner.sln -c Release --nologo
 dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --nologo
 pwsh -NoProfile -File scripts/release.ps1
 ```
 
-发布脚本读取项目 `<Version>`，依次执行 Release 构建、测试和两个 `win-x64` 发布，检查主程序、规则、BCU 许可及辅助程序后生成压缩包，并写入、重新验证 SHA-256 清单。v4.0.0 输出为：
+打包脚本 `scripts/release.ps1` 会先跑一遍 Release 构建与全套单元测试，再输出 `AiDiskCleaner-v4.0.0-win-x64-portable.zip`、`AiDiskCleaner-v4.0.0-win-x64-fdd.zip` 和 `SHA256SUMS.txt` 到 `dist/release/` 目录。
 
-```text
-dist/release/AiDiskCleaner-v4.0.0-win-x64-portable.zip
-dist/release/AiDiskCleaner-v4.0.0-win-x64-fdd.zip
-dist/release/SHA256SUMS.txt
-```
+## 开源许可
 
-两个 zip 均以 `AiDiskCleaner.exe` 为根目录文件，解压后运行。`-OutDir` 可指定新的或空的输出目录，相对路径以仓库根目录为基准；临时发布目录在退出时删除。`-SkipTests` 仅跳过测试，仍会构建和发布。`SHA256SUMS.txt` 使用小写十六进制、两个空格分隔文件名、LF 换行和无 BOM UTF-8。CI 在 `windows-latest` 拉取递归子模块，检查发布脚本语法并串行执行 Release 构建、测试。
-
-真实 C: 盘基准为显式启用项，在管理员终端执行：
-
-```powershell
-$env:DASHAOHUO_RUN_REAL_C_BENCH="1"
-dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~RealCDriveMftBenchmark|FullyQualifiedName~RealCDriveAggregationBenchmark" --logger "console;verbosity=detailed"
-```
-
-## 主要目录
-
-```text
-rules/                         本地规则与 JSON Schema
-scripts/release.ps1             双发行包与校验清单
-src/AiDiskCleaner/Core/
-  Agent/                       全盘分区、分析与复核
-  Execution/                   回收站执行、路径围栏与实时子树保护
-  Firewall/                    出站元数据脱敏
-  Graph/                       规则、依赖与磁盘聚合
-  Llm/                         四协议客户端与限流
-  Scan/                        磁盘索引、目录扫描与本地应用锚点
-  Storage/                     SQLite 目录、审计与 Keep 记录
-src/AiDiskCleaner/ViewModels/   工作台、目录浏览与模型设置
-tests/AiDiskCleaner.Tests/      单元测试、WPF 冒烟与实机基准
-vendor/Bulk-Crap-Uninstaller/   卸载引擎子模块
-```
-
-## 许可
-
-本仓库采用 [MIT License](LICENSE)。BCU 组件采用 Apache License 2.0，详见 [THIRD-PARTY.md](THIRD-PARTY.md) 和发布包中的 `THIRD-PARTY/BCUninstaller/Licence.txt`。
+本项目采用 [MIT License](LICENSE) 开源；内置软件卸载模块来自 [Bulk Crap Uninstaller](https://github.com/Klocman/Bulk-Crap-Uninstaller)（Apache License 2.0），完整第三方声明见 [THIRD-PARTY.md](THIRD-PARTY.md)。
