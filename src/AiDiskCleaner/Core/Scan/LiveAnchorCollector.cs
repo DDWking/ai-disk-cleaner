@@ -1883,12 +1883,12 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                     }
 
                     processed++;
-                    if (IsUnhydratedCloudFile(file))
+                    if (IsUnhydratedCloudFile(file, strict))
                     {
                         continue;
                     }
 
-                    string? exePath = ExtractExecutablePath(TryExtractTaskXmlCommand(file));
+                    string? exePath = ExtractExecutablePath(TryExtractTaskXmlCommand(file, strict));
                     if (string.IsNullOrWhiteSpace(exePath)) continue;
                     string normExe = LiveAnchorMap.NormalizePath(exePath);
                     if (!Path.IsPathFullyQualified(normExe) || normExe.StartsWith(@"\\", StringComparison.Ordinal)) continue;
@@ -1912,7 +1912,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         break;
                     }
 
-                    if (!IsReparsePoint(subDir))
+                    if (!IsReparsePoint(subDir, strict))
                     {
                         stack.Push(subDir);
                     }
@@ -1926,7 +1926,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
     }
 
-    internal static string? TryExtractTaskXmlCommand(string xmlPath)
+    internal static string? TryExtractTaskXmlCommand(string xmlPath, bool strict = false)
     {
         try
         {
@@ -1960,7 +1960,7 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or XmlException)
+        catch (Exception ex) when (ex is XmlException || (!strict && (ex is IOException or UnauthorizedAccessException or ArgumentException)))
         {
             // Ignore unsafe, inaccessible, or malformed task definitions.
         }
@@ -1973,9 +1973,12 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
     // =========================================================================
 
     private static IReadOnlyList<LiveAnchorRecord> CollectShellShortcuts(CancellationToken ct, bool strict = false)
-    {
-        var roots = GetShellShortcutRoots(Environment.GetFolderPath, strict);
+        => CollectShellShortcutsFromRoots(GetShellShortcutRoots(Environment.GetFolderPath, strict)
+            .Select(static pair => (pair.Key, pair.Value)), ct, strict);
 
+    internal static IReadOnlyList<LiveAnchorRecord> CollectShellShortcutsFromRoots(
+        IEnumerable<(string Root, int MaxDepth)> roots, CancellationToken ct, bool strict = false)
+    {
         var results = new List<LiveAnchorRecord>(64);
         int processed = 0;
 
@@ -1996,12 +1999,12 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
                         }
 
                         processed++;
-                        if (IsUnhydratedCloudFile(lnkPath))
+                        if (IsUnhydratedCloudFile(lnkPath, strict))
                         {
                             continue;
                         }
 
-                        if (!BinaryShellLinkParser.TryParseFile(lnkPath, out ParsedShellLink? parsed) ||
+                        if (!BinaryShellLinkParser.TryParseFile(lnkPath, out ParsedShellLink? parsed, strict) ||
                             parsed.IsNetworkTarget || string.IsNullOrWhiteSpace(parsed.TargetPath)) continue;
 
                         string normTarget = LiveAnchorMap.NormalizePath(parsed.TargetPath);
@@ -2412,26 +2415,26 @@ public sealed class LiveAnchorCollector : ILiveAnchorCollector
         }
     }
 
-    private static bool IsReparsePoint(string path)
+    private static bool IsReparsePoint(string path, bool strict = false)
     {
         try
         {
             return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
         }
-        catch
+        catch (Exception) when (!strict)
         {
             return true;
         }
     }
 
-    private static bool IsUnhydratedCloudFile(string path)
+    private static bool IsUnhydratedCloudFile(string path, bool strict = false)
     {
         try
         {
             uint attrs = unchecked((uint)File.GetAttributes(path));
             return (attrs & (FileAttributeRecallOnOpen | FileAttributeRecallOnDataAccess)) != 0;
         }
-        catch
+        catch (Exception) when (!strict)
         {
             return false;
         }

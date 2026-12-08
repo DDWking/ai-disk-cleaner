@@ -408,6 +408,24 @@ public sealed class RulePackEvaluator
     });
     public static RulePackEvaluator Default => DefaultEvaluator.Value;
 
+    public static async Task<(RulePackEvaluator Evaluator, IReadOnlyList<ResolvedDynamicPath> DynamicPaths)> CreateWithDynamicPathsAsync(
+        bool enableCliProbes = true, Func<string, string?>? envGetter = null, ICliProbeRunner? cliRunner = null,
+        CancellationToken ct = default)
+    {
+        var directory = RulePackLoader.ResolveDefaultRulesDirectory() ?? throw new DirectoryNotFoundException("找不到清理规则目录。");
+        var packs = new RulePackLoader().LoadFromDirectory(directory);
+        if (!packs.IsValid) throw new InvalidDataException(string.Join("\n", packs.Errors.Select(e => e.Message)));
+        var resolver = new EnvAndCliPathResolver(envGetter, cliRunner,
+            additionalEnvVars: packs.AllRules.SelectMany(r => r.Anchors.EnvVars ?? []));
+        var paths = await resolver.ResolveAllAsync(enableCliProbes, ct).ConfigureAwait(false);
+        return (new RulePackEvaluator(packs.Packs, paths), paths);
+    }
+
+    public static async Task<RulePackEvaluator> CreateDynamicAsync(
+        bool enableCliProbes = true, Func<string, string?>? envGetter = null, ICliProbeRunner? cliRunner = null,
+        CancellationToken ct = default)
+        => (await CreateWithDynamicPathsAsync(enableCliProbes, envGetter, cliRunner, ct).ConfigureAwait(false)).Evaluator;
+
     private readonly IReadOnlyList<(string PackId, RuleDefinition Rule)> _rules;
     private readonly IReadOnlyDictionary<string, IReadOnlyList<ResolvedDynamicPath>> _dynamicPathsByRuleOrEnv;
     private readonly Dictionary<string, string[]> _patternSegments = new(StringComparer.Ordinal);

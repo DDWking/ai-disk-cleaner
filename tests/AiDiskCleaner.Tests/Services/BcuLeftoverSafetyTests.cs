@@ -134,6 +134,46 @@ public sealed class BcuLeftoverSafetyTests : IDisposable
         Assert.Equal("replacement", File.ReadAllText(file));
     }
 
+    [Fact]
+    public void DynamicOllamaModelsRuleProtectsExtensionlessBlobWhenRulesAreOmitted()
+    {
+        string? original = Environment.GetEnvironmentVariable("OLLAMA_MODELS");
+        string models = Directory.CreateDirectory(Path.Combine(_root, "ollama-models")).FullName;
+        string blobDir = Directory.CreateDirectory(Path.Combine(models, "blobs")).FullName;
+        string blob = Path.Combine(blobDir, "sha256-testblob");
+        File.WriteAllText(blob, "model");
+        var raw = new NoDirectDeleteJunk(new FileInfo(blob));
+        var item = BcuUninstallService.WrapJunk(raw);
+        item.Selected = true;
+        var recycle = new MovingRecycle(Path.Combine(_root, "recycled"));
+        var executor = new V4CleanupExecutor(new SqliteCatalogStore(Path.Combine(_root, "catalog.db")),
+            lockDetector: new NoLocks(), recycleBinService: recycle,
+            refreshAnchorsAsync: _ => Task.FromResult<IReadOnlyList<LiveAnchorRecord>>([]));
+        try
+        {
+            Environment.SetEnvironmentVariable("OLLAMA_MODELS", models);
+            var report = BcuUninstallService.DeleteLeftoversDetailed([item], filesystemExecutor: executor, rules: null);
+            Assert.Equal(0, report.Ok);
+            Assert.Equal(1, report.Fail);
+            Assert.Empty(report.Succeeded);
+            Assert.Equal(0, recycle.Calls);
+            Assert.Equal("model", File.ReadAllText(blob));
+            Assert.Equal(0, raw.DirectDeletes);
+
+            // Prove protection came from dynamic rules, not another execution failure.
+            var staticReport = BcuUninstallService.DeleteLeftoversDetailed([item], filesystemExecutor: executor, rules: RulePackEvaluator.Default);
+            Assert.Equal(1, staticReport.Ok);
+            Assert.Equal(0, staticReport.Fail);
+            Assert.Equal(1, recycle.Calls);
+            Assert.False(File.Exists(blob));
+            Assert.Equal("model", File.ReadAllText(Path.Combine(_root, "recycled")));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OLLAMA_MODELS", original);
+        }
+    }
+
     private sealed class NoDirectDeleteJunk(FileSystemInfo path) : FileSystemJunk(path, null!, null!)
     {
         public int DirectDeletes { get; private set; }
@@ -146,7 +186,8 @@ public sealed class BcuLeftoverSafetyTests : IDisposable
         public void SendToRecycleBin(string path, Action<string>? preDeleteVerify = null)
         {
             preDeleteVerify!(path);
-            Directory.Move(path, destination);
+            if (Directory.Exists(path)) Directory.Move(path, destination);
+            else File.Move(path, destination);
             Calls++;
         }
     }

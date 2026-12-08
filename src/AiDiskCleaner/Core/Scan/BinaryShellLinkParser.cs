@@ -75,6 +75,9 @@ public static class BinaryShellLinkParser
 
     /// <summary>Reads a bounded local shortcut without recalling cloud data or following reparse points.</summary>
     public static bool TryParseFile(string lnkPath, [NotNullWhen(true)] out ParsedShellLink? result)
+        => TryParseFile(lnkPath, out result, strict: false);
+
+    internal static bool TryParseFile(string lnkPath, [NotNullWhen(true)] out ParsedShellLink? result, bool strict)
     {
         result = null;
         try
@@ -99,7 +102,7 @@ public static class BinaryShellLinkParser
 
             return TryParseCore(buffer.AsSpan(0, totalRead), lnkPath, out result);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (!strict && (ex is IOException or UnauthorizedAccessException or ArgumentException))
         {
             return false;
         }

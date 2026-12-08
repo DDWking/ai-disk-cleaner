@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Core.Scan;
 using AiDiskCleaner.Native;
@@ -11,6 +12,185 @@ namespace AiDiskCleaner.Tests.Scan;
 
 public sealed class ScanSafetyRegressionTests
 {
+    [Theory]
+    [InlineData(FileSystemRights.ReadData)]
+    [InlineData(FileSystemRights.ReadData | FileSystemRights.ReadAttributes)]
+    public void TaskXmlFileReadDeniedPropagatesOnlyInStrictMode(FileSystemRights deniedRights)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-task-file-acl-").FullName;
+        string denied = Path.Combine(root, "denied-task");
+        string readable = Path.Combine(root, "readable-task");
+        File.WriteAllText(denied, TaskXml());
+        File.WriteAllText(readable, TaskXml());
+        using var identity = WindowsIdentity.GetCurrent();
+        using var token = WindowsAclTestToken.Create(identity);
+        var deny = new FileSystemAccessRule(identity.User!, deniedRights, AccessControlType.Deny);
+        var security = new FileInfo(denied).GetAccessControl();
+        security.AddAccessRule(deny);
+        try
+        {
+            new FileInfo(denied).SetAccessControl(security);
+            Assert.Throws<UnauthorizedAccessException>(() => WindowsIdentity.RunImpersonated(token,
+                () => LiveAnchorCollector.TryExtractTaskXmlCommand(denied, strict: true)));
+            Assert.Throws<UnauthorizedAccessException>(() => WindowsIdentity.RunImpersonated(token,
+                () => LiveAnchorCollector.CollectScheduledTaskXmlsCore([], default, strict: true, root)));
+            Assert.Null(WindowsIdentity.RunImpersonated(token,
+                () => LiveAnchorCollector.TryExtractTaskXmlCommand(denied, strict: false)));
+            Assert.Equal(@"D:\Fixture\app.exe", WindowsIdentity.RunImpersonated(token,
+                () => LiveAnchorCollector.TryExtractTaskXmlCommand(readable, strict: false)));
+            var anchors = new List<LiveAnchorRecord>();
+            WindowsIdentity.RunImpersonated(token, () => LiveAnchorCollector.CollectScheduledTaskXmlsCore(anchors, default, strict: false, root));
+            Assert.Equal(readable, Assert.Single(anchors).SourceKeyOrPath);
+        }
+        finally
+        {
+            security.RemoveAccessRuleSpecific(deny);
+            new FileInfo(denied).SetAccessControl(security);
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void TaskXmlSharingLockPropagatesOnlyInStrictMode()
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-task-file-lock-").FullName;
+        string locked = Path.Combine(root, "locked-task");
+        string readable = Path.Combine(root, "readable-task");
+        File.WriteAllText(locked, TaskXml());
+        File.WriteAllText(readable, TaskXml());
+        try
+        {
+            using var stream = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Throws<IOException>(() => LiveAnchorCollector.TryExtractTaskXmlCommand(locked, strict: true));
+            Assert.Throws<IOException>(() => LiveAnchorCollector.CollectScheduledTaskXmlsCore([], default, strict: true, root));
+            Assert.Null(LiveAnchorCollector.TryExtractTaskXmlCommand(locked, strict: false));
+            Assert.Equal(@"D:\Fixture\app.exe", LiveAnchorCollector.TryExtractTaskXmlCommand(readable, strict: false));
+            var anchors = new List<LiveAnchorRecord>();
+            LiveAnchorCollector.CollectScheduledTaskXmlsCore(anchors, default, strict: false, root);
+            Assert.Equal(readable, Assert.Single(anchors).SourceKeyOrPath);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData(FileSystemRights.ReadData)]
+    [InlineData(FileSystemRights.ReadData | FileSystemRights.ReadAttributes)]
+    public void ShellLinkFileReadDeniedPropagatesOnlyInStrictMode(FileSystemRights deniedRights)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-lnk-file-acl-").FullName;
+        string denied = Path.Combine(root, "denied.lnk");
+        string readable = Path.Combine(root, "readable.lnk");
+        File.WriteAllBytes(denied, BuildTestLnk());
+        File.WriteAllBytes(readable, BuildTestLnk());
+        using var identity = WindowsIdentity.GetCurrent();
+        using var token = WindowsAclTestToken.Create(identity);
+        var deny = new FileSystemAccessRule(identity.User!, deniedRights, AccessControlType.Deny);
+        var security = new FileInfo(denied).GetAccessControl();
+        security.AddAccessRule(deny);
+        try
+        {
+            new FileInfo(denied).SetAccessControl(security);
+            Assert.Throws<UnauthorizedAccessException>(() => WindowsIdentity.RunImpersonated(token,
+                () => BinaryShellLinkParser.TryParseFile(denied, out _, strict: true)));
+            Assert.Throws<UnauthorizedAccessException>(() => WindowsIdentity.RunImpersonated(token,
+                () => LiveAnchorCollector.CollectShellShortcutsFromRoots([(root, 0)], default, strict: true)));
+            Assert.False(WindowsIdentity.RunImpersonated(token,
+                () => BinaryShellLinkParser.TryParseFile(denied, out _, strict: false)));
+            Assert.True(WindowsIdentity.RunImpersonated(token,
+                () => BinaryShellLinkParser.TryParseFile(readable, out ParsedShellLink? parsed, strict: false)));
+            var anchors = WindowsIdentity.RunImpersonated(token,
+                () => LiveAnchorCollector.CollectShellShortcutsFromRoots([(root, 0)], default, strict: false));
+            Assert.Equal(readable, Assert.Single(anchors).SourceKeyOrPath);
+        }
+        finally
+        {
+            security.RemoveAccessRuleSpecific(deny);
+            new FileInfo(denied).SetAccessControl(security);
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void ShellLinkSharingLockPropagatesOnlyInStrictMode()
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-lnk-file-lock-").FullName;
+        string locked = Path.Combine(root, "locked.lnk");
+        string readable = Path.Combine(root, "readable.lnk");
+        File.WriteAllBytes(locked, BuildTestLnk());
+        File.WriteAllBytes(readable, BuildTestLnk());
+        try
+        {
+            using var stream = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Throws<IOException>(() => BinaryShellLinkParser.TryParseFile(locked, out _, strict: true));
+            Assert.Throws<IOException>(() => LiveAnchorCollector.CollectShellShortcutsFromRoots([(root, 0)], default, strict: true));
+            Assert.False(BinaryShellLinkParser.TryParseFile(locked, out _, strict: false));
+            Assert.True(BinaryShellLinkParser.TryParseFile(readable, out _, strict: false));
+            var anchors = LiveAnchorCollector.CollectShellShortcutsFromRoots([(root, 0)], default, strict: false);
+            Assert.Equal(readable, Assert.Single(anchors).SourceKeyOrPath);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("short")]
+    [InlineData("header")]
+    [InlineData("clsid")]
+    [InlineData("payload")]
+    public void StrictShellLinkReaderStillSkipsMalformedFiles(string corruption)
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-lnk-malformed-").FullName;
+        try
+        {
+            byte[] bytes = BuildTestLnk();
+            if (corruption == "short") bytes = bytes[..32];
+            else if (corruption == "header") bytes[0] = 0;
+            else if (corruption == "clsid") bytes[4] ^= 0xFF;
+            else BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x4C, 4), uint.MaxValue);
+            string path = Path.Combine(root, "malformed.lnk");
+            File.WriteAllBytes(path, bytes);
+            Assert.False(BinaryShellLinkParser.TryParseFile(path, out var parsed, strict: true));
+            Assert.Null(parsed);
+            Assert.Empty(LiveAnchorCollector.CollectShellShortcutsFromRoots([(root, 0)], default, strict: true));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void StrictTaskReaderStillSkipsMalformedXml()
+    {
+        string root = Directory.CreateTempSubdirectory("dsh-task-malformed-").FullName;
+        try
+        {
+            string path = Path.Combine(root, "malformed-task");
+            File.WriteAllText(path, "<Task><Actions></Task>");
+            Assert.Null(LiveAnchorCollector.TryExtractTaskXmlCommand(path, strict: true));
+            var anchors = new List<LiveAnchorRecord>();
+            LiveAnchorCollector.CollectScheduledTaskXmlsCore(anchors, default, strict: true, root);
+            Assert.Empty(anchors);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static string TaskXml() => @"<Task><Actions><Exec><Command>D:\Fixture\app.exe</Command></Exec></Actions></Task>";
+
+    private static byte[] BuildTestLnk()
+    {
+        const int headerSize = 0x4C;
+        byte[] local = Encoding.ASCII.GetBytes(@"D:\Fixture\app.exe" + '\0');
+        int linkInfoSize = 0x1C + local.Length;
+        byte[] bytes = new byte[headerSize + linkInfoSize + 4];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 0x4C);
+        new Guid(0x00021401u, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46).TryWriteBytes(bytes.AsSpan(4, 16));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x14, 4), 0x02);
+        int o = headerSize;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(o, 4), (uint)linkInfoSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(o + 4, 4), 0x1C);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(o + 8, 4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(o + 0x10, 4), 0x1C);
+        local.CopyTo(bytes, o + 0x1C);
+        return bytes;
+    }
+
     [Theory]
     [InlineData(true, 0, 1)]
     [InlineData(false, 0, 1)]

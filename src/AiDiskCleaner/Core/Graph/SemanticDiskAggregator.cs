@@ -34,14 +34,10 @@ public sealed class SemanticDiskAggregator
 
     public static async Task<SemanticDiskAggregator> CreateDefaultAsync(CancellationToken ct = default)
     {
-        var directory = RulePackLoader.ResolveDefaultRulesDirectory() ?? throw new DirectoryNotFoundException("找不到清理规则目录。");
-        var packs = new RulePackLoader().LoadFromDirectory(directory);
-        if (!packs.IsValid) throw new InvalidDataException(string.Join("\n", packs.Errors.Select(e => e.Message)));
-        var resolver = new EnvAndCliPathResolver(additionalEnvVars: packs.AllRules.SelectMany(r => r.Anchors.EnvVars ?? []));
-        var paths = await resolver.ResolveAllAsync(enableCliProbes: true, ct).ConfigureAwait(false);
+        var (rules, paths) = await RulePackEvaluator.CreateWithDynamicPathsAsync(enableCliProbes: true, ct: ct).ConfigureAwait(false);
         var registrations = new RegistryWslDistroProvider().GetRegisteredDistros();
         var edges = new DependencyEdgeExtractor(new SnapshotWslProvider(registrations));
-        return new SemanticDiskAggregator(new RulePackEvaluator(packs.Packs, paths), edges, dynamicPaths: paths);
+        return new SemanticDiskAggregator(rules, edges, dynamicPaths: paths);
     }
 
     /// <summary>Partitions the arenas using the optional canonical keep set returned by <see cref="PersistentKeepPolicy.ReadPaths"/>.</summary>

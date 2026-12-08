@@ -278,10 +278,12 @@ public static class BcuUninstallService
                         filesystemExecutor = new V4CleanupExecutor(catalog,
                             refreshAnchorsAsync: tok => anchors.CollectAnchorsStrictlyAsync(tok));
                     }
+                    effectiveRules ??= RulePackEvaluator.CreateDynamicAsync(enableCliProbes: true, ct: ct)
+                        .GetAwaiter().GetResult();
                     var order = new SignedCleanupOrder(Guid.NewGuid().ToString("N"), "bcu-leftover",
                         "junk:" + item.ReviewedCanonicalPath, ExecutorAction.RecycleBin,
                         [item.ReviewedCanonicalPath], [item.ReviewedCanonicalPath], item.ReviewedIdentityOptionsJson, 0)
-                    { ProtectionContext = new CleanupProtectionContext(effectiveRules ??= RulePackEvaluator.Default, []) };
+                    { ProtectionContext = new CleanupProtectionContext(effectiveRules, []) };
                     var report = filesystemExecutor.ExecuteOrdersAsync([order], dryRunOnly: false, progress: null, ct)
                         .GetAwaiter().GetResult();
                     if (!report.ItemOutcomes.Any(outcome => outcome.Disposition == CleanupDisposition.Executed))
