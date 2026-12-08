@@ -18,32 +18,42 @@ public sealed class CandidateOptions
     /// <summary>太小的目录不值得占用一次模型注意力。</summary>
     public long MinSizeBytes { get; init; } = 10L * 1024 * 1024;
 
-    /// <summary>只看到这个深度，避免整棵子树刷屏。</summary>
-    public int MaxDepth { get; init; } = 4;
+    /// <summary>默认扫描深度（04 v4.1 提升到 6 层，保证子工程与嵌套缓存全覆盖）。</summary>
+    public int MaxDepth { get; init; } = 6;
 
-    public int MaxCandidates { get; init; } = 200;
+    /// <summary>0 或负数表示不限总数，全量参与分析。</summary>
+    public int MaxCandidates { get; init; } = 0;
 
-    /// <summary>同一父目录最多几个候选。</summary>
-    public int MaxPerParent { get; init; } = 8;
+    /// <summary>同一父目录下最多几个候选（0 或负数表示不限）。</summary>
+    public int MaxPerParent { get; init; } = 0;
 
     public int OldAgeDays { get; init; } = 180;
 
     public long OldMinSizeBytes { get; init; } = 500L * 1024 * 1024;
+
+    /// <summary>可选「记住并保留」判定：命中则节点及整棵子树都不进候选。</summary>
+    public Func<string, bool>? IsUserKept { get; init; }
+
+    public CandidateOptions CloneWithUserKept(Func<string, bool>? isUserKept) => new()
+    {
+        MinSizeBytes = MinSizeBytes,
+        MaxDepth = MaxDepth,
+        MaxCandidates = MaxCandidates,
+        MaxPerParent = MaxPerParent,
+        OldAgeDays = OldAgeDays,
+        OldMinSizeBytes = OldMinSizeBytes,
+        IsUserKept = IsUserKept ?? isUserKept,
+    };
 }
 
 /// <summary>
 /// 候选集：纯本地、确定性、不依赖 AI。
 ///
-/// 入口是「树的规模 + 年龄 + 本地签名 + 保护路径」，P1 再接 CleanReport 的规则命中。
-/// 保护路径（<see cref="ProtectedPaths"/> 判为 Blocked）**整棵子树都不进候选**，也不继续下钻。
+/// 保护路径（<see cref="ProtectedPaths"/> 判为 Blocked）或用户显式保留目录（<see cref="CandidateOptions.IsUserKept"/>）
+/// 整棵子树都不进候选，也不继续下钻。默认取消候选总数与单父数量硬截断。
 /// </summary>
 public static class CandidateSelector
 {
-    /// <summary>
-    /// 这些是「容器根」而不是可清理对象：整目录删掉等于毁系统/毁账号。
-    /// ProtectedPaths 对它们本身返回 Allowed/Confirm（真正硬拦的是里面的关键子目录），
-    /// 所以候选层要单独把它们排除，避免模型看到「Program Files 有 40GB」就建议整个删。
-    /// </summary>
     private static readonly HashSet<string> ContainerRoots = new(StringComparer.OrdinalIgnoreCase)
     {
         "Program Files",
@@ -66,6 +76,7 @@ public static class CandidateSelector
         {
             if (!FolderIndex.IsRealFolder(child)) continue;
             if (ProtectedPaths.IsCleanupBlocked(child)) continue;
+            if (options.IsUserKept?.Invoke(child.FullPath) == true) continue;
             stack.Push((child, 1));
         }
 
@@ -73,8 +84,8 @@ public static class CandidateSelector
         {
             var (node, depth) = stack.Pop();
 
-            // 命中保护路径的子树直接剪掉：既不进候选，也不继续下钻。
             if (ProtectedPaths.IsCleanupBlocked(node)) continue;
+            if (options.IsUserKept?.Invoke(node.FullPath) == true) continue;
 
             if (node.Size >= options.MinSizeBytes
                 && !ProtectedPaths.IsDriveRoot(node.FullPath)
@@ -96,36 +107,53 @@ public static class CandidateSelector
             }
         }
 
-        // 稳定排序：分数降序，相对路径升序兜底。
+        // 按顶级目录分组排序：保证相邻同组目录落入同一批（组按最高分降序，组内按 Score 降序 + RelPath 升序）
+        var groupMaxScore = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in considered)
+        {
+            string group = TopGroupOf(item.RelPath);
+            if (!groupMaxScore.TryGetValue(group, out double best) || item.Score > best)
+                groupMaxScore[group] = item.Score;
+        }
+
         var ranked = considered
-            .OrderByDescending(c => c.Score)
+            .OrderByDescending(c => groupMaxScore[TopGroupOf(c.RelPath)])
+            .ThenBy(c => TopGroupOf(c.RelPath), StringComparer.OrdinalIgnoreCase)
+            .ThenByDescending(c => c.Score)
             .ThenBy(c => c.RelPath, StringComparer.Ordinal)
             .ToList();
 
-        var kept = new List<CandidateItem>(Math.Min(ranked.Count, options.MaxCandidates));
-        var perParent = new Dictionary<FileEntry, int>(ReferenceEqualityComparer.Instance);
+        bool hasTotalCap = options.MaxCandidates > 0;
+        bool hasParentCap = options.MaxPerParent > 0;
+        if (!hasTotalCap && !hasParentCap)
+            return new CandidateSet(ranked, false, considered.Count);
+
+        var kept = new List<CandidateItem>(hasTotalCap ? Math.Min(ranked.Count, options.MaxCandidates) : ranked.Count);
+        var perParent = hasParentCap ? new Dictionary<FileEntry, int>(ReferenceEqualityComparer.Instance) : null;
         bool truncated = false;
 
         foreach (var item in ranked)
         {
-            if (kept.Count >= options.MaxCandidates)
+            if (hasTotalCap && kept.Count >= options.MaxCandidates)
             {
                 truncated = true;
                 break;
             }
 
-            var node = index.TryGet(item.FolderId, out var entry) ? entry : null;
-            var parent = node?.Parent;
-            if (parent is not null)
+            if (perParent != null)
             {
-                perParent.TryGetValue(parent, out int count);
-                if (count >= options.MaxPerParent)
+                var node = index.TryGet(item.FolderId, out var entry) ? entry : null;
+                var parent = node?.Parent;
+                if (parent is not null)
                 {
-                    truncated = true;
-                    continue;
+                    perParent.TryGetValue(parent, out int count);
+                    if (count >= options.MaxPerParent)
+                    {
+                        truncated = true;
+                        continue;
+                    }
+                    perParent[parent] = count + 1;
                 }
-
-                perParent[parent] = count + 1;
             }
 
             kept.Add(item);
@@ -134,18 +162,22 @@ public static class CandidateSelector
         return new CandidateSet(kept, truncated, considered.Count);
     }
 
-    /// <summary>盘符根下的一级「容器目录」，整目录不可作为清理对象。</summary>
+    private static string TopGroupOf(string? relPath)
+    {
+        if (string.IsNullOrWhiteSpace(relPath)) return "";
+        string s = relPath.TrimStart('\\');
+        if (s.Length >= 3 && s[1] == ':' && s[2] == '\\') s = s[3..];
+        int slash = s.IndexOf('\\');
+        return slash > 0 ? s[..slash] : s;
+    }
+
     private static bool IsContainerRoot(FileEntry node)
     {
         if (node.Parent is null) return false;
-        if (node.Parent.Parent is not null) return false; // 只判盘根直接子项
+        if (node.Parent.Parent is not null) return false;
         return ContainerRoots.Contains(node.Name);
     }
 
-    /// <summary>
-    /// score = w1·log10(size) + w2·min(age,730)/365 + w3·ruleConfidence + w4·appHint - p2·systemPenalty
-    /// P0 没有规则引擎，ruleConfidence 用签名命中做保守替代（Keep 类签名不给分）。
-    /// </summary>
     public static double Score(ScanSession session, FileEntry node)
     {
         double age = Math.Min(EvidenceCardBuilder.AgeDays(session, node.Modified), 730) / 365.0;

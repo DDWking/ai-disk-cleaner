@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.IO;
 using System.Text.RegularExpressions;
+using AiDiskCleaner.Core.Firewall;
 using AiDiskCleaner.Models;
 
 namespace AiDiskCleaner.Services.Agent;
@@ -16,8 +18,7 @@ public sealed record CardRuleRef(string Id, double Confidence);
 /// <summary>
 /// 证据卡：唯一允许出站的目录事实。
 ///
-/// 字段故意做少：够判断，不够泄露。同一 scanId + folderId + cardVersion
-/// 必须字节级相同（用会话里的 ScannedAt 算 ageDays，不读当前时间）。
+/// 同一 scanId + folderId + cardVersion 保持确定性。
 /// </summary>
 public sealed record EvidenceCard(
     string FolderId,
@@ -42,11 +43,20 @@ public sealed record EvidenceCard(
 {
     /// <summary>本地软件签名 key（AppSignatures.Classify 的 Key），用于校验 app: 证据引用。</summary>
     public string? AppKey { get; init; }
+
+    /// <summary>目录及一层子项内检测到的工程/模型标识（如 .git、package.json、.safetensors）。</summary>
+    public IReadOnlyList<string> ProjectMarkers { get; init; } = Array.Empty<string>();
+
+    /// <summary>按体积降序排列的头部子目录摘要（name + 格式化体积）。</summary>
+    public IReadOnlyList<string> TopSubDirs { get; init; } = Array.Empty<string>();
+
+    /// <summary>本地结构与活跃信号标签（如 recent:&lt;7d、has-exe、game-marker、keep-sig）。</summary>
+    public IReadOnlyList<string> ActiveSignals { get; init; } = Array.Empty<string>();
 }
 
 public enum CardPrivacyMode
 {
-    /// <summary>默认：只出相对路径，用户名替换为 %USER%。</summary>
+    /// <summary>默认：只出相对路径，用户名替换为 %USER%，并经出站防火墙脱敏。</summary>
     Relative,
 
     /// <summary>出完整路径（需用户显式开启）。</summary>
@@ -66,16 +76,35 @@ public sealed class EvidenceCardOptions
     public Func<FileEntry, IReadOnlyList<CardRuleRef>>? Rules { get; init; }
 }
 
-/// <summary>证据卡构建器：纯函数，只读树，不碰文件系统。</summary>
+/// <summary>证据卡构建器：纯函数，只读内存树，不碰文件系统。</summary>
 public static class EvidenceCardBuilder
 {
     public const int MaxTypeMix = 8;
     public const int MaxSamples = 6;
     public const int MaxSampleDirs = 5;
+    public const int MaxProjectMarkers = 6;
+    public const int MaxTopSubDirs = 6;
 
     private static readonly Regex UserSegment = new(
         @"(^|\\)Users\\([^\\]+)(?=\\|$)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> ExactMarkerNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", "package.json", "Cargo.toml", "pyproject.toml", "pyvenv.cfg",
+        "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "CMakeLists.txt",
+        "Dockerfile", "tsconfig.json", "requirements.txt",
+    };
+
+    private static readonly HashSet<string> MarkerExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".sln", ".csproj", ".fsproj", ".safetensors", ".gguf",
+    };
+
+    private static readonly HashSet<string> GameSignals = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "steamapps", "steam_api64.dll", "steam_api.dll", "UnityPlayer.dll", "UnrealEngine",
+    };
 
     public static EvidenceCard Build(ScanSession session, FolderIndex index, FileEntry dir, EvidenceCardOptions? options = null)
     {
@@ -100,14 +129,22 @@ public static class EvidenceCardBuilder
             .OrderByDescending(f => f.Size)
             .ThenBy(f => f.Name, StringComparer.Ordinal)
             .Take(MaxSamples)
-            .Select(f => f.Name)
+            .Select(f => SanitizeOutbound(f.Name, options.Privacy))
             .ToList();
 
-        var sampleDirs = dirs
+        var orderedDirs = dirs
             .OrderByDescending(d => d.Size)
             .ThenBy(d => d.Name, StringComparer.Ordinal)
+            .ToList();
+
+        var sampleDirs = orderedDirs
             .Take(MaxSampleDirs)
-            .Select(d => d.Name)
+            .Select(d => SanitizeOutbound(d.Name, options.Privacy))
+            .ToList();
+
+        var topSubDirs = orderedDirs
+            .Take(MaxTopSubDirs)
+            .Select(d => $"{SanitizeOutbound(d.Name, options.Privacy)} ({FileEntry.FormatSize(d.Size)})")
             .ToList();
 
         string relPath = index.GetRelPath(dir);
@@ -115,10 +152,11 @@ public static class EvidenceCardBuilder
         {
             CardPrivacyMode.Off => null,
             CardPrivacyMode.Full => relPath,
-            _ => Redact(relPath),
+            _ => Redact(SanitizeOutbound(relPath, CardPrivacyMode.Relative)),
         };
 
         int ageDays = AgeDays(session, dir.Modified);
+        var (markers, signals) = InspectSignalsFromMemoryTree(dir, ageDays);
 
         return new EvidenceCard(
             FolderId: index.GetFolderId(dir) ?? FolderIndex.MakeFolderId(relPath),
@@ -142,7 +180,72 @@ public static class EvidenceCardBuilder
             FullPath: options.Privacy == CardPrivacyMode.Full ? dir.FullPath : null)
         {
             AppKey = AppSignatures.Classify(dir.FullPath)?.Key,
+            ProjectMarkers = markers,
+            TopSubDirs = topSubDirs,
+            ActiveSignals = signals,
         };
+    }
+
+    private static (IReadOnlyList<string> Markers, IReadOnlyList<string> Signals) InspectSignalsFromMemoryTree(FileEntry dir, int ageDays)
+    {
+        var markers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasExe = false;
+        bool hasGame = false;
+
+        void InspectEntry(FileEntry entry)
+        {
+            string name = (entry.Name ?? "").Trim();
+            if (name.Length == 0 || entry.IsFilesGroup) return;
+
+            if (ExactMarkerNames.Contains(name))
+                markers.Add(name);
+
+            string ext = Path.GetExtension(name);
+            if (MarkerExtensions.Contains(ext))
+                markers.Add("*" + ext.ToLowerInvariant());
+
+            if (GameSignals.Contains(name) || ext.Equals(".pak", StringComparison.OrdinalIgnoreCase))
+                hasGame = true;
+
+            if (!entry.IsDirectory && (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) || ext.Equals(".msi", StringComparison.OrdinalIgnoreCase)))
+                hasExe = true;
+        }
+
+        InspectEntry(dir);
+        foreach (var child in dir.ChildList)
+        {
+            InspectEntry(child);
+            if (child.IsDirectory && !child.IsReparsePoint && child.ChildList.Count > 0)
+            {
+                int scanned = 0;
+                foreach (var grand in child.ChildList)
+                {
+                    if (++scanned > 64) break;
+                    InspectEntry(grand);
+                }
+            }
+        }
+
+        var signals = new List<string>(5);
+        if (ageDays <= 7) signals.Add("recent:<7d");
+        if (hasExe) signals.Add("has-exe");
+        if (hasGame) signals.Add("game-marker");
+        if (dir.IsReparsePoint) signals.Add("reparse");
+        if (AppSignatures.Classify(dir.FullPath)?.Risk == CleanRisk.Keep) signals.Add("keep-sig");
+
+        var sortedMarkers = markers
+            .OrderBy(m => m, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxProjectMarkers)
+            .ToList();
+
+        return (sortedMarkers, signals);
+    }
+
+    private static string SanitizeOutbound(string? value, CardPrivacyMode privacy)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        if (privacy == CardPrivacyMode.Full) return value;
+        return OutboundSanitizer.SanitizeInner(value, out _);
     }
 
     /// <summary>把用户目录名换掉：C:\Users\Alice\x → C:\Users\%USER%\x。</summary>

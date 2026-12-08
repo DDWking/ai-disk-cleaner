@@ -51,7 +51,7 @@ internal static class Program
         Check("提示词卡片数量正确", CountOccurrences(user, "\"folderId\"") == 3);
         Check("系统提示词要求引用证据", PromptBuilder.SystemPrompt.Contains("evidenceRefs", StringComparison.Ordinal)
             && PromptBuilder.SystemPrompt.Contains("folderId", StringComparison.Ordinal));
-        Check("提示词版本固定", PromptBuilder.Version == "cleanup-report-v1");
+        Check("提示词版本固定", PromptBuilder.Version == "cleanup-report-v2");
     }
 
     // ───────────────────────── 解析与校验 ─────────────────────────

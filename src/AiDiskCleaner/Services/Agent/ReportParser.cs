@@ -101,12 +101,13 @@ public static class ReportParser
             foreach (var card in cards)
                 byFolder[card.FolderId] = card;
 
+            int maxItemsForBatch = Math.Max(MaxItems, cards.Count);
             int index = 0;
             foreach (var element in items.EnumerateArray())
             {
-                if (index >= MaxItems)
+                if (index >= maxItemsForBatch)
                 {
-                    batch.Warnings.Add($"items 超过 {MaxItems} 条，已截断");
+                    batch.Warnings.Add($"items 超过 {maxItemsForBatch} 条，已截断");
                     break;
                 }
 
@@ -254,6 +255,12 @@ public static class ReportParser
                     Label = "软件：" + (string.IsNullOrWhiteSpace(card.ProductHint) ? value : card.ProductHint),
                     Target = "app",
                 };
+
+            case "marker":
+                bool markerMatch = card.ProjectMarkers.Any(m => m.Equals(value, StringComparison.OrdinalIgnoreCase) || m.Contains(value, StringComparison.OrdinalIgnoreCase))
+                    || card.ActiveSignals.Any(s => s.Equals(value, StringComparison.OrdinalIgnoreCase) || s.Contains(value, StringComparison.OrdinalIgnoreCase));
+                if (!markerMatch) return null;
+                return new ReportEvidence { Ref = reference, Label = "特征：" + value, Target = "marker" };
 
             case "age":
                 int? days = ParseAgeDays(value);

@@ -593,21 +593,37 @@ public sealed class FolderClassificationService
                 return rule.Id;
         }
 
-        // 2) 知名开发引擎 / IDE / 虚拟机目录名（避免 Unity 内置 UnityPlayer.dll 误判为游戏）
+        // 2) 知名开发引擎 / IDE / AI 工具 / 虚拟机目录名（避免 Unity 内置 UnityPlayer.dll 误判为游戏）
         if (HasEnabled("dev") && (lowerName == "unity" || lowerName.StartsWith("unity ") || lowerName.StartsWith("unity_")
             || lowerName.Contains("unreal") || lowerName.Contains("godot") || lowerName.Contains("blender")
             || lowerName.Contains("visual studio") || lowerName.Contains("jetbrains") || lowerName.Contains("android studio")
             || lowerName.Contains("vscode") || lowerName.Contains("vmware") || lowerName.Contains("virtualbox")
             || lowerName.Contains("pintos") || lowerName.Contains("docker") || lowerName == "msys64" || lowerName == "mingw"
+            || hint.Contains("ollama") || hint.Contains("huggingface") || hint.Contains("comfyui")
+            || hint.Contains("lmstudio") || hint.Contains("lm studio") || hint.Contains("cursor")
+            || hint.Contains("windsurf") || hint.Contains("trae") || hint.Contains("qoder")
+            || hint.Contains("claude") || hint.Contains("codex") || hint.Contains("antigravity")
+            || hint.Contains("playwright") || hint.Contains("pnpm") || hint.Contains("conda")
+            || hint.Contains("anaconda") || hint.Contains("miniconda") || hint.Contains("cargo")
+            || hint.Contains("gradle") || hint.Contains("maven") || hint.Contains("node_modules")
             || summary.HasVenvMarker || summary.Markers.Contains(".git")))
             return "dev";
 
         // 3) 知名游戏平台库与启动器目录
         if (HasEnabled("games") && (hint.Contains("steam") || hint.Contains("epic") || hint.Contains("wegame")
-            || hint.Contains("game") || hint.Contains("gog") || hint.Contains("ubisoft")
-            || hint.Contains("riot") || hint.Contains("battle.net") || hint.Contains("minecraft")
+            || hint.Contains("wegameapps") || hint.Contains("xboxgames") || hint.Contains("game")
+            || hint.Contains("gog") || hint.Contains("ubisoft") || hint.Contains("riot")
+            || hint.Contains("battle.net") || hint.Contains("minecraft") || hint.Contains("r2modman")
+            || hint.Contains("tlauncher") || hint.Contains("curseforge") || hint.Contains("steamlibrary")
             || lowerName == "mc" || lowerName == "pcl" || lowerName == "hmcl" || summary.HasGameMarker))
             return "games";
+
+        // 4) 常见创意/影视后期工具与录屏工具目录
+        if (HasEnabled("media") && (hint.Contains("adobe") || hint.Contains("lightroom")
+            || hint.Contains("photoshop") || hint.Contains("premiere") || hint.Contains("after effects")
+            || hint.Contains("davinci") || hint.Contains("capcut") || hint.Contains("jianying")
+            || lowerName == "obs" || lowerName.StartsWith("obs ") || lowerName.Contains("obs-studio") || lowerName.Contains("obs studio")))
+            return "media";
 
         long totalBytes = Math.Max(1, summary.TopExtensions.Sum(e => e.Bytes));
         long SumBytes(HashSet<string> set) => summary.TopExtensions.Where(e => set.Contains(e.Ext)).Sum(e => e.Bytes);

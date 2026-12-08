@@ -277,13 +277,14 @@ Assert-True 'the AI button only enables after a scan, and not while busy' `
     ($agent -match 'AiReportBtn\.IsEnabled = _root != null' -and $agent -match '_agentBusy')
 Assert-True 'starting a scan cancels and clears any running report' `
     ($cs -match '_report = null;' -and $cs -match 'CancelAgentReport\(\)')
-Assert-True 'the report pipeline is budgeted (candidates / batches / tokens)' `
+Assert-True 'the report pipeline runs uncapped parallel batches (4 concurrency, 25 cards/batch)' `
     ($agentsvc -match 'CardsPerBatch \{ get; init; \} = 25' -and
-     $agentsvc -match 'MaxBatches \{ get; init; \} = 4' -and
-     $agentsvc -match 'MaxCandidates \{ get; init; \} = 100' -and
-     $agentsvc -match 'MaxInputTokens \{ get; init; \} = 50_000')
+     $agentsvc -match 'MaxBatches \{ get; init; \} = 0' -and
+     $agentsvc -match 'MaxCandidates \{ get; init; \} = 0' -and
+     $agentsvc -match 'MaxInputTokens \{ get; init; \} = 0' -and
+     $agentsvc -match 'MaxConcurrency \{ get; init; \} = 4')
 Assert-True 'the prompt is versioned and asks for JSON only' `
-    ($prompt -match 'cleanup-report-v1' -and $prompt -match 'JSON')
+    ($prompt -match 'cleanup-report-v2' -and $prompt -match 'JSON')
 Assert-True 'the parser caps items and evidence refs' `
     ($parser -match 'MaxItems = 40' -and $parser -match 'MaxEvidenceRefs = 6')
 Assert-True 'the assembler floats recommendations and clamps the total' `

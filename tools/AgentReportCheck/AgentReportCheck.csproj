@@ -16,6 +16,7 @@
     <Compile Include="..\..\src\AiDiskCleaner\Models\FileEntry.cs" Link="FileEntry.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Models\ScanQuality.cs" Link="ScanQuality.cs" />
 
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Firewall\OutboundSanitizer.cs" Link="Core\Firewall\OutboundSanitizer.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\ProtectedPaths.cs" Link="ProtectedPaths.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\AppSignatures.cs" Link="AppSignatures.cs" />
 

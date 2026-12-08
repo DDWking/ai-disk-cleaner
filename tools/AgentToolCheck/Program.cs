@@ -192,9 +192,14 @@ internal static class Program
         Check("保护目录整棵剪掉", paths.All(p => !p.Contains("Windows", StringComparison.OrdinalIgnoreCase))
             && paths.All(p => !p.Contains("System32", StringComparison.OrdinalIgnoreCase)));
         Check("容器根不作为候选", paths.All(p => p is not ("Users" or "Program Files" or "Windows" or "ProgramData")));
-        Check("同父最多 8 个", paths.Count(p => p.StartsWith("Data\\", StringComparison.Ordinal)) <= 8);
-        Check("候选总数上限", set.Items.Count <= 200);
-        Check("候选分数降序", set.Items.Zip(set.Items.Skip(1)).All(pair => pair.First.Score >= pair.Second.Score));
+        var cappedParent = CandidateSelector.Select(f.Session, f.Index, new CandidateOptions { MaxPerParent = 8 });
+        Check("同父最多 8 个(显式上限生效)", cappedParent.Items.Count(i => i.RelPath.StartsWith("Data\\", StringComparison.Ordinal)) <= 8);
+        Check("默认同父无硬截断", paths.Count(p => p.StartsWith("Data\\", StringComparison.Ordinal)) == 10);
+        var explicitTotal = CandidateSelector.Select(f.Session, f.Index, new CandidateOptions { MaxCandidates = 200 });
+        Check("候选总数上限(显式参数生效)", explicitTotal.Items.Count <= 200);
+        Check("同组内候选分数降序", set.Items.Zip(set.Items.Skip(1)).All(pair =>
+            pair.First.RelPath.Split('\\')[0] != pair.Second.RelPath.Split('\\')[0]
+            || pair.First.Score >= pair.Second.Score));
         Check("候选 folderId 都能解析", set.Items.All(i => f.Index.TryGet(i.FolderId, out _)));
 
         var again = CandidateSelector.Select(f.Session, f.Index);
