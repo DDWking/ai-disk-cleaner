@@ -1,13 +1,14 @@
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using AiDiskCleaner.Core.Contracts;
+using AiDiskCleaner.Core.Llm;
 
 namespace AiDiskCleaner.Services.Agent;
 
 /// <summary>
-/// 从 OpenAI 兼容上游拉「可用模型」列表，只用于设置页把模型名填对。
-/// 纯只读：GET {base}/models，不重试、不落盘、不写日志；失败一律返回错误文本，
-/// 由界面用黄字提示并保留手动输入 —— 不阻断用户。
+/// 从上游拉取「可用模型」列表（支持 OpenAI Chat/Responses、Gemini、Anthropic）。
+/// 纯只读：GET 模型列表接口，失败一律返回可读中文原因，不阻断手动输入。
 /// </summary>
 public sealed record ChatModelList(bool Ok, IReadOnlyList<string> Models, string? Error)
 {
@@ -18,27 +19,43 @@ public static class ChatModelCatalog
 {
     private const int TimeoutSeconds = 15;
 
-    /// <summary>
-    /// 把用户填的聊天地址换算成模型列表地址：
-    /// https://api.deepseek.com/v1 → https://api.deepseek.com/v1/models
-    /// https://x/v1/chat/completions → https://x/v1/models
-    /// https://x/v1/models → 原样（不重复拼）。
-    /// </summary>
-    public static string ModelsEndpoint(string? baseUrl)
+    public static string ModelsEndpoint(string? baseUrl, LlmWireProtocol protocol = LlmWireProtocol.OpenAiCompletions)
     {
         string url = (baseUrl ?? "").Trim().TrimEnd('/');
-        const string chatSuffix = "/chat/completions";
-        if (url.EndsWith(chatSuffix, StringComparison.OrdinalIgnoreCase))
-            url = url[..^chatSuffix.Length].TrimEnd('/');
+        if (url.Length == 0) return "/models";
+
+        if (protocol == LlmWireProtocol.GeminiGenerateContent)
+        {
+            if (url.EndsWith("/models", StringComparison.OrdinalIgnoreCase)) return url;
+            return url.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase) || url.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+                ? url + "/models"
+                : url + "/v1beta/models";
+        }
+
+        if (protocol == LlmWireProtocol.AnthropicMessages)
+        {
+            const string msgSuffix = "/messages";
+            if (url.EndsWith(msgSuffix, StringComparison.OrdinalIgnoreCase))
+                url = url[..^msgSuffix.Length].TrimEnd('/');
+            if (url.EndsWith("/models", StringComparison.OrdinalIgnoreCase)) return url;
+            return url.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+                ? url + "/models"
+                : url + "/v1/models";
+        }
+
+        foreach (var suffix in new[] { "/chat/completions", "/responses" })
+        {
+            if (url.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                url = url[..^suffix.Length].TrimEnd('/');
+                break;
+            }
+        }
         if (url.EndsWith("/models", StringComparison.OrdinalIgnoreCase)) return url;
         return url + "/models";
     }
 
-    /// <summary>
-    /// 解析两种常见形状：{ "data": [ { "id": "..." }, ... ] } 与裸数组 [ "..." ]。
-    /// 去重（忽略大小写）后按字母排序，保证同一个上游每次展示顺序一致。
-    /// </summary>
-    public static ChatModelList Parse(string? body)
+    public static ChatModelList Parse(string? body, LlmWireProtocol protocol = LlmWireProtocol.OpenAiCompletions)
     {
         JsonDocument doc;
         try
@@ -54,12 +71,33 @@ public static class ChatModelCatalog
         {
             var models = new List<string>();
             if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                Collect(doc.RootElement, models);
-            else if (doc.RootElement.ValueKind == JsonValueKind.Object
-                     && doc.RootElement.TryGetProperty("data", out var data))
-                Collect(data, models);
+            {
+                CollectOpenAi(doc.RootElement, models);
+            }
+            else if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (protocol == LlmWireProtocol.GeminiGenerateContent
+                    && doc.RootElement.TryGetProperty("models", out var geminiModels))
+                {
+                    CollectGemini(geminiModels, models);
+                }
+                else if (doc.RootElement.TryGetProperty("data", out var data))
+                {
+                    CollectOpenAi(data, models);
+                }
+                else if (doc.RootElement.TryGetProperty("models", out var fallbackModels))
+                {
+                    CollectGemini(fallbackModels, models);
+                }
+                else
+                {
+                    return ChatModelList.Fail("返回内容不是模型列表");
+                }
+            }
             else
+            {
                 return ChatModelList.Fail("返回内容不是模型列表");
+            }
 
             if (models.Count == 0) return ChatModelList.Fail("上游没有返回任何模型");
 
@@ -71,19 +109,42 @@ public static class ChatModelCatalog
         }
     }
 
-    /// <summary>请求上游模型列表；任何失败都变成 Ok=false + 可读原因，不抛给界面。</summary>
-    public static async Task<ChatModelList> FetchAsync(
+    public static Task<ChatModelList> FetchAsync(
         string baseUrl, string? apiKey, HttpClient? http = null, CancellationToken ct = default)
+        => FetchAsync(baseUrl, apiKey, LlmWireProtocol.OpenAiCompletions, http, ct);
+
+    /// <summary>按指定协议请求上游模型列表；任何失败都变成 Ok=false + 可读原因，不抛给界面。</summary>
+    public static async Task<ChatModelList> FetchAsync(
+        string baseUrl,
+        string? apiKey,
+        LlmWireProtocol protocol,
+        HttpClient? http = null,
+        CancellationToken ct = default)
     {
-        string endpoint = ModelsEndpoint(baseUrl);
+        string endpoint = ModelsEndpoint(baseUrl, protocol);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
 
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+            string trimmedKey = apiKey?.Trim() ?? "";
+            if (trimmedKey.Length > 0)
+            {
+                switch (protocol)
+                {
+                    case LlmWireProtocol.GeminiGenerateContent:
+                        request.Headers.TryAddWithoutValidation("x-goog-api-key", trimmedKey);
+                        break;
+                    case LlmWireProtocol.AnthropicMessages:
+                        request.Headers.TryAddWithoutValidation("x-api-key", trimmedKey);
+                        request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                        break;
+                    default:
+                        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmedKey);
+                        break;
+                }
+            }
 
             using var response = await (http ?? AiHttp.Client)
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
@@ -91,21 +152,22 @@ public static class ChatModelCatalog
             string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
-                return ChatModelList.Fail($"HTTP {(int)response.StatusCode}: {ErrorText(body)}");
+                return ChatModelList.Fail(ProtocolAdapterSupport.ScrubDiagnostic(
+                    $"HTTP {(int)response.StatusCode}: {ErrorText(body)}", trimmedKey));
 
-            return Parse(body);
+            return Parse(body, protocol);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return ChatModelList.Fail($"请求超时（{TimeoutSeconds} 秒）");
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException)
         {
-            return ChatModelList.Fail(ex.Message);
+            return ChatModelList.Fail(ProtocolAdapterSupport.ScrubDiagnostic(ex.Message, apiKey));
         }
     }
 
-    private static void Collect(JsonElement array, List<string> models)
+    private static void CollectOpenAi(JsonElement array, List<string> models)
     {
         if (array.ValueKind != JsonValueKind.Array) return;
         foreach (var item in array.EnumerateArray())
@@ -118,6 +180,37 @@ public static class ChatModelCatalog
                     ? prop.GetString()
                     : null;
             if (!string.IsNullOrWhiteSpace(id)) models.Add(id.Trim());
+        }
+    }
+
+    private static void CollectGemini(JsonElement array, List<string> models)
+    {
+        if (array.ValueKind != JsonValueKind.Array) return;
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (!item.TryGetProperty("name", out var nameProp) || nameProp.ValueKind != JsonValueKind.String) continue;
+
+            if (item.TryGetProperty("supportedGenerationMethods", out var methods)
+                && methods.ValueKind == JsonValueKind.Array)
+            {
+                bool supportsGenerate = false;
+                foreach (var m in methods.EnumerateArray())
+                {
+                    if (m.ValueKind == JsonValueKind.String
+                        && string.Equals(m.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        supportsGenerate = true;
+                        break;
+                    }
+                }
+                if (!supportsGenerate) continue;
+            }
+
+            string raw = (nameProp.GetString() ?? "").Trim();
+            if (raw.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+                raw = raw["models/".Length..];
+            if (raw.Length > 0) models.Add(raw);
         }
     }
 

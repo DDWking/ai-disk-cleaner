@@ -66,6 +66,8 @@ public enum ChatErrorKind
 {
     Unknown,
     Auth,
+    Quota,
+    RateLimited,
     Network,
     Protocol,
     Timeout,

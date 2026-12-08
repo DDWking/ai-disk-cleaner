@@ -162,12 +162,15 @@ Assert-True 'tidy-up never asks for elevation on its own' `
     ($orgsrc -notmatch '\brunas\b|Verb\s*=|ProcessStartInfo.*Verb' -and
      $orgsrc -notmatch 'WindowsPrincipal|IsInRole')
 
-# --- 5. AI config is an OpenAI-compatible chat channel ----------------------
-Assert-True 'the settings model is a chat protocol, not a decision protocol' `
-    ($aiconfig -match 'ChatProtocol = "chat"' -and $settings -match 'ChatProtocol')
-Assert-True 'presets cover DeepSeek / OpenAI-compatible / Ollama' `
-    ($aiconfig -match 'DeepSeek' -and $aiconfig -match 'Ollama' -and
-     $aiconfig -match 'https://api\.deepseek\.com/v1')
+# --- 5. AI config supports DeepSeek/Gemini presets + 4-protocol custom mode ---
+Assert-True 'the settings model defaults to canonical openai-completions protocol and keeps 4 protocols' `
+    ($aiconfig -match 'ChatProtocol = "openai-completions"' -and $settings -match 'ChatProtocol' -and
+     $aiconfig -match 'OpenAiResponses' -and $aiconfig -match 'AnthropicMessages' -and $aiconfig -match 'GeminiGenerateContent')
+Assert-True 'presets contain ONLY DeepSeek and Gemini (no OpenAI / Anthropic / Ollama presets)' `
+    ($aiconfig -match 'DeepSeek' -and $aiconfig -match 'Gemini' -and
+     $aiconfig -match 'https://api\.deepseek\.com/v1' -and
+     $aiconfig -match 'https://generativelanguage\.googleapis\.com/v1beta' -and
+     $aiconfig -notmatch 'AiSetupPreset\.(OpenAi|Ollama|Anthropic)')
 Assert-True 'the test button validates a real chat round-trip' `
     ($aiconfig -match 'BuildProbe' -and $aiconfig -match 'ValidateProbe' -and
      $cs -match 'ChatModelFactory\.Create')
@@ -182,8 +185,8 @@ Assert-True 'the Jev decision channel is gone from source and composition root' 
      -not (Test-Path -LiteralPath (Join-Path $repo 'src\AiDiskCleaner\Services\AiPurposeBatchService.cs')) -and
      -not (Test-Path -LiteralPath (Join-Path $repo 'src\AiDiskCleaner\Services\Decisions')) -and
      $cs -notmatch 'AiGateway|DecisionRunner' -and $app -notmatch 'AiGateways')
-Assert-True 'historical protocol values normalize to chat' `
-    ($settings -match 'NormalizeProtocols' -and $settings -match 'ChatProtocol')
+Assert-True 'historical protocol values normalize safely while preserving Custom mode protocols' `
+    ($settings -match 'NormalizeProtocols' -and $aiconfig -match 'NormalizeProtocolKey')
 Assert-True 'the settings page shows which provider AI analysis uses, with a one-click switch' `
     ($xaml -match 'x:Name="AiActiveTitle"' -and $xaml -match 'x:Name="AiActiveName"' -and
      $xaml -match 'x:Name="AiActiveModel"' -and $xaml -match 'x:Name="AiActiveStatus"' -and

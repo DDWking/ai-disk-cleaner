@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Models;
 
 namespace AiDiskCleaner.Services;
@@ -9,6 +10,9 @@ public enum AppLang { Zh, En }
 
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
 public enum AppTheme { Dark, Light }
+
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum AiProviderMode { Preset, Custom }
 
 /// <summary>
 /// 供应商最近一次连接测试的结果。会落盘（settings.json）：
@@ -21,10 +25,12 @@ public sealed class AiProviderCfg
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
+    public AiProviderMode Mode { get; set; } = AiProviderMode.Preset;
+    public string PresetId { get; set; } = "";
     public string BaseUrl { get; set; } = "";
 
-    /// <summary>协议标记。v3.1 起只有 OpenAI 兼容聊天一种，统一写 "chat"。</summary>
-    public string Protocol { get; set; } = "chat";
+    /// <summary>协议标记：预设模式下自动锁定；自定义模式下可为 4 种协议之一。</summary>
+    public string Protocol { get; set; } = AiConfigurationService.ChatProtocol;
 
     // 旧配置里的 decisions / systemone / completions 等值会在 NormalizeProtocols()
     // 里统一归一为 "chat"；JsonIgnore？不用：留着旧值也不影响，只在内存里改。
@@ -59,10 +65,26 @@ public sealed class AiProviderCfg
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsActive { get; set; }
 
-    /// <summary>地址和模型都有才算「配置完整」；密钥可以为空（本地中转常见）。</summary>
+    /// <summary>根据当前模式解析真实 Wire 协议：预设模式强制锁定 DeepSeek/Gemini 协议。</summary>
+    public LlmWireProtocol ResolveWireProtocol()
+    {
+        if (Mode == AiProviderMode.Preset && AiConfigurationService.PresetByKey(PresetId) is { } preset)
+            return preset.WireProtocol;
+        return AiConfigurationService.ParseProtocol(Protocol);
+    }
+
+    /// <summary>根据当前模式解析真实 BaseUrl：预设模式强制锁定官方端点，自定义模式用用户填写地址。</summary>
+    public string ResolveBaseUrl()
+    {
+        if (Mode == AiProviderMode.Preset && AiConfigurationService.PresetByKey(PresetId) is { } preset)
+            return preset.BaseUrl;
+        return (BaseUrl ?? "").Trim();
+    }
+
+    /// <summary>地址和模型都有才算「配置完整」；密钥可以为空（中转常见）。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Configured =>
-        !string.IsNullOrWhiteSpace(BaseUrl)
+        !string.IsNullOrWhiteSpace(ResolveBaseUrl())
         && Models.Any(m => !string.IsNullOrWhiteSpace(m));
 
     [System.Text.Json.Serialization.JsonIgnore]
@@ -108,6 +130,9 @@ public sealed class AppSettings
 
     /// <summary>是否允许把完整本地路径发给外部 AI。默认关（只发脱敏路径）。</summary>
     public bool AiSendFullPaths { get; set; }
+
+    /// <summary>非管理员启动时是否不再每次弹出建议提权弹窗。</summary>
+    public bool DismissAdminAdvice { get; set; }
 
     /// <summary>「整理归类」页用户自定义的目标大类规则；为空时按预设兜底。</summary>
     public List<ClassifyCategoryRule> ClassifyCategories { get; set; } = new();
@@ -252,19 +277,40 @@ public sealed class AppSettings
         if (legacy.Length > 0) p.Models.Add(legacy);
     }
 
-    /// <summary>
-    /// 把供应商上的 <see cref="AiProviderCfg.Protocol"/> 收敛到 <c>chat</c>。
-    ///
-    /// v3.0 存的是 Jev 的 decisions / systemone。那套接口已经下线，
-    /// 字段还留在 json 里 —— 继续拿它当门槛，老用户升级后会「看起来配好了却不能用」。
-    /// 全部归一到 OpenAI 兼容聊天接口。
-    /// </summary>
+    /// <summary>迁移并归一化协议配置：老配置里的 chat/decisions/completions 等平滑升级，不丢密钥与模型。</summary>
     private void NormalizeProtocols()
     {
         foreach (var p in AiProviders)
         {
-            if (!string.Equals(p.Protocol, AiConfigurationService.ChatProtocol, StringComparison.OrdinalIgnoreCase))
+            if (p.Mode == AiProviderMode.Preset && AiConfigurationService.PresetByKey(p.PresetId) is { } lockedPreset)
+            {
+                p.PresetId = lockedPreset.PresetKey;
+                p.BaseUrl = lockedPreset.BaseUrl;
+                p.Protocol = lockedPreset.Protocol;
+                continue;
+            }
+
+            string normUrl = (p.BaseUrl ?? "").Trim().TrimEnd('/');
+            if (normUrl.Equals("https://api.deepseek.com/v1", StringComparison.OrdinalIgnoreCase))
+            {
+                p.Mode = AiProviderMode.Preset;
+                p.PresetId = "deepseek";
+                p.BaseUrl = "https://api.deepseek.com/v1";
                 p.Protocol = AiConfigurationService.ChatProtocol;
+            }
+            else if (normUrl.Equals("https://generativelanguage.googleapis.com/v1beta", StringComparison.OrdinalIgnoreCase))
+            {
+                p.Mode = AiProviderMode.Preset;
+                p.PresetId = "gemini";
+                p.BaseUrl = "https://generativelanguage.googleapis.com/v1beta";
+                p.Protocol = "gemini";
+            }
+            else
+            {
+                if (normUrl.Length > 0) p.Mode = AiProviderMode.Custom;
+                p.PresetId = "";
+                p.Protocol = AiConfigurationService.NormalizeProtocolKey(p.Protocol);
+            }
         }
     }
 

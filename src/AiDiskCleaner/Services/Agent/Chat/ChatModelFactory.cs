@@ -1,18 +1,10 @@
 using System.Net.Http;
+using AiDiskCleaner.Core.Contracts;
 
 namespace AiDiskCleaner.Services.Agent;
 
 /// <summary>
-/// 从「用户填的地址/模型/密钥」造一个聊天客户端。
-///
-/// 地址规则只有一条：以 <c>/chat/completions</c> 结尾就原样用，否则补上。
-/// 因此下面三种写法都能工作：
-///   https://api.deepseek.com                → …/chat/completions
-///   https://api.deepseek.com/v1             → …/v1/chat/completions
-///   https://api.openai.com/v1/chat/completions → 原样
-///
-/// 不传 <paramref name="http"/> 时复用进程内共享的 <see cref="AiHttp.Client"/>
-/// （带 DoH 兜底与统一的 TLS 策略）。
+/// 根据供应商配置或显式协议构造 <see cref="IChatModel"/>（统一路由到四协议适配器）。
 /// </summary>
 public static class ChatModelFactory
 {
@@ -24,11 +16,45 @@ public static class ChatModelFactory
         return url + "/chat/completions";
     }
 
-    public static IChatModel Create(string? baseUrl, string? model, string? apiKey, HttpClient? http = null)
+    public static IChatModel Create(
+        AiProviderCfg provider,
+        string? modelId = null,
+        HttpMessageHandler? httpHandler = null)
     {
-        string url = NormalizeEndpoint(baseUrl);
+        ArgumentNullException.ThrowIfNull(provider);
+        string url = provider.ResolveBaseUrl();
+        string model = string.IsNullOrWhiteSpace(modelId) ? provider.ModelLabel : modelId.Trim();
+        if (url.Length == 0 || model.Length == 0)
+            throw new InvalidOperationException(Loc.AiNeedConfig);
+
+        var config = new SingleModelConfig(
+            BaseUrl: url,
+            ApiKey: provider.ApiKey ?? "",
+            ModelId: model,
+            PreferredProtocol: provider.ResolveWireProtocol());
+        return new UnifiedChatModelAdapter(config, httpHandler);
+    }
+
+    public static IChatModel Create(
+        string? baseUrl,
+        string? model,
+        string? apiKey,
+        HttpClient? http = null,
+        LlmWireProtocol protocol = LlmWireProtocol.OpenAiCompletions)
+    {
+        string rawUrl = (baseUrl ?? "").Trim().TrimEnd('/');
         string name = (model ?? "").Trim();
-        if (url.Length == 0 || name.Length == 0) throw new InvalidOperationException(Loc.AiNeedConfig);
-        return new OpenAiCompatChatModel(http ?? AiHttp.Client, url, name, apiKey ?? "");
+        if (rawUrl.Length == 0 || name.Length == 0)
+            throw new InvalidOperationException(Loc.AiNeedConfig);
+
+        if (http != null && protocol == LlmWireProtocol.OpenAiCompletions)
+            return new OpenAiCompatChatModel(http, NormalizeEndpoint(rawUrl), name, apiKey ?? "");
+
+        var config = new SingleModelConfig(
+            BaseUrl: rawUrl,
+            ApiKey: apiKey ?? "",
+            ModelId: name,
+            PreferredProtocol: protocol);
+        return new UnifiedChatModelAdapter(config);
     }
 }

@@ -2095,11 +2095,10 @@ public partial class MainWindow : Window
         string? shortPresetName = preset.Id switch
         {
             AiSetupPreset.DeepSeek => "DeepSeek",
-            AiSetupPreset.OpenAi => "OpenAI",
-            AiSetupPreset.Ollama => "Ollama",
+            AiSetupPreset.Gemini => "Gemini",
             _ => null,
         };
-        if (shortPresetName != null && (curName.Length == 0 || curName is "提供方" or "Provider" or "DeepSeek" or "OpenAI" or "Ollama"))
+        if (shortPresetName != null && (curName.Length == 0 || curName is "提供方" or "Provider" or "DeepSeek" or "Gemini" or "OpenAI" or "Ollama"))
             AiNameBox.Text = shortPresetName;
 
         ResetModelCatalog();
@@ -2169,7 +2168,10 @@ public partial class MainWindow : Window
         SetModelsHint(Loc.AiModelsLoading, "#8A8A8A");
         try
         {
-            var list = await ChatModelCatalog.FetchAsync(url, key);
+            var list = await ChatModelCatalog.FetchAsync(
+                url,
+                key,
+                _provEditTarget?.ResolveWireProtocol() ?? AiDiskCleaner.Core.Contracts.LlmWireProtocol.OpenAiCompletions);
             if (!list.Ok)
             {
                 SetModelsHint(Loc.AiModelsFailed(list.Error ?? ""), "#E0B050");
@@ -2259,7 +2261,7 @@ public partial class MainWindow : Window
         p.Name = AiNameBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(p.Name)) p.Name = p.Id;
         p.BaseUrl = AiUrlBox.Text?.Trim() ?? "";
-        p.Protocol = AiConfigurationService.ChatProtocol;
+        p.Protocol = AiConfigurationService.NormalizeProtocolKey(p.Protocol);
         p.ApiKey = CurrentApiKey();
 
         string model = AiDecisionModelBox.Text?.Trim() ?? "";
@@ -2351,8 +2353,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var request = AiConfigurationService.BuildProbe(provider.BaseUrl, model, Loc.IsEn);
-            var client = ChatModelFactory.Create(provider.BaseUrl, model, provider.ApiKey);
+            var request = AiConfigurationService.BuildProbe(provider.ResolveBaseUrl(), model, Loc.IsEn);
+            var client = ChatModelFactory.Create(provider, model);
             var reply = await client.CompleteAsync(request, ct);
             AiConfigurationService.ValidateProbe(reply, Loc.IsEn);
             if (provider != null)

@@ -636,11 +636,13 @@ public static class Program
             Check("显式指定的模型优先", s2.DecisionModelId() == "deepseek-chat", s2.DecisionModelId());
             Check("显式指定的提供方优先",
                 s2.DecisionProvider()?.Id == "p2", s2.DecisionProvider()?.Id ?? "(none)");
-            Check("历史协议值全部收敛为 chat（协议不再当门槛）",
+            Check("历史协议值全部收敛为规范协议 key（不再把旧 decisions 当门槛）",
                 s2.AiProviders.All(p =>
                     string.Equals(p.Protocol, AiConfigurationService.ChatProtocol, StringComparison.OrdinalIgnoreCase)));
-            Check("显式声明的旧 decisions 供应商也收敛为 chat",
-                s2.AiProviders.First(p => p.Id == "p2").Protocol == AiConfigurationService.ChatProtocol);
+            Check("显式声明的旧 decisions 供应商（DeepSeek）自动归入预设 DeepSeek 与 openai-completions",
+                s2.AiProviders.First(p => p.Id == "p2").Protocol == AiConfigurationService.ChatProtocol
+                && s2.AiProviders.First(p => p.Id == "p2").Mode == AiProviderMode.Preset
+                && s2.AiProviders.First(p => p.Id == "p2").PresetId == "deepseek");
             Check("模型接口仍判定为「已配置」", s2.DecisionConfigured());
 
             // 没有显式指定提供方时：第一个配了地址的就能用 —— **哪怕它存的是 completions**。

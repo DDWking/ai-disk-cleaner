@@ -44,6 +44,20 @@
     <Compile Include="..\..\src\AiDiskCleaner\Services\AppSettings.cs" Link="AppSettings.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\AiConfigurationService.cs" Link="AiConfigurationService.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\Chat\ChatModels.cs" Link="Agent\Chat\ChatModels.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\Chat\UnifiedChatModelAdapter.cs" Link="Agent\Chat\UnifiedChatModelAdapter.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Services\AiHttp.cs" Link="AiHttp.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Services\DohResolver.cs" Link="DohResolver.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Contracts\LlmContracts.cs" Link="Core\Contracts\LlmContracts.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Firewall\OutboundSanitizer.cs" Link="Core\Firewall\OutboundSanitizer.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\AnthropicMessagesAdapter.cs" Link="Core\Llm\AnthropicMessagesAdapter.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\GeminiGenerateContentAdapter.cs" Link="Core\Llm\GeminiGenerateContentAdapter.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\IUnifiedProtocolAdapter.cs" Link="Core\Llm\IUnifiedProtocolAdapter.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\LlmRateGate.cs" Link="Core\Llm\LlmRateGate.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\MessageTranslator.cs" Link="Core\Llm\MessageTranslator.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\OpenAiCompletionsAdapter.cs" Link="Core\Llm\OpenAiCompletionsAdapter.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\OpenAiResponsesAdapter.cs" Link="Core\Llm\OpenAiResponsesAdapter.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\SseFrameReader.cs" Link="Core\Llm\SseFrameReader.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Core\Llm\UnifiedLlmClient.cs" Link="Core\Llm\UnifiedLlmClient.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\CleanRules\CleanRuleContracts.cs" Link="CleanRuleContracts.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\CleanRules\CleanItemFactory.cs" Link="CleanItemFactory.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\CleanRules\DuplicateDetector.cs" Link="DuplicateDetector.cs" />
