@@ -10,8 +10,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
@@ -27,3 +25,6 @@ jobs:
         run: dotnet build AiDiskCleaner.sln -c Release --nologo
       - name: Test
         run: dotnet test tests/AiDiskCleaner.Tests/AiDiskCleaner.Tests.csproj -c Release --no-build --nologo
+      - name: Offline Checks
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/run-all-checks.ps1

@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath $outputRoot) {
 $stage = $null
 Push-Location $repoRoot
 try {
-    # BCU outputs are shared: build, test and publish must stay sequential.
+    # Build, test, checks and publish sequentially.
     & dotnet build AiDiskCleaner.sln -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)." }
     if (!$SkipTests) {
@@ -51,19 +51,22 @@ try {
             -p:DebugType=None -p:DebugSymbols=false --nologo -o $payload
         if ($LASTEXITCODE -ne 0) { throw "$distribution publish failed ($LASTEXITCODE)." }
 
-        foreach ($required in @('AiDiskCleaner.exe', 'THIRD-PARTY\BCUninstaller\Licence.txt')) {
-            if (!(Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) {
-                throw "$distribution payload is missing $required"
-            }
+        $exePath = Join-Path $payload 'AiDiskCleaner.exe'
+        if (!(Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            throw "$distribution payload is missing AiDiskCleaner.exe"
         }
-        $rules = Join-Path $payload 'rules'
-        if (!(Test-Path -LiteralPath $rules -PathType Container) -or
-            @(Get-ChildItem -LiteralPath $rules -File -Recurse).Count -eq 0) {
-            throw "$distribution payload is missing rules."
+        $exeVer = (Get-Item -LiteralPath $exePath).VersionInfo.FileVersion
+        if ([string]::IsNullOrWhiteSpace($exeVer) -or $exeVer -notlike "$version*") {
+            throw "$distribution payload AiDiskCleaner.exe version mismatch (want $version*, got $exeVer)"
         }
-        foreach ($helper in @('StoreAppHelper', 'SteamHelper')) {
-            if (@(Get-ChildItem -LiteralPath $payload -Filter "$helper.*" -File).Count -eq 0) {
-                throw "$distribution payload is missing $helper.*"
+        $rcPath = Join-Path $payload 'AiDiskCleaner.runtimeconfig.json'
+        if (!(Test-Path -LiteralPath $rcPath -PathType Leaf) -or
+            (Get-Content -LiteralPath $rcPath -Raw) -notmatch 'includedFrameworks') {
+            throw "$distribution payload is not self-contained ($rcPath)"
+        }
+        foreach ($forbidden in @('UninstallTools.dll', 'Microsoft.Data.Sqlite.dll', 'StoreAppHelper.exe', 'SteamHelper.exe', 'THIRD-PARTY\BCUninstaller')) {
+            if (Test-Path -LiteralPath (Join-Path $payload $forbidden)) {
+                throw "$distribution payload must not include removed artifact: $forbidden"
             }
         }
 
@@ -95,6 +98,10 @@ try {
         Write-Host "$zipName | $((Get-Item -LiteralPath $zipPath).Length) bytes | SHA256 verified: $expected"
     }
     Write-Host "SHA256SUMS.txt | $((Get-Item -LiteralPath $sumsPath).Length) bytes | Output: $outputRoot"
+    if (!$SkipTests) {
+        & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'tools\run-all-checks.ps1')
+        if ($LASTEXITCODE -ne 0) { throw "Offline checks failed ($LASTEXITCODE)." }
+    }
 }
 finally {
     try {

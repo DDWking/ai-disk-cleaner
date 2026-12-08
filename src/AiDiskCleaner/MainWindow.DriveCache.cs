@@ -350,6 +350,10 @@ public partial class MainWindow
         }
 
         _activeDriveKey = targetDrive;
+        for (int wait = 0; wait < 40 && _scanning; wait++)
+            await Task.Delay(25);
+        if (!string.Equals(NormalizeDriveKey(DriveBox.SelectedItem?.ToString()), targetDrive, StringComparison.OrdinalIgnoreCase))
+            return;
         RunScan();
     }
 
@@ -479,7 +483,7 @@ public partial class MainWindow
         }
     }
 
-    private void DriveCard_Click(object sender, MouseButtonEventArgs e)
+    private void DriveCardBtn_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not DriveCardItem card || DriveBox == null)
             return;

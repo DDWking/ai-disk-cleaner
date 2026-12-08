@@ -169,7 +169,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
 
     private double _sizeShare;
     public double SizeShare => _sizeShare;
-    public double SizeBarWidth => _sizeShare <= 0 ? 0 : Math.Max(6.0, Math.Clamp(_sizeShare, 0.0, 1.0) * 124.0);
+    public double SizeBarWidth => _sizeShare <= 0 ? 0 : Math.Max(6.0, Math.Clamp(_sizeShare, 0.0, 1.0) * 68.0);
 
     public void SetSizeShare(double share)
     {

@@ -114,6 +114,8 @@ public partial class MainWindow
         // 「纠正用途」与「展开子文件夹」已移除 —— 展开箭头就在行里，纠正不再是这一页的能力。
         OrgCtxOpen.Header = Loc.OrganizeOpen;
         OrgCtxCopy.Header = Loc.OrganizeCopyPath;
+        if (OrganizeGridHost != null)
+            OrganizeGridHost.SizeChanged += (_, _) => ApplyOrganizeColumnPriority(OrganizeContentWidth());
         ApplyOrganizeColumnPriority(OrganizeContentWidth());
         UpdateOrganizeHeader();
         UpdateColorFilterButtons();
@@ -121,21 +123,25 @@ public partial class MainWindow
         RefreshFolderDeleteBar();
     }
 
-    /// <summary>主内容区可用宽度（窄窗口下按列让位，不让文字被裁成残缺）。</summary>
+    /// <summary>主内容区可用宽度（窄窗口/打开详情面板时按列让位，不让文字与详情按钮被裁成残缺）。</summary>
     private double OrganizeContentWidth()
     {
-        double w = RightPanel?.ActualWidth ?? 0;
+        double w = OrganizeGridHost?.ActualWidth ?? 0;
+        if (w > 28) return w - 28;
+        w = RightPanel?.ActualWidth ?? 0;
         if (w <= 0) w = Math.Max(0, ActualWidth - 40);
         return w;
     }
 
     /// <summary>
-    /// 极窄时才收窄次要列：名称与用途是主列，**永远保留**。
+    /// 极窄时才收窄次要列：名称与详情按钮永远保留。
     /// </summary>
     private void ApplyOrganizeColumnPriority(double width)
     {
         if (OrganizeGrid == null || ColOrgSize == null) return;
-        ColOrgSize.Visibility = width > 0 && width < 340 ? Visibility.Collapsed : Visibility.Visible;
+        if (ColOrgPurpose != null)
+            ColOrgPurpose.Visibility = width > 0 && width < 360 ? Visibility.Collapsed : Visibility.Visible;
+        ColOrgSize.Visibility = width > 0 && width < 290 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ==================== 重建对象列表 ====================
@@ -1622,6 +1628,13 @@ public partial class MainWindow
             if (shortNote.Length == 0 && _organizeColorFilter.HasValue && _organizeRows.Count == 0)
                 shortNote = Loc.ColorFilterEmpty;
             OrganizeNoteText.Text = shortNote;
+            if (OrganizeNoteBanner != null && OrganizeNoteBannerText != null)
+            {
+                OrganizeNoteBannerText.Text = shortNote;
+                OrganizeNoteBanner.Visibility = string.IsNullOrWhiteSpace(shortNote)
+                    ? Visibility.Collapsed
+                    : Visibility.Visible;
+            }
         }
         UpdateColorFilterButtons();
     }
@@ -1704,6 +1717,9 @@ public partial class MainWindow
         _organizeNote = text ?? "";
         UpdateOrganizeHeader();
     }
+
+    private void OrganizeNoteDismiss_Click(object sender, RoutedEventArgs e)
+        => SetOrganizeNote("");
 
     // ==================== 状态框 ====================
 

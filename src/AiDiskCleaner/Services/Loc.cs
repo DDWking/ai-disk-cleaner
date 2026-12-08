@@ -165,7 +165,7 @@ public static class Loc
         : $"{name} · {model} · 连接测试已通过";
     public static string AiEdit => IsEn ? "Edit" : "编辑";
     public static string AiCustomTag => IsEn ? "custom" : "自定义";
-    public static string AiAddCustom => IsEn ? "+ Add custom provider" : "+ 添加自定义提供方";
+    public static string AiAddCustom => IsEn ? "+ Add model provider" : "+ 添加模型提供方";
     public static string AiEditTitle => IsEn ? "Edit provider" : "编辑提供方";
     public static string AiAddTitle => IsEn ? "Add provider" : "添加提供方";
     public static string AiName => IsEn ? "Display name" : "显示名称";

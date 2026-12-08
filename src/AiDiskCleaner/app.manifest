@@ -9,8 +9,8 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 读 MFT 需要管理员权限 -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <!-- 默认以标准权限直接启动（功能完整可用）；需 NTFS MFT 高速扫描时通过应用内弹窗或顶栏芯片一键提权 -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

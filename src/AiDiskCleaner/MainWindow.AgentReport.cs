@@ -53,17 +53,17 @@ public partial class MainWindow
     private async void AiReport_Click(object sender, RoutedEventArgs e)
     {
         if (_agentBusy) return;
-        if (_root == null)
-        {
-            SetOrganizeNote(Loc.AiReportNeedScan);
-            RefreshDockedReportPlaceholder();
-            return;
-        }
         if (!AiConfigured())
         {
             SetOrganizeNote(Loc.AiReportNotConfigured);
             RefreshDockedReportPlaceholder();
             OpenOverlay(Loc.SettingsTitle, settings: true);
+            return;
+        }
+        if (_root == null)
+        {
+            SetOrganizeNote(Loc.AiReportNeedScan);
+            RefreshDockedReportPlaceholder();
             return;
         }
 

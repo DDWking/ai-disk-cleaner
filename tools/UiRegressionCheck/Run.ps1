@@ -343,36 +343,90 @@ Assert-True 'uninstall / BCU / leftover files and XAML are gone' `
      $xaml -notmatch 'UninstallPane' -and $xaml -notmatch 'TabUninstallBtn' -and
      $cs -notmatch 'UninstallTools')
 
-# 发布产物：取 dist 下最新的 DashaoHuo-*-win-x64。
+$manifest = Read-Text 'src\AiDiskCleaner\app.manifest'
+Assert-True 'app.manifest uses asInvoker so non-admin users can launch directly' `
+    ($manifest -match 'level="asInvoker"' -and $manifest -notmatch 'requireAdministrator')
+
+# 发布产物：取 dist 下最新的 AiDiskCleaner-v*-win-x64-portable.zip（兼容 DashaoHuo-*-win-x64 解压目录）。
 # 这是**打包门禁**，不是行为检查：dist 是 gitignore 的生成物，开发机 / CI 没有它很正常。
 # 所以「dist 缺失」明确标 SKIP（exit 0），绝不因 Test-Path 对 null 路径抛错而误报成行为失败；
-# 只有「dist 存在但缺包/版本不对」才算真失败 —— 那是发布时该抓的。
+# 只有「dist 存在但缺包/版本不对/残留废弃依赖」才算真失败 —— 那是发布时该抓的。
 $distDir = Join-Path $repo 'dist'
 if (Test-Path -LiteralPath $distDir) {
-    $publish = Get-ChildItem -LiteralPath $distDir -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like 'DashaoHuo-*-win-x64' } |
+    $csproj = Read-Text 'src\AiDiskCleaner\AiDiskCleaner.csproj'
+    $wantVersion = [regex]::Match($csproj, '<Version>([^<]+)</Version>').Groups[1].Value.Trim()
+
+    $portableZip = Get-ChildItem -LiteralPath $distDir -Filter 'AiDiskCleaner-v*-win-x64-portable.zip' -File -Recurse -ErrorAction SilentlyContinue |
         ForEach-Object {
-            $m = [regex]::Match($_.Name, '^DashaoHuo-(\d+(?:\.\d+)*)-')
+            $m = [regex]::Match($_.Name, '^AiDiskCleaner-v(\d+(?:\.\d+)*)-')
             [pscustomobject]@{
-                Dir = $_
-                Ver = if ($m.Success) { [version]$m.Groups[1].Value } else { [version]'0.0.0' }
+                File = $_
+                Ver  = if ($m.Success) { [version]$m.Groups[1].Value } else { [version]'0.0.0' }
             }
         } |
-        Sort-Object Ver, @{ Expression = { $_.Dir.Name } } -Descending |
-        Select-Object -First 1 -ExpandProperty Dir |
-        Select-Object -ExpandProperty FullName
+        Sort-Object Ver, @{ Expression = { $_.File.LastWriteTimeUtc } }, @{ Expression = { $_.File.FullName } } -Descending |
+        Select-Object -First 1 -ExpandProperty File
 
-    if ($publish -and (Test-Path -LiteralPath $publish)) {
-        $rc = Get-Content -LiteralPath (Join-Path $publish 'AiDiskCleaner.runtimeconfig.json') -Raw
-        Assert-True 'publish is self-contained' ($rc -match 'includedFrameworks')
-        $csproj = Read-Text 'src\AiDiskCleaner\AiDiskCleaner.csproj'
-        $wantVersion = [regex]::Match($csproj, '<Version>([^<]+)</Version>').Groups[1].Value.Trim()
-        $exeVersion = (Get-Item (Join-Path $publish 'AiDiskCleaner.exe')).VersionInfo.FileVersion
-        Assert-True "published exe carries the new version (want $wantVersion, got $exeVersion)" `
-            ($wantVersion.Length -gt 0 -and $exeVersion -like "$wantVersion*")
+    if ($null -ne $portableZip) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $extractTmp = Join-Path ([IO.Path]::GetTempPath()) ('dsh-zip-check-' + [guid]::NewGuid().ToString('N'))
+        $zipHandle = $null
+        try {
+            $zipHandle = [IO.Compression.ZipFile]::OpenRead($portableZip.FullName)
+            $forbiddenEntries = @($zipHandle.Entries | Where-Object {
+                $_.FullName -match 'UninstallTools\.dll|Microsoft\.Data\.Sqlite\.dll|BCUninstaller|StoreAppHelper|SteamHelper'
+            })
+            Assert-True 'portable zip contains no removed BCU/SQLite artifacts' ($forbiddenEntries.Count -eq 0)
+
+            $rcEntry = $zipHandle.Entries | Where-Object { $_.FullName -ieq 'AiDiskCleaner.runtimeconfig.json' } | Select-Object -First 1
+            $exeEntry = $zipHandle.Entries | Where-Object { $_.FullName -ieq 'AiDiskCleaner.exe' } | Select-Object -First 1
+            Assert-True 'portable zip contains runtimeconfig and exe' ($null -ne $rcEntry -and $null -ne $exeEntry)
+
+            if ($null -ne $rcEntry -and $null -ne $exeEntry) {
+                [IO.Directory]::CreateDirectory($extractTmp) | Out-Null
+                $rcTmp = Join-Path $extractTmp 'AiDiskCleaner.runtimeconfig.json'
+                $exeTmp = Join-Path $extractTmp 'AiDiskCleaner.exe'
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($rcEntry, $rcTmp, $true)
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $exeTmp, $true)
+
+                $rc = Get-Content -LiteralPath $rcTmp -Raw
+                Assert-True 'portable zip publish is self-contained' ($rc -match 'includedFrameworks')
+                $exeVersion = (Get-Item -LiteralPath $exeTmp).VersionInfo.FileVersion
+                Assert-True "portable zip exe carries the new version (want $wantVersion, got $exeVersion)" `
+                    ($wantVersion.Length -gt 0 -and $exeVersion -like "$wantVersion*")
+            }
+        }
+        finally {
+            if ($null -ne $zipHandle) { $zipHandle.Dispose() }
+            if (Test-Path -LiteralPath $extractTmp) {
+                Remove-Item -LiteralPath $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
     else {
-        Assert-True 'publish package exists (dist/ present but no DashaoHuo-*-win-x64 package)' $false
+        $publish = Get-ChildItem -LiteralPath $distDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'DashaoHuo-*-win-x64' } |
+            ForEach-Object {
+                $m = [regex]::Match($_.Name, '^DashaoHuo-(\d+(?:\.\d+)*)-')
+                [pscustomobject]@{
+                    Dir = $_
+                    Ver = if ($m.Success) { [version]$m.Groups[1].Value } else { [version]'0.0.0' }
+                }
+            } |
+            Sort-Object Ver, @{ Expression = { $_.Dir.Name } } -Descending |
+            Select-Object -First 1 -ExpandProperty Dir |
+            Select-Object -ExpandProperty FullName
+
+        if ($publish -and (Test-Path -LiteralPath $publish)) {
+            $rc = Get-Content -LiteralPath (Join-Path $publish 'AiDiskCleaner.runtimeconfig.json') -Raw
+            Assert-True 'publish is self-contained' ($rc -match 'includedFrameworks')
+            $exeVersion = (Get-Item (Join-Path $publish 'AiDiskCleaner.exe')).VersionInfo.FileVersion
+            Assert-True "published exe carries the new version (want $wantVersion, got $exeVersion)" `
+                ($wantVersion.Length -gt 0 -and $exeVersion -like "$wantVersion*")
+        }
+        else {
+            Assert-True 'publish package exists (dist/ present but no portable zip or DashaoHuo-*-win-x64 package)' $false
+        }
     }
 }
 else {

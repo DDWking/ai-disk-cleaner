@@ -1883,96 +1883,104 @@
             <ItemsControl x:Name="DriveCardsList" HorizontalAlignment="Center">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                  <Border Margin="0,0,0,8" Width="40" Height="34" CornerRadius="9" BorderThickness="1"
-                          Cursor="Hand" MouseLeftButtonUp="DriveCard_Click"
-                          RenderTransformOrigin="0.5,0.5">
-                    <Border.ToolTip>
-                      <TextBlock>
-                        <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold"/>
-                        <Run Text=" · "/>
-                        <Run Text="{Binding UsageSummary, Mode=OneWay}"/>
-                        <LineBreak/>
-                        <Run Text="{Binding FreeText, Mode=OneWay}"/>
-                        <Run Text=" · "/>
-                        <Run Text="{Binding StatusText, Mode=OneWay}"/>
-                      </TextBlock>
-                    </Border.ToolTip>
-                    <Border.RenderTransform>
-                      <TransformGroup>
-                        <TranslateTransform Y="0"/>
-                        <ScaleTransform ScaleX="1" ScaleY="1"/>
-                      </TransformGroup>
-                    </Border.RenderTransform>
-                    <Border.Style>
-                      <Style TargetType="Border">
-                        <Setter Property="Background" Value="Transparent"/>
-                        <Setter Property="BorderBrush" Value="Transparent"/>
-                        <Style.Triggers>
-                          <Trigger Property="IsMouseOver" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
-                            <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
-                            <Trigger.EnterActions>
-                              <BeginStoryboard>
-                                <Storyboard>
-                                  <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                                                   To="-1.5" Duration="0:0:0.14">
-                                    <DoubleAnimation.EasingFunction>
-                                      <CubicEase EasingMode="EaseOut"/>
-                                    </DoubleAnimation.EasingFunction>
-                                  </DoubleAnimation>
-                                </Storyboard>
-                              </BeginStoryboard>
-                            </Trigger.EnterActions>
-                            <Trigger.ExitActions>
-                              <BeginStoryboard>
-                                <Storyboard>
-                                  <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                                                   To="0" Duration="0:0:0.16">
-                                    <DoubleAnimation.EasingFunction>
-                                      <CubicEase EasingMode="EaseOut"/>
-                                    </DoubleAnimation.EasingFunction>
-                                  </DoubleAnimation>
-                                </Storyboard>
-                              </BeginStoryboard>
-                            </Trigger.ExitActions>
-                          </Trigger>
-                          <DataTrigger Binding="{Binding IsActive}" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
-                            <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
-                          </DataTrigger>
-                        </Style.Triggers>
-                      </Style>
-                    </Border.Style>
-                    <Grid>
-                      <TextBlock Text="{Binding DriveLetter}" FontSize="12" FontWeight="SemiBold"
-                                 HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock.Style>
-                          <Style TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
-                            <Style.Triggers>
-                              <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
-                                <Setter Property="FontWeight" Value="Bold"/>
-                              </DataTrigger>
-                            </Style.Triggers>
-                          </Style>
-                        </TextBlock.Style>
-                      </TextBlock>
-                      <Ellipse Width="4" Height="4" HorizontalAlignment="Right" VerticalAlignment="Top"
-                               Margin="0,5,5,0" Fill="{DynamicResource BrandAccent}">
-                        <Ellipse.Style>
-                          <Style TargetType="Ellipse">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                            <Style.Triggers>
-                              <DataTrigger Binding="{Binding IsCached}" Value="True">
-                                <Setter Property="Visibility" Value="Visible"/>
-                              </DataTrigger>
-                            </Style.Triggers>
-                          </Style>
-                        </Ellipse.Style>
-                      </Ellipse>
-                    </Grid>
-                  </Border>
+                  <Button Margin="0,0,0,8" Background="Transparent" BorderThickness="0" Padding="0"
+                          Cursor="Hand" AutomationProperties.Name="{Binding DriveLetter}"
+                          Tag="{Binding}" Click="DriveCardBtn_Click">
+                    <Button.Template>
+                      <ControlTemplate TargetType="Button">
+                        <ContentPresenter/>
+                      </ControlTemplate>
+                    </Button.Template>
+                    <Border Width="40" Height="34" CornerRadius="9" BorderThickness="1"
+                            RenderTransformOrigin="0.5,0.5">
+                      <Border.ToolTip>
+                        <TextBlock>
+                          <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold"/>
+                          <Run Text=" · "/>
+                          <Run Text="{Binding UsageSummary, Mode=OneWay}"/>
+                          <LineBreak/>
+                          <Run Text="{Binding FreeText, Mode=OneWay}"/>
+                          <Run Text=" · "/>
+                          <Run Text="{Binding StatusText, Mode=OneWay}"/>
+                        </TextBlock>
+                      </Border.ToolTip>
+                      <Border.RenderTransform>
+                        <TransformGroup>
+                          <TranslateTransform Y="0"/>
+                          <ScaleTransform ScaleX="1" ScaleY="1"/>
+                        </TransformGroup>
+                      </Border.RenderTransform>
+                      <Border.Style>
+                        <Style TargetType="Border">
+                          <Setter Property="Background" Value="Transparent"/>
+                          <Setter Property="BorderBrush" Value="Transparent"/>
+                          <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                              <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
+                              <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+                              <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                  <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
+                                                     To="-1.5" Duration="0:0:0.14">
+                                      <DoubleAnimation.EasingFunction>
+                                        <CubicEase EasingMode="EaseOut"/>
+                                      </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                  </Storyboard>
+                                </BeginStoryboard>
+                              </Trigger.EnterActions>
+                              <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                  <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
+                                                     To="0" Duration="0:0:0.16">
+                                      <DoubleAnimation.EasingFunction>
+                                        <CubicEase EasingMode="EaseOut"/>
+                                      </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                  </Storyboard>
+                                </BeginStoryboard>
+                              </Trigger.ExitActions>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                              <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                              <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Border.Style>
+                      <Grid>
+                        <TextBlock Text="{Binding DriveLetter}" FontSize="12" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center">
+                          <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                              <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                  <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                                  <Setter Property="FontWeight" Value="Bold"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </TextBlock.Style>
+                        </TextBlock>
+                        <Ellipse Width="4" Height="4" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                 Margin="0,5,5,0" Fill="{DynamicResource BrandAccent}">
+                          <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                              <Setter Property="Visibility" Value="Collapsed"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCached}" Value="True">
+                                  <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </Ellipse.Style>
+                        </Ellipse>
+                      </Grid>
+                    </Border>
+                  </Button>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -2262,7 +2270,7 @@
               </Grid>
 
               <!-- 右侧极净文件夹清单：全程单画面原地按色聚拢，绝不拥挤与跳转 -->
-              <Border x:Name="OrganizeGridHost" Grid.Column="2" Padding="18,14,22,12" Background="{DynamicResource Bg}">
+              <Border x:Name="OrganizeGridHost" Grid.Column="2" Padding="14,12,14,10" Background="{DynamicResource Bg}">
                 <Grid x:Name="OrganizeStageGrid">
                   <DockPanel>
                     <!-- 极轻无边框状态微条：仅展示软件内虚拟分类状态与提示文字 -->
@@ -2271,6 +2279,22 @@
                       <TextBlock x:Name="OrganizeClassifyBarText" FontSize="11.5"
                                  Foreground="{DynamicResource TextDim}" VerticalAlignment="Center"
                                  TextTrimming="CharacterEllipsis"/>
+                    </Border>
+                    <Border x:Name="OrganizeNoteBanner" DockPanel.Dock="Top" Visibility="Collapsed"
+                            Margin="0,0,0,8" Padding="10,6" CornerRadius="8"
+                            Background="{DynamicResource BrandAccentSoft}"
+                            BorderBrush="{DynamicResource BrandAccent}" BorderThickness="1">
+                      <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="20" Height="20"
+                                Margin="8,0,0,0" Click="OrganizeNoteDismiss_Click" ToolTip="关闭提示"
+                                AutomationProperties.Name="关闭提示">
+                          <Path Data="{StaticResource IconClose}" Width="8" Height="8" Stretch="Uniform"
+                                Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                        </Button>
+                        <TextBlock x:Name="OrganizeNoteBannerText" FontSize="11.5"
+                                   Foreground="{DynamicResource Text}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap"/>
+                      </DockPanel>
                     </Border>
 
                     <DataGrid x:Name="OrganizeGrid" AutoGenerateColumns="False" CanUserSortColumns="False"
@@ -2389,7 +2413,7 @@
                     </DataGridTemplateColumn>
 
                     <!-- 名称：原图极简风格（分组头仅显示轻盈小标题 + 目标文件夹提示） -->
-                    <DataGridTemplateColumn x:Name="ColOrgName" Header="名称" Width="2.0*" MinWidth="220"
+                    <DataGridTemplateColumn x:Name="ColOrgName" Header="名称" Width="1.45*" MinWidth="120"
                                             CanUserResize="True" CanUserSort="False" IsReadOnly="True">
                       <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
@@ -2561,11 +2585,11 @@
                     </DataGridTemplateColumn>
 
                     <!-- 用途：保留极净单一文字+同色比例横条，绝不塞小胶囊按钮 -->
-                    <DataGridTemplateColumn x:Name="ColOrgPurpose" Header="用途" Width="1.25*" MinWidth="200"
+                    <DataGridTemplateColumn x:Name="ColOrgPurpose" Header="用途" Width="1.35*" MinWidth="120"
                                             CanUserResize="True" CanUserSort="False" IsReadOnly="True">
                       <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                          <Grid VerticalAlignment="Center" Margin="6,6,8,6">
+                          <Grid VerticalAlignment="Center" Margin="4,6,6,6">
                             <!-- 分组分割小行右侧淡彩细分割线 -->
                             <Border Height="1" VerticalAlignment="Center"
                                     Background="{Binding ClassifyPillBgHex, Converter={StaticResource HexBrush}}"
@@ -2582,10 +2606,10 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="{Binding DisplayOrClassifyReasonLine}"
                                            FontSize="12" Foreground="{DynamicResource TextDim}"
-                                           VerticalAlignment="Center" Margin="0,0,12,0"
+                                           VerticalAlignment="Center" Margin="0,0,8,0"
                                            TextTrimming="CharacterEllipsis"
                                            Visibility="{Binding DisplayOrClassifyReasonLine, Converter={StaticResource EmptyToCollapsed}}"/>
-                                <Border Grid.Column="1" Height="5" Width="124" HorizontalAlignment="Right"
+                                <Border Grid.Column="1" Height="5" Width="68" HorizontalAlignment="Right"
                                         VerticalAlignment="Center" CornerRadius="2.5"
                                         Background="{DynamicResource BarTrack}">
                                   <Border HorizontalAlignment="Left" Height="5" CornerRadius="2.5"
@@ -2660,12 +2684,12 @@
 
                     <!-- 容量：彻底恢复图 3 简洁右对齐数字，绝不被多余按钮挤切 -->
                     <DataGridTemplateColumn x:Name="ColOrgSize" Header="容量" SortMemberPath="Size"
-                                            Width="98" MinWidth="92" CanUserResize="False" IsReadOnly="True"
+                                            Width="82" MinWidth="76" CanUserResize="False" IsReadOnly="True"
                                             HeaderStyle="{StaticResource OrganizeSizeHeader}"
                                             CellStyle="{StaticResource OrganizeSizeCell}">
                       <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                          <Grid VerticalAlignment="Center" Margin="0,4,6,4">
+                          <Grid VerticalAlignment="Center" Margin="0,4,4,4">
                             <TextBlock Text="{Binding ClassifyHeaderSizeText}" FontSize="12" FontWeight="SemiBold"
                                        TextAlignment="Right" Foreground="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"
                                        Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}"/>
@@ -2687,10 +2711,10 @@
                     </DataGridTemplateColumn>
 
                     <!-- 右侧简写详情触发按钮（仅普通目录/文件行显示，分组头隐藏） -->
-                    <DataGridTemplateColumn Width="54" MinWidth="50" CanUserResize="False" CanUserSort="False" IsReadOnly="True">
+                    <DataGridTemplateColumn Width="50" MinWidth="48" CanUserResize="False" CanUserSort="False" IsReadOnly="True">
                       <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                          <Button Style="{StaticResource ChipButton}" Padding="7,2.5" FontSize="10.5"
+                          <Button Style="{StaticResource ChipButton}" Padding="6,2" FontSize="10.5"
                                   Content="详情" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   Click="OrganizeRowDetailBtn_Click"
                                   ToolTip="在右侧查看项目详情与子目录路径"
@@ -2780,9 +2804,9 @@
                         <ColumnDefinition Width="*"/>
                       </Grid.ColumnDefinitions>
                       <Button x:Name="DetailLocateBtn" Grid.Column="0" Style="{StaticResource GhostButton}"
-                              Padding="10,6" FontSize="11.5" Content="目录树定位" Click="DetailLocate_Click"/>
+                              Padding="9,6" FontSize="11.5" Content="目录树定位" Click="DetailLocate_Click"/>
                       <Button x:Name="DetailKeepBtn" Grid.Column="2" Style="{StaticResource GhostButton}"
-                              Padding="10,6" FontSize="11.5" Content="记住并保留" Click="DetailKeep_Click"/>
+                              Padding="9,6" FontSize="11.5" Content="记住并保留" Click="DetailKeep_Click"/>
                       <Button x:Name="DetailCheckBtn" Grid.Column="4" Style="{StaticResource OrangePillButton}"
                               Height="32" Padding="10,0" FontSize="11.5" Content="勾选此项" Click="DetailToggleCheck_Click"/>
                     </Grid>

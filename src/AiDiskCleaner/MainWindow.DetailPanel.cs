@@ -32,11 +32,12 @@ public partial class MainWindow
         {
             OrganizeReportCol.MinWidth = 280;
             if (OrganizeReportCol.Width.Value < 280)
-                OrganizeReportCol.Width = new GridLength(360);
+                OrganizeReportCol.Width = new GridLength(320);
         }
 
         OrganizeDetailSplitter.Visibility = Visibility.Visible;
         OrganizeItemDetailPanel.Visibility = Visibility.Visible;
+        Dispatcher.BeginInvoke(() => ApplyOrganizeColumnPriority(OrganizeContentWidth()));
     }
 
     private void CloseOrganizeItemDetail()
@@ -50,6 +51,7 @@ public partial class MainWindow
             OrganizeReportCol.MinWidth = 0;
             OrganizeReportCol.Width = new GridLength(0);
         }
+        Dispatcher.BeginInvoke(() => ApplyOrganizeColumnPriority(OrganizeContentWidth()));
     }
 
     private void HookDetailNode(OrganizeNode? node)
