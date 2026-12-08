@@ -134,12 +134,17 @@ public partial class MainWindow
             : App.Settings.EffectiveClassifyCategories();
         bool includeDl = App.Settings.ClassifyIncludeDownloadsChildren;
 
-        _classifyFastInstalled ??= await Task.Run(FolderClassificationService.ReadInstalledLocationsFast);
-        var context = FolderClassificationService.BuildContext(
-            _folderPurpose.Evidence, _classifyFastInstalled, App.Settings.ClassifyIgnoredPaths);
-
+        var baseIgnored = App.Settings.ClassifyIgnoredPaths.ToList();
         var built = await Task.Run(() =>
-            FolderClassificationService.BuildCandidates(root, cats, context, includeDl));
+        {
+            _classifyFastInstalled ??= FolderClassificationService.ReadInstalledLocationsFast();
+            var ignored = new HashSet<string>(baseIgnored, StringComparer.OrdinalIgnoreCase);
+            foreach (var k in _keepStore.ListAll())
+                ignored.Add(k.Path);
+            var context = FolderClassificationService.BuildContext(
+                _folderPurpose.Evidence, _classifyFastInstalled, ignored);
+            return FolderClassificationService.BuildCandidates(root, cats, context, includeDl);
+        });
 
         if (expectedScanGen != _scanGeneration || _agentBusy || _classifySortActive)
             return false;

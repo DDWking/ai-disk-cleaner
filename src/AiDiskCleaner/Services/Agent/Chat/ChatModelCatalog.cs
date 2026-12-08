@@ -146,10 +146,14 @@ public static class ChatModelCatalog
                 }
             }
 
-            using var response = await (http ?? AiHttp.Client)
+            using var response = await (http ?? AiHttp.NoRedirectClient)
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
             string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+
+            if ((int)response.StatusCode is >= 300 and < 400)
+                return ChatModelList.Fail(ProtocolAdapterSupport.ScrubDiagnostic(
+                    $"HTTP {(int)response.StatusCode}: 接口返回重定向，为保护 API Key 未自动跟随", trimmedKey));
 
             if (!response.IsSuccessStatusCode)
                 return ChatModelList.Fail(ProtocolAdapterSupport.ScrubDiagnostic(

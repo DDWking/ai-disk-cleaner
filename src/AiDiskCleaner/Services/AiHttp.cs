@@ -18,6 +18,7 @@ namespace AiDiskCleaner.Services;
 internal static class AiHttp
 {
     static HttpClient? _client;
+    static HttpClient? _noRedirectClient;
     static readonly object Gate = new();
 
     internal static HttpClient Client
@@ -32,10 +33,24 @@ internal static class AiHttp
         }
     }
 
-    internal static HttpClient Create()
+    internal static HttpClient NoRedirectClient
+    {
+        get
+        {
+            if (_noRedirectClient != null) return _noRedirectClient;
+            lock (Gate)
+            {
+                return _noRedirectClient ??= Create(allowAutoRedirect: false);
+            }
+        }
+    }
+
+    internal static HttpClient Create(bool allowAutoRedirect = true)
     {
         var handler = new SocketsHttpHandler
         {
+            UseCookies = false,
+            AllowAutoRedirect = allowAutoRedirect,
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = TimeSpan.FromSeconds(15),
             SslOptions = new SslClientAuthenticationOptions

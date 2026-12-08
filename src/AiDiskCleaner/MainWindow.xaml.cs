@@ -1652,6 +1652,7 @@ public partial class MainWindow : Window
 
         if (!CanAnimate)
         {
+            if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
             Overlay.Opacity = 0;
             OverlayRoot.Visibility = Visibility.Collapsed;
             DialogScale.ScaleX = 0.96;
@@ -1674,6 +1675,7 @@ public partial class MainWindow : Window
             DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             DialogTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
             Overlay.Opacity = 0;
             OverlayRoot.Visibility = Visibility.Collapsed;
             DialogScale.ScaleX = 0.96;
@@ -1728,9 +1730,7 @@ public partial class MainWindow : Window
         try
         {
             var token = cts.Token;
-            var result = await Task.Run(
-                () => PreDeleteReminderService.Inspect(paths, timeoutMs: 400, maxFiles: 128, ct: token),
-                token);
+            var result = await PreDeleteReminderService.InspectBoundedAsync(paths, timeoutMs: 400, maxFiles: 128, ct: token);
             if (token.IsCancellationRequested || OverlayRoot.Visibility != Visibility.Visible || !result.HasReminders)
                 return;
 
@@ -2078,6 +2078,7 @@ public partial class MainWindow : Window
         {
             RefreshKeptPathsUi();
             SyncKeepStateToOrganizeNodes();
+            RefreshOrganizeItemDetail();
         }
     }
 
@@ -2086,6 +2087,7 @@ public partial class MainWindow : Window
         _keepStore.Clear();
         RefreshKeptPathsUi();
         SyncKeepStateToOrganizeNodes();
+        RefreshOrganizeItemDetail();
     }
 
     private void AiKeyReveal_Click(object sender, RoutedEventArgs e) => SetKeyRevealed(!_aiKeyRevealed);
@@ -2283,6 +2285,7 @@ public partial class MainWindow : Window
         ProvEditBody.Visibility = Visibility.Visible;
         AboutBody.Visibility = Visibility.Collapsed;
         if (ScanDetailsBody != null) ScanDetailsBody.Visibility = Visibility.Collapsed;
+        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
         AlertBody.Visibility = Visibility.Collapsed;
         ConfirmButtons.Visibility = Visibility.Collapsed;
         DialogClose.Visibility = Visibility.Visible;

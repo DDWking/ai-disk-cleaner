@@ -192,6 +192,7 @@ public sealed class GeminiGenerateContentAdapter : IUnifiedProtocolAdapter
 
         string action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
         string prefix = normalized.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase)
+            || normalized.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
             ? normalized
             : normalized + "/v1beta";
 

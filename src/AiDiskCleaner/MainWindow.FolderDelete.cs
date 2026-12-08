@@ -40,6 +40,7 @@ public partial class MainWindow
     {
         if (_folderDeleteService.IsBusy) return;
         RefreshFolderDeleteBar();
+        RefreshOrganizeItemDetail();
         SaveActiveDriveToCache();
     }
 
@@ -160,6 +161,7 @@ public partial class MainWindow
         foreach (var node in _organizeAll)
             if (node.IsChecked) node.IsChecked = false;
         RefreshFolderDeleteBar();
+        RefreshOrganizeItemDetail();
         SaveActiveDriveToCache();
     }
 
@@ -180,6 +182,7 @@ public partial class MainWindow
         if (gone.Count == 0) return;
         foreach (var node in _organizeAll)
             if (node.IsChecked && gone.Contains(node.FullPath)) node.IsChecked = false;
+        RefreshOrganizeItemDetail();
     }
 
     // ==================== 底部栏刷新 ====================

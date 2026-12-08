@@ -144,27 +144,34 @@ public sealed class PersistentKeepStore
     /// 严格目录边界匹配：必须相等或作为完整父前缀（<c>D:\app</c> 仅匹配 <c>D:\app</c> 与 <c>D:\app\sub</c>，
     /// 绝不误伤兄弟路径 <c>D:\app2</c>）。
     /// </summary>
-    public bool IsKept(string? path)
+    public bool IsKept(string? path) => FindCoveringEntry(path) != null;
+
+    /// <summary>
+    /// 返回命中 <paramref name="path"/> 的最深（最长）已保留条目：
+    /// 自身被精确保留返回自身条目；因上级被保留而受保护返回对应上级条目；未命中返回 null。
+    /// </summary>
+    public KeptPathEntry? FindCoveringEntry(string? path)
     {
         string norm = NormalizePath(path);
-        if (norm.Length == 0 || IsDriveRoot(norm)) return false;
+        if (norm.Length == 0 || IsDriveRoot(norm)) return null;
 
         lock (_gate)
         {
+            KeptPathEntry? best = null;
             foreach (var entry in _entries)
             {
                 string kept = entry.Path;
-                if (string.Equals(norm, kept, StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (norm.Length > kept.Length
-                    && norm[kept.Length] == '\\'
-                    && norm.StartsWith(kept, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
+                bool matches = string.Equals(norm, kept, StringComparison.OrdinalIgnoreCase)
+                    || (norm.Length > kept.Length
+                        && norm[kept.Length] == '\\'
+                        && norm.StartsWith(kept, StringComparison.OrdinalIgnoreCase));
+                if (!matches) continue;
+
+                if (best == null || kept.Length > best.Path.Length)
+                    best = entry;
             }
 
-            return false;
+            return best;
         }
     }
 

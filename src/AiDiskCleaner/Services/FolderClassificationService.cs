@@ -111,7 +111,32 @@ public sealed class FolderClassificationService
     public sealed record ContextSnapshot(
         HashSet<string> KnownFolderPaths,
         Dictionary<string, string> InstalledLocations,
-        HashSet<string> IgnoredPaths);
+        HashSet<string> IgnoredPaths)
+    {
+        public bool IsIgnored(string? path)
+        {
+            string norm = CleanListSnapshot.NormPath(path);
+            if (norm.Length == 0 || IgnoredPaths.Count == 0) return false;
+            if (IgnoredPaths.Contains(norm)) return true;
+
+            string normTrimmed = norm.TrimEnd('\\');
+            foreach (var raw in IgnoredPaths)
+            {
+                string ig = raw.TrimEnd('\\');
+                if (ig.Length == 0 || (ig.Length == 2 && ig[1] == ':')) continue;
+                if (string.Equals(normTrimmed, ig, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (normTrimmed.Length > ig.Length
+                    && normTrimmed[ig.Length] == '\\'
+                    && normTrimmed.StartsWith(ig, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
 
     public static bool IsSystemCorePath(string? path)
     {
@@ -247,7 +272,7 @@ public sealed class FolderClassificationService
             if (!dir.IsDirectory || dir.IsFilesGroup) return;
             string norm = CleanListSnapshot.NormPath(dir.FullPath);
             if (norm.Length == 0 || !seenPaths.Add(norm)) return;
-            if (context.IgnoredPaths.Contains(norm)) return;
+            if (context.IsIgnored(norm)) return;
 
             if (expandDownloadsContainer && !dir.IsReparsePoint)
             {
@@ -255,7 +280,7 @@ public sealed class FolderClassificationService
                 {
                     if (!sub.IsDirectory || sub.IsFilesGroup || sub.IsReparsePoint || sub.Size < 512 * 1024) continue;
                     string subNorm = CleanListSnapshot.NormPath(sub.FullPath);
-                    if (subNorm.Length == 0 || context.IgnoredPaths.Contains(subNorm))
+                    if (subNorm.Length == 0 || context.IsIgnored(subNorm))
                         continue;
                     if (seenPaths.Add(subNorm))
                         candidateDirs.Add(sub);
@@ -301,7 +326,7 @@ public sealed class FolderClassificationService
                     foreach (var sub in dlEntry.ChildList.Where(c => c.IsDirectory && !c.IsFilesGroup && !c.IsReparsePoint && c.Size >= 512 * 1024))
                     {
                         string subNorm = CleanListSnapshot.NormPath(sub.FullPath);
-                        if (subNorm.Length == 0 || context.IgnoredPaths.Contains(subNorm))
+                        if (subNorm.Length == 0 || context.IsIgnored(subNorm))
                             continue;
                         if (seenPaths.Add(subNorm))
                             candidateDirs.Add(sub);

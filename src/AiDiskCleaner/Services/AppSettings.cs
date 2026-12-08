@@ -290,6 +290,13 @@ public sealed class AppSettings
                 continue;
             }
 
+            if (p.Mode == AiProviderMode.Custom)
+            {
+                p.PresetId = "";
+                p.Protocol = AiConfigurationService.NormalizeProtocolKey(p.Protocol);
+                continue;
+            }
+
             string normUrl = (p.BaseUrl ?? "").Trim().TrimEnd('/');
             if (normUrl.Equals("https://api.deepseek.com/v1", StringComparison.OrdinalIgnoreCase))
             {

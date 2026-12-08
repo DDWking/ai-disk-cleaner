@@ -706,6 +706,7 @@ public partial class MainWindow
         ProvEditBody.Visibility = Visibility.Collapsed;
         AboutBody.Visibility = Visibility.Collapsed;
         ScanDetailsBody.Visibility = Visibility.Collapsed;
+        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
         SelectionBody.Visibility = Visibility.Collapsed;
         RuleSelectBody.Visibility = Visibility.Collapsed;
         AlertBody.Visibility = Visibility.Collapsed;
@@ -1022,10 +1023,15 @@ public partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 5, 0, 0),
             };
-            bool kept = _keepStore.IsKept(targetEntry.FullPath);
+            var covering = _keepStore.FindCoveringEntry(targetEntry.FullPath);
+            string cleanTarget = PersistentKeepStore.NormalizePath(targetEntry.FullPath);
             var keepBtn = new Button
             {
-                Content = kept ? "取消保留" : "记住并保留",
+                Content = covering == null
+                    ? "记住并保留"
+                    : string.Equals(covering.Path, cleanTarget, StringComparison.OrdinalIgnoreCase)
+                        ? "取消保留"
+                        : "取消上级保留",
                 Style = TryFindResource("ChipButton") as Style,
                 Padding = new Thickness(8, 2, 8, 2),
                 FontSize = 10,
@@ -1037,8 +1043,12 @@ public partial class MainWindow
             {
                 e.Handled = true;
                 ToggleKeepForPath(fullPath, note);
-                bool nowKept = _keepStore.IsKept(fullPath);
-                keepBtn.Content = nowKept ? "取消保留" : "记住并保留";
+                var nowCovering = _keepStore.FindCoveringEntry(fullPath);
+                keepBtn.Content = nowCovering == null
+                    ? "记住并保留"
+                    : string.Equals(nowCovering.Path, cleanTarget, StringComparison.OrdinalIgnoreCase)
+                        ? "取消保留"
+                        : "取消上级保留";
             };
             actionRow.Children.Add(keepBtn);
             body.Children.Add(actionRow);

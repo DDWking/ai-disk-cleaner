@@ -345,7 +345,7 @@ public sealed class AgentReportService
         }
 
         // 选择性最多 1 轮下钻：对 >= 500MB 且未知或低置信待确认的大目录，深入展开直接子目录辅助判断
-        if (_options.EnableSelectiveDrillDown && !ct.IsCancellationRequested && (_options.MaxInputTokens <= 0 || totalIn <= _options.MaxInputTokens))
+        if (Volatile.Read(ref fatalAbort) == 0 && _options.EnableSelectiveDrillDown && !ct.IsCancellationRequested && (_options.MaxInputTokens <= 0 || totalIn <= _options.MaxInputTokens))
         {
             dropped += await RunSelectiveDrillDownAsync(
                 session, index, allItems, cardLookup, candOptions, batchSize,

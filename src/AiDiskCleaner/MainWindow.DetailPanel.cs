@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,7 +23,7 @@ public partial class MainWindow
         if (OrganizeItemDetailPanel == null || OrganizeDetailSplitter == null) return;
         if (node.IsClassifyGroupHeader) return;
 
-        _detailTargetNode = node;
+        HookDetailNode(node);
         PopulateDetailPanel(node);
 
         if (OrganizeReportSplitterCol != null)
@@ -40,7 +41,7 @@ public partial class MainWindow
 
     private void CloseOrganizeItemDetail()
     {
-        _detailTargetNode = null;
+        HookDetailNode(null);
         if (OrganizeItemDetailPanel != null) OrganizeItemDetailPanel.Visibility = Visibility.Collapsed;
         if (OrganizeDetailSplitter != null) OrganizeDetailSplitter.Visibility = Visibility.Collapsed;
         if (OrganizeReportSplitterCol != null) OrganizeReportSplitterCol.Width = new GridLength(0);
@@ -48,6 +49,27 @@ public partial class MainWindow
         {
             OrganizeReportCol.MinWidth = 0;
             OrganizeReportCol.Width = new GridLength(0);
+        }
+    }
+
+    private void HookDetailNode(OrganizeNode? node)
+    {
+        if (ReferenceEquals(_detailTargetNode, node)) return;
+        if (_detailTargetNode != null)
+            _detailTargetNode.PropertyChanged -= OnDetailNodePropertyChanged;
+        _detailTargetNode = node;
+        if (_detailTargetNode != null)
+            _detailTargetNode.PropertyChanged += OnDetailNodePropertyChanged;
+    }
+
+    private void OnDetailNodePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(OrganizeNode.IsChecked) or nameof(OrganizeNode.IsKeptByUser))
+        {
+            if (Dispatcher.CheckAccess())
+                RefreshOrganizeItemDetail();
+            else
+                Dispatcher.BeginInvoke(RefreshOrganizeItemDetail);
         }
     }
 
@@ -85,8 +107,13 @@ public partial class MainWindow
             DetailSourceTextBadge.Text = src;
         }
 
+        var covering = _keepStore.FindCoveringEntry(node.FullPath);
+        string cleanNodePath = PersistentKeepStore.NormalizePath(node.FullPath);
+        bool hasCovering = covering != null;
+        bool isExactKept = hasCovering && string.Equals(covering!.Path, cleanNodePath, StringComparison.OrdinalIgnoreCase);
+
         if (DetailKeptBadge != null)
-            DetailKeptBadge.Visibility = node.IsKeptByUser ? Visibility.Visible : Visibility.Collapsed;
+            DetailKeptBadge.Visibility = (hasCovering || node.IsKeptByUser) ? Visibility.Visible : Visibility.Collapsed;
 
         if (DetailTotalSizeText != null)
             DetailTotalSizeText.Text = FileEntry.FormatSize(node.Dir.Size);
@@ -114,7 +141,14 @@ public partial class MainWindow
         }
 
         if (DetailKeepBtn != null)
-            DetailKeepBtn.Content = node.IsKeptByUser ? "取消保留" : "记住并保留";
+        {
+            DetailKeepBtn.Content = !hasCovering
+                ? "记住并保留"
+                : (isExactKept ? "取消保留" : "取消上级保留");
+            DetailKeepBtn.ToolTip = hasCovering && !isExactKept
+                ? $"因上级目录被保留而受保护：{covering!.Path}"
+                : "加入保留清单后，后续扫描与 AI 分析将跳过此目录";
+        }
 
         if (DetailCheckBtn != null)
         {
@@ -157,10 +191,18 @@ public partial class MainWindow
         string clean = PersistentKeepStore.NormalizePath(path);
         if (clean.Length == 0) return;
 
-        if (_keepStore.IsKept(clean))
+        var covering = _keepStore.FindCoveringEntry(clean);
+        if (covering != null)
         {
-            _keepStore.Remove(clean);
-            SetOrganizeNote("已取消记住保留：" + Path.GetFileName(clean));
+            if (_keepStore.Remove(covering.Path))
+            {
+                bool isAncestor = !string.Equals(covering.Path, clean, StringComparison.OrdinalIgnoreCase);
+                string removedName = Path.GetFileName(covering.Path);
+                if (string.IsNullOrEmpty(removedName)) removedName = covering.Path;
+                SetOrganizeNote(isAncestor
+                    ? $"已取消上级保留：{removedName}"
+                    : $"已取消记住保留：{removedName}");
+            }
         }
         else
         {

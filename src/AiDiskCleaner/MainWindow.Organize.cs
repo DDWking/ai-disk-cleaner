@@ -2243,7 +2243,13 @@ public partial class MainWindow
         if (OrgCtxKeep != null)
         {
             OrgCtxKeep.IsEnabled = isReal;
-            OrgCtxKeep.Header = isReal && _keepStore.IsKept(n!.FullPath) ? "取消记住保留" : "记住并保留";
+            var covering = isReal ? _keepStore.FindCoveringEntry(n!.FullPath) : null;
+            string normFull = isReal ? PersistentKeepStore.NormalizePath(n!.FullPath) : "";
+            OrgCtxKeep.Header = covering == null
+                ? "记住并保留"
+                : string.Equals(covering.Path, normFull, StringComparison.OrdinalIgnoreCase)
+                    ? "取消记住保留"
+                    : "取消上级保留";
         }
     }
 

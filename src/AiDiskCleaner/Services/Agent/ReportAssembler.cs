@@ -40,7 +40,7 @@ public static class ReportAssembler
 
         var deduped = DeduplicateByFolderId(items);
         CalibrateOverlyConservativeKeeps(deduped, session);
-        deduped = CollapseOverlappingPaths(deduped);
+        deduped = CollapseOverlappingPaths(deduped, session);
         foreach (var item in deduped)
         {
             if (item.Verdict == ReportVerdict.Recommend && item.Confidence < RecommendConfidenceFloor)
@@ -158,6 +158,11 @@ public static class ReportAssembler
         if (ProtectedPaths.IsProtectedEntry(entry)) return true;
         if (ProtectedPaths.Classify(path).Guard == PathGuard.Blocked) return true;
 
+        var sig = AppSignatures.Match(path);
+        if (sig is { } sh && sh.Sig.Risk == SigRisk.Keep
+            && (sh.Sig.Subs is not { Length: > 0 } || sh.SubHit))
+            return true;
+
         foreach (var tok in SecurityAndAntiCheatTokens)
         {
             if (path.Contains(tok, StringComparison.OrdinalIgnoreCase))
@@ -183,14 +188,21 @@ public static class ReportAssembler
     /// 折叠重复的父子层级（例如 eSupport -> eDriver -> Software 或 SteamLibrary -> steamapps -> The Forest），
     /// 避免同一份磁盘占用或泛化容器目录在建议列表里反复刷屏。
     /// </summary>
-    static List<ReportItem> CollapseOverlappingPaths(List<ReportItem> items)
+    static List<ReportItem> CollapseOverlappingPaths(List<ReportItem> items, ScanSession session)
     {
         if (items.Count <= 1) return items;
 
-        // 按路径层级从浅到深排序（稳定次序保证确定性）。
+        string HierarchyPathOf(ReportItem item)
+        {
+            if (session.Index.TryGet(item.FolderId, out var entry) && !string.IsNullOrWhiteSpace(entry.FullPath))
+                return NormalizeRelPath(entry.FullPath);
+            return NormalizeRelPath(item.RelPath);
+        }
+
+        // 按真实层级路径从浅到深排序（稳定次序保证确定性；避免 RelPath 脱敏后失去父前缀导致折叠失效）。
         var ordered = items
-            .OrderBy(i => PathDepth(i.RelPath))
-            .ThenBy(i => NormalizeRelPath(i.RelPath), StringComparer.OrdinalIgnoreCase)
+            .OrderBy(i => PathDepth(HierarchyPathOf(i)))
+            .ThenBy(i => HierarchyPathOf(i), StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var dropped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -199,11 +211,11 @@ public static class ReportAssembler
         foreach (var ancestor in ordered)
         {
             if (dropped.Contains(ancestor.FolderId)) continue;
-            string ancestorNorm = NormalizeRelPath(ancestor.RelPath);
-            if (ancestorNorm.Length == 0 || IsLibraryContainer(ancestor)) continue;
+            string ancestorNorm = HierarchyPathOf(ancestor);
+            if (ancestorNorm.Length == 0 || IsLibraryContainer(ancestor, ancestorNorm)) continue;
 
             var descendants = ordered
-                .Where(d => !dropped.Contains(d.FolderId) && IsStrictDescendant(ancestorNorm, NormalizeRelPath(d.RelPath)))
+                .Where(d => !dropped.Contains(d.FolderId) && IsStrictDescendant(ancestorNorm, HierarchyPathOf(d)))
                 .ToList();
             if (descendants.Count == 0) continue;
 
@@ -221,13 +233,13 @@ public static class ReportAssembler
         var remaining = ordered.Where(i => !dropped.Contains(i.FolderId)).ToList();
         foreach (var ancestor in remaining)
         {
-            string ancestorNorm = NormalizeRelPath(ancestor.RelPath);
+            string ancestorNorm = HierarchyPathOf(ancestor);
             if (ancestorNorm.Length == 0) continue;
 
             bool ancestorIsGenericContainer = IsContainerSegmentPath(ancestorNorm);
             bool hasSpecificChild = remaining.Any(d =>
                 d.FolderId != ancestor.FolderId
-                && IsStrictDescendant(ancestorNorm, NormalizeRelPath(d.RelPath))
+                && IsStrictDescendant(ancestorNorm, HierarchyPathOf(d))
                 && (ancestorIsGenericContainer || d.Verdict != ReportVerdict.Keep));
             if (hasSpecificChild)
                 dropped.Add(ancestor.FolderId);
@@ -243,10 +255,10 @@ public static class ReportAssembler
         return ContainerSegmentNames.Contains(last);
     }
 
-    static bool IsLibraryContainer(ReportItem item)
+    static bool IsLibraryContainer(ReportItem item, string hierarchyPath)
     {
         if (item.Verdict == ReportVerdict.Keep) return true;
-        return IsContainerSegmentPath(NormalizeRelPath(item.RelPath));
+        return IsContainerSegmentPath(hierarchyPath);
     }
 
     static bool IsStrictDescendant(string ancestorNorm, string candidateNorm)

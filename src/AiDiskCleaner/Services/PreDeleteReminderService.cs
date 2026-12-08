@@ -48,6 +48,80 @@ public static class PreDeleteReminderService
     private const int RmBatchSize = 64;
     private const int MaxFileAttributeOffline = 0x00001000;
     private const int MaxFileAttributeRecallOnOpen = 0x00040000;
+    private const int MaxConcurrentProbes = 2;
+    private static int _activeProbes;
+
+    public static Task<PreDeleteReminderResult> InspectBoundedAsync(
+        IEnumerable<string>? targetPaths,
+        int timeoutMs = 400,
+        int maxFiles = 128,
+        CancellationToken ct = default)
+        => InspectBoundedAsyncInternal(targetPaths, timeoutMs, maxFiles, ct, probeRunner: null);
+
+    internal static async Task<PreDeleteReminderResult> InspectBoundedAsyncInternal(
+        IEnumerable<string>? targetPaths,
+        int timeoutMs,
+        int maxFiles,
+        CancellationToken ct,
+        Func<CancellationToken, PreDeleteReminderResult>? probeRunner)
+    {
+        if (targetPaths == null || ct.IsCancellationRequested)
+            return PreDeleteReminderResult.Empty;
+
+        int budgetMs = Math.Clamp(timeoutMs, 20, 5000);
+        if (Interlocked.Increment(ref _activeProbes) > MaxConcurrentProbes)
+        {
+            Interlocked.Decrement(ref _activeProbes);
+            return new PreDeleteReminderResult(
+                Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), TimedOut: true);
+        }
+
+        var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budgetCts.CancelAfter(budgetMs);
+        var innerToken = budgetCts.Token;
+
+        var worker = Task.Run(() =>
+        {
+            try
+            {
+                return probeRunner != null
+                    ? probeRunner(innerToken)
+                    : Inspect(targetPaths, timeoutMs, maxFiles, innerToken);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeProbes);
+            }
+        });
+
+        try
+        {
+            var delay = Task.Delay(budgetMs, ct);
+            var finished = await Task.WhenAny(worker, delay).ConfigureAwait(false);
+            if (ReferenceEquals(finished, worker))
+                return await worker.ConfigureAwait(false);
+
+            try { budgetCts.Cancel(); } catch { }
+            return new PreDeleteReminderResult(
+                Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), TimedOut: true);
+        }
+        catch (OperationCanceledException)
+        {
+            try { budgetCts.Cancel(); } catch { }
+            return PreDeleteReminderResult.Empty;
+        }
+        catch
+        {
+            return PreDeleteReminderResult.Empty;
+        }
+        finally
+        {
+            _ = worker.ContinueWith(
+                static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+                budgetCts,
+                TaskScheduler.Default);
+        }
+    }
 
     public static PreDeleteReminderResult Inspect(
         IEnumerable<string> targetPaths,

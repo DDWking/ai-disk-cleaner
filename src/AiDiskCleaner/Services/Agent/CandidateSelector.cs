@@ -80,6 +80,32 @@ public static class CandidateSelector
             stack.Push((child, 1));
         }
 
+        Dictionary<FileEntry, bool>? hasKeptSubtreeMemo = options.IsUserKept != null
+            ? new Dictionary<FileEntry, bool>(ReferenceEqualityComparer.Instance)
+            : null;
+
+        bool HasKeptInSubtree(FileEntry dir)
+        {
+            if (hasKeptSubtreeMemo == null || options.IsUserKept == null) return false;
+            if (hasKeptSubtreeMemo.TryGetValue(dir, out bool cached)) return cached;
+
+            bool hit = options.IsUserKept(dir.FullPath);
+            if (!hit)
+            {
+                foreach (var c in dir.ChildList)
+                {
+                    if (FolderIndex.IsRealFolder(c) && HasKeptInSubtree(c))
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+
+            hasKeptSubtreeMemo[dir] = hit;
+            return hit;
+        }
+
         while (stack.Count > 0)
         {
             var (node, depth) = stack.Pop();
@@ -89,7 +115,8 @@ public static class CandidateSelector
 
             if (node.Size >= options.MinSizeBytes
                 && !ProtectedPaths.IsDriveRoot(node.FullPath)
-                && !IsContainerRoot(node))
+                && !IsContainerRoot(node)
+                && !HasKeptInSubtree(node))
             {
                 considered.Add(new CandidateItem(
                     FolderId: index.GetFolderId(node) ?? FolderIndex.MakeFolderId(index.GetRelPath(node)),
