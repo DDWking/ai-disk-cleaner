@@ -2327,8 +2327,11 @@
                   </DataGrid.RowStyle>
                   <DataGrid.ContextMenu>
                     <ContextMenu Opened="OrganizeMenu_Opened">
+                      <MenuItem x:Name="OrgCtxDetail" Header="查看项目详情" Click="OrganizeDetail_Click"/>
                       <MenuItem x:Name="OrgCtxOpen" Header="在资源管理器中打开" Click="OrganizeOpen_Click"/>
                       <MenuItem x:Name="OrgCtxCopy" Header="复制完整路径" Click="OrganizeCopyPath_Click"/>
+                      <Separator/>
+                      <MenuItem x:Name="OrgCtxKeep" Header="记住并保留" Click="OrganizeToggleKeep_Click"/>
                     </ContextMenu>
                   </DataGrid.ContextMenu>
                   <DataGrid.Columns>
@@ -2515,11 +2518,23 @@
                                 </Grid>
                               </StackPanel>
                               <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Foreground="{DynamicResource Text}" FontSize="13.5"
-                                           FontWeight="Medium" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding FullPath}">
-                                  <Run Text="{Binding DisplayName, Mode=OneWay}"/><Run Text="{Binding ChainSuffixInline, Mode=OneWay}" Foreground="{DynamicResource TextMuted}" FontWeight="Normal" FontSize="12"/>
-                                </TextBlock>
+                                <Grid>
+                                  <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                  </Grid.ColumnDefinitions>
+                                  <TextBlock Grid.Column="0" Foreground="{DynamicResource Text}" FontSize="13.5"
+                                             FontWeight="Medium" TextTrimming="CharacterEllipsis"
+                                             ToolTip="{Binding FullPath}" VerticalAlignment="Center">
+                                    <Run Text="{Binding DisplayName, Mode=OneWay}"/><Run Text="{Binding ChainSuffixInline, Mode=OneWay}" Foreground="{DynamicResource TextMuted}" FontWeight="Normal" FontSize="12"/>
+                                  </TextBlock>
+                                  <Border Grid.Column="1" Margin="6,0,0,0" Padding="5,1" CornerRadius="4"
+                                          Background="{DynamicResource BrandAccentSoft}" VerticalAlignment="Center"
+                                          Visibility="{Binding IsKeptByUser, Converter={StaticResource BoolToVisible}}">
+                                    <TextBlock Text="已保留" FontSize="9.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource BrandAccent}"/>
+                                  </Border>
+                                </Grid>
                                 <Border MaxWidth="0" MaxHeight="0" Opacity="0" IsHitTestVisible="False"
                                         Visibility="{Binding IsSystemEntry, Converter={StaticResource BoolToVisible}}">
                                   <TextBlock Text="{Binding SystemEntryTag}" FontSize="10"/>
@@ -2670,15 +2685,148 @@
                         </DataTemplate>
                       </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
+
+                    <!-- 右侧简写详情触发按钮（仅普通目录/文件行显示，分组头隐藏） -->
+                    <DataGridTemplateColumn Width="54" MinWidth="50" CanUserResize="False" CanUserSort="False" IsReadOnly="True">
+                      <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                          <Button Style="{StaticResource ChipButton}" Padding="7,2.5" FontSize="10.5"
+                                  Content="详情" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Click="OrganizeRowDetailBtn_Click"
+                                  ToolTip="在右侧查看项目详情与子目录路径"
+                                  Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}"/>
+                        </DataTemplate>
+                      </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
                   </DataGrid.Columns>
                 </DataGrid>
                   </DockPanel>
                 </Grid>
               </Border>
 
-              <!-- 保留空分隔条占位以兼容既有字段引用（报告已迁移至左侧栏，不再挤出第三栏） -->
-              <GridSplitter x:Name="OrganizeReportSplitter" Grid.Column="3" Width="0" Visibility="Collapsed"
-                            IsHitTestVisible="False"/>
+              <GridSplitter x:Name="OrganizeDetailSplitter" Grid.Column="3" Width="5"
+                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                            ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                            Background="{DynamicResource Border}" Opacity="0.35"
+                            Cursor="SizeWE" Visibility="Collapsed"/>
+
+              <!-- 右侧可折叠、可拖拽宽度的结构化项目详情卡片 -->
+              <Border x:Name="OrganizeItemDetailPanel" Grid.Column="4" Visibility="Collapsed"
+                      Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource Border}"
+                      BorderThickness="1,0,0,0">
+                <DockPanel>
+                  <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
+                          Padding="14,12,12,12">
+                    <StackPanel>
+                      <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="DetailTitleText" Grid.Column="0" FontSize="15" FontWeight="Bold"
+                                   Foreground="{DynamicResource Text}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <Button x:Name="OrganizeDetailCloseBtn" Grid.Column="1" Style="{StaticResource IconButton}"
+                                Width="26" Height="26" VerticalAlignment="Top" Click="CloseOrganizeDetail_Click"
+                                ToolTip="关闭详情面板">
+                          <Path Data="{StaticResource IconClose}" Width="9.5" Height="9.5" Stretch="Uniform"
+                                Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                        </Button>
+                      </Grid>
+
+                      <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <Border Background="{DynamicResource BrandAccentSoft}" CornerRadius="4" Padding="6,2" Margin="0,0,5,0">
+                          <TextBlock x:Name="DetailRiskTextBadge" FontSize="10.5" FontWeight="SemiBold"
+                                     Foreground="{DynamicResource BrandAccent}"/>
+                        </Border>
+                        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
+                                BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="0,0,5,0">
+                          <TextBlock x:Name="DetailSourceTextBadge" FontSize="10.5" Foreground="{DynamicResource TextMuted}"/>
+                        </Border>
+                        <Border x:Name="DetailKeptBadge" Visibility="Collapsed"
+                                Background="{DynamicResource BrandAccentSoft}" CornerRadius="4" Padding="6,2">
+                          <TextBlock Text="已记住保留" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource BrandAccent}"/>
+                        </Border>
+                      </WrapPanel>
+
+                      <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
+                              BorderThickness="1" CornerRadius="8" Padding="11,9">
+                        <StackPanel>
+                          <DockPanel Margin="0,0,0,4">
+                            <TextBlock x:Name="DetailTotalSizeText" DockPanel.Dock="Right" FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{DynamicResource Text}"/>
+                            <TextBlock Text="总占用" FontSize="11.5" Foreground="{DynamicResource TextDim}"/>
+                          </DockPanel>
+                          <DockPanel>
+                            <TextBlock x:Name="DetailCountMetricText" DockPanel.Dock="Right" FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{DynamicResource BrandAccent}"/>
+                            <TextBlock Text="包含子项" FontSize="11.5" Foreground="{DynamicResource TextDim}"/>
+                          </DockPanel>
+                        </StackPanel>
+                      </Border>
+
+                      <TextBlock x:Name="DetailSummaryText" Margin="0,8,0,0" FontSize="11.5"
+                                 Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" LineHeight="18"/>
+                    </StackPanel>
+                  </Border>
+
+                  <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0"
+                          Background="{DynamicResource CardSurface}" Padding="12,10">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="6"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="6"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <Button x:Name="DetailLocateBtn" Grid.Column="0" Style="{StaticResource GhostButton}"
+                              Padding="10,6" FontSize="11.5" Content="目录树定位" Click="DetailLocate_Click"/>
+                      <Button x:Name="DetailKeepBtn" Grid.Column="2" Style="{StaticResource GhostButton}"
+                              Padding="10,6" FontSize="11.5" Content="记住并保留" Click="DetailKeep_Click"/>
+                      <Button x:Name="DetailCheckBtn" Grid.Column="4" Style="{StaticResource OrangePillButton}"
+                              Height="32" Padding="10,0" FontSize="11.5" Content="勾选此项" Click="DetailToggleCheck_Click"/>
+                    </Grid>
+                  </Border>
+
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="12,10">
+                    <ItemsControl x:Name="DetailEntriesList">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
+                                  BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,0,5">
+                            <Grid>
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                              </Grid.ColumnDefinitions>
+                              <TextBlock Grid.Column="0" Text="{Binding DisplayPath}" FontSize="11"
+                                         FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource Text}"
+                                         TextTrimming="CharacterEllipsis" ToolTip="{Binding FullPath}"
+                                         VerticalAlignment="Center" Margin="0,0,6,0"/>
+                              <TextBlock Grid.Column="1" Text="{Binding SizeText}" FontSize="10.5"
+                                         Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                              <Button Grid.Column="2" Style="{StaticResource IconButton}" Width="24" Height="24"
+                                      Margin="0,0,2,0" Click="OrgDetailOpenPath_Click" Tag="{Binding FullPath}"
+                                      ToolTip="在资源管理器中打开">
+                                <Path Data="{StaticResource IconFolderOpen}" Width="12" Height="12" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                              </Button>
+                              <Button Grid.Column="3" Style="{StaticResource IconButton}" Width="24" Height="24"
+                                      Click="OrgDetailCopyPath_Click" Tag="{Binding FullPath}"
+                                      ToolTip="复制完整路径">
+                                <Path Data="{StaticResource IconCopy}" Width="11.5" Height="11.5" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                              </Button>
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
             </Grid>
           </DockPanel>
           <DockPanel x:Name="CleanPane" Visibility="Collapsed">
@@ -3931,6 +4079,16 @@
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel x:Name="ReportContent"/>
         </ScrollViewer>
+
+        <Border x:Name="ConfirmReminderBanner" Visibility="Collapsed" Margin="0,12,0,0"
+                Padding="12,10" CornerRadius="8" Background="#1AE05555" BorderBrush="#66E05555" BorderThickness="1">
+          <StackPanel>
+            <TextBlock Text="删除前提醒（不阻止清理）" FontSize="11.5" FontWeight="SemiBold"
+                       Foreground="#C93B3B" Margin="0,0,0,4"/>
+            <TextBlock x:Name="ConfirmReminderText" FontSize="11.5" Foreground="#C93B3B"
+                       TextWrapping="Wrap" LineHeight="17"/>
+          </StackPanel>
+        </Border>
 
         <StackPanel x:Name="ConfirmButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0" Visibility="Collapsed">
           <Button x:Name="ConfirmNoBtn" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="ConfirmNo_Click"/>

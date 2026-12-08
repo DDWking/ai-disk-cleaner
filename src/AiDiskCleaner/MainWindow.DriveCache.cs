@@ -234,6 +234,7 @@ public partial class MainWindow
             : $"{entry.Drive} 已从缓存秒切";
         SetStatus(cachedTip);
         SetOrganizeNote("");
+        CloseOrganizeItemDetail();
         AnimateSlideFadeIn(OrganizeGridHost, offsetY: 8, durationMs: 190, fromOpacity: 0.55);
         if (OrganizeReportPanel?.Visibility != Visibility.Visible)
             AnimateSpringPop(RadialRingCanvas, fromScale: 0.94, offsetY: 0, durationMs: 240);

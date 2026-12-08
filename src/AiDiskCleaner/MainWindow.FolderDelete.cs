@@ -90,7 +90,18 @@ public partial class MainWindow
 
         // 用户点「确定」之前，一个删除调用都不会发；点取消等于丢弃这次预览。
         AskConfirm(FolderDeleteText.ConfirmTitle, FolderDeleteText.ConfirmBody(preview),
-            () => RunFolderDeleteConfirmed(preview));
+            () => RunFolderDeleteConfirmed(preview),
+            preview.Items.Where(x => x.CanDelete).Select(x => x.Path));
+    }
+
+    private void DetailToggleCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_folderDeleteService.IsBusy || _detailTargetNode == null) return;
+        if (_detailTargetNode.IsSelectionProtected) return;
+        _detailTargetNode.IsChecked = !_detailTargetNode.IsChecked;
+        RefreshFolderDeleteBar();
+        SaveActiveDriveToCache();
+        RefreshOrganizeItemDetail();
     }
 
     private void RunFolderDeleteConfirmed(FolderDeletePreview preview)

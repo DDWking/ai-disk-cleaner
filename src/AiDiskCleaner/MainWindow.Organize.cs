@@ -195,6 +195,7 @@ public partial class MainWindow
 
             foreach (var d in chainDirs)
                 byDir[d] = node;
+            node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
             all.Add(node);
             LocalRecognizeCore(node, entryPoints, aiSig);
             if (_aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
@@ -835,6 +836,7 @@ public partial class MainWindow
 
         foreach (var d in chainDirs)
             _organizeByDir[d] = node;
+        node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
         _organizeAll.Add(node);
         LocalRecognize(node);
         if (_aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
@@ -917,6 +919,7 @@ public partial class MainWindow
         var node = new OrganizeNode(file, new FolderId(file.FullPath, NodeGeneration), depth, rel);
         node.SetLevel(level);
         node.SetChildDirCount(0);
+        node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
         _organizeByDir[file] = node;
         _organizeAll.Add(node);
         return node;
@@ -2149,11 +2152,17 @@ public partial class MainWindow
 
     private void OrganizeGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (OrganizeGrid == null || _lastJumpNode == null) return;
-        if (!ReferenceEquals(OrganizeGrid.SelectedItem, _lastJumpNode))
+        if (OrganizeGrid == null) return;
+        if (_lastJumpNode != null && !ReferenceEquals(OrganizeGrid.SelectedItem, _lastJumpNode))
         {
             _lastJumpNode.IsJumpHighlighted = false;
             _lastJumpNode = null;
+        }
+        if (OrganizeItemDetailPanel?.Visibility == Visibility.Visible
+            && OrganizeGrid.SelectedItem is OrganizeNode sel
+            && !sel.IsClassifyGroupHeader)
+        {
+            ShowOrganizeItemDetail(sel);
         }
     }
 
@@ -2228,8 +2237,34 @@ public partial class MainWindow
     {
         var n = _organizeMenuNode;
         bool isReal = n != null && !n.IsClassifyGroupHeader;
+        if (OrgCtxDetail != null) OrgCtxDetail.IsEnabled = isReal;
         if (OrgCtxOpen != null) OrgCtxOpen.IsEnabled = isReal;
         if (OrgCtxCopy != null) OrgCtxCopy.IsEnabled = isReal;
+        if (OrgCtxKeep != null)
+        {
+            OrgCtxKeep.IsEnabled = isReal;
+            OrgCtxKeep.Header = isReal && _keepStore.IsKept(n!.FullPath) ? "取消记住保留" : "记住并保留";
+        }
+    }
+
+    private void OrganizeDetail_Click(object sender, RoutedEventArgs e)
+    {
+        var node = _organizeMenuNode ?? (OrganizeGrid?.SelectedItem as OrganizeNode);
+        if (node != null && !node.IsClassifyGroupHeader)
+            ShowOrganizeItemDetail(node);
+    }
+
+    private void OrganizeRowDetailBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is OrganizeNode node && !node.IsClassifyGroupHeader)
+            ShowOrganizeItemDetail(node);
+    }
+
+    private void OrganizeToggleKeep_Click(object sender, RoutedEventArgs e)
+    {
+        var node = _organizeMenuNode ?? (OrganizeGrid?.SelectedItem as OrganizeNode);
+        if (node != null && !node.IsClassifyGroupHeader)
+            ToggleKeepForPath(node.FullPath, node.DisplayName);
     }
 
     private void OrganizeOpen_Click(object sender, RoutedEventArgs e)

@@ -194,6 +194,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _dupCts;
     private CancellationTokenSource? _snapshotCts;
     private CancellationTokenSource? _aiConfigCts;
+    private CancellationTokenSource? _confirmReminderCts;
     /// <summary>扫描代次。旧任务跑完时如果代次已经不是自己那一代，结果直接丢弃，不覆盖新结果。</summary>
     private int _scanGeneration;
     private int _analyzeGeneration;
@@ -809,6 +810,7 @@ public partial class MainWindow : Window
             _scanQuality = null;
             _allFiles = new();
             _report = null;
+            CloseOrganizeItemDetail();
             CancelAgentReport();
             UpdateAiReportButton();
             _dupIncomplete = 0;
@@ -1505,6 +1507,7 @@ public partial class MainWindow : Window
         bool confirm = false, bool selection = false, bool ruleSelect = false, bool scanDetails = false,
         bool adminAdvice = false)
     {
+        CancelConfirmReminder();
         DialogTitle.Text = title;
         SettingsBody.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
         ProvEditBody.Visibility = Visibility.Collapsed;
@@ -1613,6 +1616,7 @@ public partial class MainWindow : Window
 
     void HideOverlay()
     {
+        CancelConfirmReminder();
         SaveAiFields();
         // 确认 / 取消按钮的文案是「按弹层定的」，关掉时恢复默认，
         // 免得下一次 AskConfirm 顶着上一次的「确认勾选这些」。
@@ -1691,11 +1695,60 @@ public partial class MainWindow : Window
         OpenOverlay(title, alert: true);
     }
 
-    private void AskConfirm(string title, string text, Action onYes)
+    private void CancelConfirmReminder()
+    {
+        var old = _confirmReminderCts;
+        _confirmReminderCts = null;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch { }
+        }
+        if (ConfirmReminderBanner != null) ConfirmReminderBanner.Visibility = Visibility.Collapsed;
+        if (ConfirmReminderText != null) ConfirmReminderText.Text = "";
+    }
+
+    private void AskConfirm(string title, string text, Action onYes, IEnumerable<string>? reminderPaths = null)
     {
         _confirmYes = onYes;
         AlertText.Text = text;
+        ConfirmYesBtn.IsEnabled = true;
         OpenOverlay(title, confirm: true);
+
+        if (reminderPaths == null) return;
+        var paths = reminderPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (paths.Count == 0) return;
+
+        var cts = new CancellationTokenSource();
+        _confirmReminderCts = cts;
+        _ = InspectConfirmRemindersAsync(paths, cts);
+    }
+
+    private async Task InspectConfirmRemindersAsync(List<string> paths, CancellationTokenSource cts)
+    {
+        try
+        {
+            var token = cts.Token;
+            var result = await Task.Run(
+                () => PreDeleteReminderService.Inspect(paths, timeoutMs: 400, maxFiles: 128, ct: token),
+                token);
+            if (token.IsCancellationRequested || OverlayRoot.Visibility != Visibility.Visible || !result.HasReminders)
+                return;
+
+            if (ConfirmReminderText != null) ConfirmReminderText.Text = result.FormatBannerText();
+            if (ConfirmReminderBanner != null) ConfirmReminderBanner.Visibility = Visibility.Visible;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_confirmReminderCts, cts))
+                _confirmReminderCts = null;
+            cts.Dispose();
+        }
     }
 
     private void ConfirmYes_Click(object sender, RoutedEventArgs e)
@@ -4649,7 +4702,7 @@ public partial class MainWindow : Window
                 if (_cleanAction == CleanActionState.Running)
                     SetCleanActionState(CleanActionState.Idle);
             }
-        });
+        }, picked.Select(x => x.FullPath));
     }
 
     /// <summary>底部唯一操作栏的执行状态。</summary>

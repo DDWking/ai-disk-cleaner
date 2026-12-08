@@ -598,15 +598,6 @@ public partial class MainWindow
     {
         if (OrganizeReportPanel == null) return;
 
-        // 报告现已常驻左侧舞台栏，右侧第 3 栏永久归零，确保文件列表永远宽敞双栏
-        if (OrganizeReportSplitter != null) OrganizeReportSplitter.Visibility = Visibility.Collapsed;
-        if (OrganizeReportSplitterCol != null) OrganizeReportSplitterCol.Width = new GridLength(0);
-        if (OrganizeReportCol != null)
-        {
-            OrganizeReportCol.MinWidth = 0;
-            OrganizeReportCol.Width = new GridLength(0);
-        }
-
         if (visible)
         {
             bool wasHidden = OrganizeReportPanel.Visibility != Visibility.Visible;
@@ -1020,6 +1011,37 @@ public partial class MainWindow
                 TextWrapping = TextWrapping.NoWrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
+        }
+
+        var targetEntry = ResolveReportFolder(item.FolderId);
+        if (targetEntry != null && !string.IsNullOrWhiteSpace(targetEntry.FullPath))
+        {
+            var actionRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 5, 0, 0),
+            };
+            bool kept = _keepStore.IsKept(targetEntry.FullPath);
+            var keepBtn = new Button
+            {
+                Content = kept ? "取消保留" : "记住并保留",
+                Style = TryFindResource("ChipButton") as Style,
+                Padding = new Thickness(8, 2, 8, 2),
+                FontSize = 10,
+                ToolTip = "加入保留清单后，后续扫描与 AI 分析将跳过此目录",
+            };
+            string fullPath = targetEntry.FullPath;
+            string note = item.Title;
+            keepBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                ToggleKeepForPath(fullPath, note);
+                bool nowKept = _keepStore.IsKept(fullPath);
+                keepBtn.Content = nowKept ? "取消保留" : "记住并保留";
+            };
+            actionRow.Children.Add(keepBtn);
+            body.Children.Add(actionRow);
         }
 
         card.Child = body;
