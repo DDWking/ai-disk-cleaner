@@ -1395,6 +1395,19 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         Raise(nameof(DisplayOrClassifyReasonLine));
     }
 
+    private bool _isKeptByUser;
+    /// <summary>用户是否已将其加入「记住并保留」清单（仅跳过 AI 清理推荐与显示徽章）。</summary>
+    public bool IsKeptByUser
+    {
+        get => _isKeptByUser;
+        set
+        {
+            if (_isKeptByUser == value) return;
+            _isKeptByUser = value;
+            Raise(nameof(IsKeptByUser));
+        }
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>「结论相关的展示属性」这一组。批量归类写回之后刷这一组。</summary>

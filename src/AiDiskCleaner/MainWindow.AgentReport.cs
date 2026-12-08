@@ -94,8 +94,11 @@ public partial class MainWindow
             // 用扫描已用总量作为上限参考，避免在剩余空间紧张时把文件夹可清理体积按比例缩水到几百 MB。
             long sessionCapBytes = Math.Max(root.Size, FreeBytesOf(root));
 
-            var model = ChatModelFactory.Create(provider.BaseUrl, modelId, provider.ApiKey);
-            var service = new AgentReportService(model);
+            var model = ChatModelFactory.Create(provider, modelId);
+            var service = new AgentReportService(model, new AgentReportOptions
+            {
+                IsUserKept = _keepStore.IsKept,
+            });
             var progress = new Progress<AgentReportProgress>(p =>
             {
                 string step = !string.IsNullOrWhiteSpace(p.Message)
@@ -331,7 +334,17 @@ public partial class MainWindow
     private static (string Headline, string Advice) DescribeAgentErrorForUser(string err, ChatErrorKind kind)
     {
         string raw = err ?? "";
-        if (raw.Contains("HTTP 402", StringComparison.OrdinalIgnoreCase)
+        if (raw.Contains("HTTP 404", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("model_not_found", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("未找到模型", StringComparison.Ordinal))
+        {
+            return (
+                "找不到指定的模型或端点",
+                "模型服务端返回 404，可能是模型 ID 填错，或自定义的 Base URL 路径/接口协议选错。请在设置中核对模型名称与协议。");
+        }
+
+        if (kind == ChatErrorKind.Quota
+            || raw.Contains("HTTP 402", StringComparison.OrdinalIgnoreCase)
             || raw.Contains("insufficient balance", StringComparison.OrdinalIgnoreCase)
             || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase)
             || raw.Contains("quota exceeded", StringComparison.OrdinalIgnoreCase)
@@ -353,7 +366,8 @@ public partial class MainWindow
                 "模型服务端拒绝了当前 API Key。请打开设置检查密钥是否填写正确、是否已过期或拥有该模型权限。");
         }
 
-        if (raw.Contains("HTTP 429", StringComparison.OrdinalIgnoreCase)
+        if (kind == ChatErrorKind.RateLimited
+            || raw.Contains("HTTP 429", StringComparison.OrdinalIgnoreCase)
             || raw.Contains("限流", StringComparison.Ordinal)
             || raw.Contains("频繁", StringComparison.Ordinal))
         {

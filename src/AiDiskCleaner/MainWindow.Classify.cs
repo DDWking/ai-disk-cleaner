@@ -199,12 +199,17 @@ public partial class MainWindow
             bool includeDl = App.Settings.ClassifyIncludeDownloadsChildren;
             bool fullPaths = App.Settings.AiSendFullPaths;
 
-            _classifyFastInstalled ??= await Task.Run(FolderClassificationService.ReadInstalledLocationsFast, sortCts.Token);
-            var context = FolderClassificationService.BuildContext(
-                _folderPurpose.Evidence, _classifyFastInstalled, App.Settings.ClassifyIgnoredPaths);
-
-            var built = await Task.Run(() =>
-                FolderClassificationService.BuildCandidates(root, cats, context, includeDl), sortCts.Token);
+            var (built, context) = await Task.Run(() =>
+            {
+                _classifyFastInstalled ??= FolderClassificationService.ReadInstalledLocationsFast();
+                var ignored = new HashSet<string>(App.Settings.ClassifyIgnoredPaths, StringComparer.OrdinalIgnoreCase);
+                foreach (var k in _keepStore.ListAll())
+                    ignored.Add(k.Path);
+                var ctx = FolderClassificationService.BuildContext(
+                    _folderPurpose.Evidence, _classifyFastInstalled, ignored);
+                var items = FolderClassificationService.BuildCandidates(root, cats, ctx, includeDl);
+                return (items, ctx);
+            }, sortCts.Token);
 
             bool hasContent = built.Any(x => !x.IsBlocked);
 

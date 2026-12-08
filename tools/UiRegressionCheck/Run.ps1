@@ -176,9 +176,13 @@ Assert-True 'the test button validates a real chat round-trip' `
      $cs -match 'ChatModelFactory\.Create')
 Assert-True 'chat completions endpoint is derived from the base url' `
     ($chat -match '/chat/completions')
-Assert-True 'settings expose preset / url / model / key fields' `
-    ($xaml -match 'x:Name="AiPresetBox"' -and $xaml -match 'x:Name="AiUrlBox"' -and
-     $xaml -match 'x:Name="AiDecisionModelBox"' -and $xaml -match 'x:Name="AiTestBtn"')
+Assert-True 'settings expose Preset (DeepSeek/Gemini) vs Custom (URL + 4-protocol) editor and AdminAdvice modal' `
+    ($xaml -match 'x:Name="AiModePresetBtn"' -and $xaml -match 'x:Name="AiModeCustomBtn"' -and
+     $xaml -match 'x:Name="PresetBtnDeepSeek"' -and $xaml -match 'x:Name="PresetBtnGemini"' -and
+     $xaml -notmatch 'x:Name="PresetBtnOpenAi"' -and $xaml -notmatch 'x:Name="PresetBtnOllama"' -and
+     $xaml -match 'x:Name="AiUrlBox"' -and $xaml -match 'x:Name="AiProtocolBox"' -and
+     $xaml -match 'x:Name="AiDecisionModelBox"' -and $xaml -match 'x:Name="AiTestBtn"' -and
+     $xaml -match 'x:Name="AdminAdviceBody"' -and $xaml -match 'x:Name="AdminStatusChip"')
 Assert-True 'the Jev decision channel is gone from source and composition root' `
     (-not (Test-Path -LiteralPath (Join-Path $repo 'src\AiDiskCleaner\Services\AiGateway.cs')) -and
      -not (Test-Path -LiteralPath (Join-Path $repo 'src\AiDiskCleaner\Services\AiClient.cs')) -and

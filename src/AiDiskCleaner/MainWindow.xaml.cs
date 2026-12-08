@@ -8,6 +8,7 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using AiDiskCleaner.Core.Contracts;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 using AiDiskCleaner.Services.Agent;
@@ -226,6 +227,9 @@ public partial class MainWindow : Window
 
     /// <summary>设置页正在编辑哪一家。与「AI 分析使用哪家」分开，编辑 B 不会偷偷切换当前供应商。</summary>
     private AiProviderCfg? _provEditTarget;
+    private AiProviderMode _aiEditMode = AiProviderMode.Preset;
+    private AiSetupPreset _aiEditPreset = AiSetupPreset.DeepSeek;
+    private readonly PersistentKeepStore _keepStore = new();
 
     public MainWindow()
     {
@@ -250,7 +254,7 @@ public partial class MainWindow : Window
         StateChanged += (_, _) =>
         {
             MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "□";
-            BorderThickness = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(1);
+            BorderThickness = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(1);
         };
         // 窗口尺寸变化时重算文件明细的停靠/整页模式（2.11 起已没有侧栏布局要重算）。
         SizeChanged += (_, _) => UpdateDetailLayout();
@@ -283,8 +287,97 @@ public partial class MainWindow : Window
 
     void Window_Loaded(object sender, RoutedEventArgs e)
     {
+        UpdateAdminStatusChip();
         if (!_scanning && _root == null)
             _ = StartZeroFeelStartupAsync();
+        Dispatcher.InvokeAsync(MaybeShowAdminAdviceModal, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void UpdateAdminStatusChip()
+    {
+        if (AdminStatusChip == null || AdminStatusChipText == null) return;
+        bool isAdmin = ElevationHelper.IsAdministrator();
+        if (isAdmin)
+        {
+            AdminStatusChipText.Text = Loc.IsEn ? "Admin" : "管理员";
+            AdminStatusChipText.Foreground = AiStatusBrush("#3ECF6A");
+            AdminStatusChip.ToolTip = Loc.IsEn ? "Running with Administrator privileges" : "当前已以管理员身份运行（支持 MFT 极速扫描）";
+            AdminStatusChip.IsEnabled = true;
+        }
+        else
+        {
+            AdminStatusChipText.Text = Loc.IsEn ? "Standard · Elevate" : "非管理员 · 提权";
+            AdminStatusChipText.Foreground = ThemeService.Brush("TextMuted");
+            AdminStatusChip.ToolTip = Loc.IsEn
+                ? "Running as standard user; click to restart as Administrator"
+                : "当前以普通权限运行（所有功能正常可用）；点击可尝试以管理员身份重启";
+            AdminStatusChip.IsEnabled = true;
+        }
+    }
+
+    private void MaybeShowAdminAdviceModal()
+    {
+        if (ElevationHelper.IsAdministrator()
+            || App.Settings.DismissAdminAdvice
+            || Environment.GetEnvironmentVariable("DASHAOHUO_NO_ADMIN_MODAL") == "1"
+            || OverlayRoot.Visibility == Visibility.Visible)
+            return;
+
+        if (AdminAdviceDismissCheck != null) AdminAdviceDismissCheck.IsChecked = false;
+        if (AdminAdviceErrorText != null)
+        {
+            AdminAdviceErrorText.Text = "";
+            AdminAdviceErrorText.Visibility = Visibility.Collapsed;
+        }
+        OpenOverlay(Loc.IsEn ? "Administrator Mode Advice" : "建议以管理员身份运行", adminAdvice: true);
+    }
+
+    private void AdminElevate_Click(object sender, RoutedEventArgs e)
+    {
+        if (ElevationHelper.IsAdministrator())
+        {
+            SetStatus(Loc.IsEn ? "Already running as Administrator." : "当前已处于管理员权限模式。");
+            return;
+        }
+
+        if (ElevationHelper.TryRestartAsAdministrator(out string? err))
+        {
+            Application.Current.Shutdown();
+            return;
+        }
+
+        SetStatus(err ?? (Loc.IsEn ? "Elevation canceled; continuing normally." : "未完成提权，您仍可正常使用全部功能。"));
+    }
+
+    private void AdminAdviceSkip_Click(object sender, RoutedEventArgs e)
+    {
+        if (AdminAdviceDismissCheck?.IsChecked == true)
+        {
+            App.Settings.DismissAdminAdvice = true;
+            App.Settings.Save();
+        }
+        HideOverlay();
+    }
+
+    private void AdminAdviceRestart_Click(object sender, RoutedEventArgs e)
+    {
+        if (AdminAdviceDismissCheck?.IsChecked == true)
+        {
+            App.Settings.DismissAdminAdvice = true;
+            App.Settings.Save();
+        }
+
+        if (ElevationHelper.TryRestartAsAdministrator(out string? err))
+        {
+            Application.Current.Shutdown();
+            return;
+        }
+
+        if (AdminAdviceErrorText != null)
+        {
+            AdminAdviceErrorText.Text = err ?? (Loc.IsEn ? "Elevation canceled; you can continue using the app normally." : "提权已取消或被拒绝，您仍可点击「暂不提权，继续使用」。");
+            AdminAdviceErrorText.Visibility = Visibility.Visible;
+        }
     }
 
     private async Task StartZeroFeelStartupAsync()
@@ -512,9 +605,18 @@ public partial class MainWindow : Window
             AiPresetBox.ItemsSource = AiConfigurationService.Presets;
             AiPresetBox.DisplayMemberPath = nameof(AiSetupPresetInfo.Name);
         }
+        if (AiProtocolBox != null && AiProtocolBox.Items.Count == 0)
+        {
+            AiProtocolBox.ItemsSource = AiConfigurationService.SupportedCustomProtocols;
+            AiProtocolBox.DisplayMemberPath = nameof(AiCustomProtocolInfo.DisplayName);
+            AiProtocolBox.SelectedValuePath = nameof(AiCustomProtocolInfo.Key);
+        }
         if (SettingsTabAiBtn != null) SettingsTabAiBtn.Content = Loc.IsEn ? "AI Models" : "AI 模型";
         if (SettingsTabGeneralBtn != null) SettingsTabGeneralBtn.Content = Loc.IsEn ? "General" : "常规设置";
-        if (PresetBtnCustom != null) PresetBtnCustom.Content = Loc.IsEn ? "Custom" : "自定义";
+        if (AiModePresetBtn != null) AiModePresetBtn.Content = Loc.IsEn ? "Presets" : "预设服务商";
+        if (AiModeCustomBtn != null) AiModeCustomBtn.Content = Loc.IsEn ? "Custom" : "自定义服务商";
+        if (AiProtocolLabel != null) AiProtocolLabel.Text = Loc.IsEn ? "Wire Protocol" : "接口协议";
+        UpdateAdminStatusChip();
         if (AiActiveEditBtn != null) AiActiveEditBtn.Content = Loc.AiEdit;
         if (ProvEditBackBtn != null) ProvEditBackBtn.ToolTip = Loc.IsEn ? "Back" : "返回";
         if (DialogCloseX != null) DialogCloseX.ToolTip = Loc.Close;
@@ -535,7 +637,7 @@ public partial class MainWindow : Window
         if (AboutVersionBadge != null)
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            AboutVersionBadge.Text = "v" + (ver != null ? ver.ToString(3) : "3.0.1");
+            AboutVersionBadge.Text = "v" + (ver != null ? ver.ToString(3) : "4.1.0");
         }
         if (AboutQqLabel != null) AboutQqLabel.Text = Loc.IsEn ? "Author QQ" : "联系 QQ";
         if (AboutQqCopyBtn != null) AboutQqCopyBtn.Content = Loc.IsEn ? "Copy" : "复制";
@@ -1400,13 +1502,15 @@ public partial class MainWindow : Window
         => OpenOverlay(Loc.AboutTitle, about: true);
 
     private void OpenOverlay(string title, bool settings = false, bool about = false, bool alert = false,
-        bool confirm = false, bool selection = false, bool ruleSelect = false, bool scanDetails = false)
+        bool confirm = false, bool selection = false, bool ruleSelect = false, bool scanDetails = false,
+        bool adminAdvice = false)
     {
         DialogTitle.Text = title;
         SettingsBody.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
         ProvEditBody.Visibility = Visibility.Collapsed;
         AboutBody.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
         if (ScanDetailsBody != null) ScanDetailsBody.Visibility = scanDetails ? Visibility.Visible : Visibility.Collapsed;
+        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = adminAdvice ? Visibility.Visible : Visibility.Collapsed;
         SelectionBody.Visibility = selection ? Visibility.Visible : Visibility.Collapsed;
         RuleSelectBody.Visibility = ruleSelect ? Visibility.Visible : Visibility.Collapsed;
         ReportBody.Visibility = Visibility.Collapsed;
@@ -1417,13 +1521,14 @@ public partial class MainWindow : Window
         DialogClose.Content = Loc.Close;
         AlertBody.Visibility = alert || confirm ? Visibility.Visible : Visibility.Collapsed;
         ConfirmButtons.Visibility = confirm || ruleSelect ? Visibility.Visible : Visibility.Collapsed;
-        DialogClose.Visibility = confirm || ruleSelect ? Visibility.Collapsed : Visibility.Visible;
+        DialogClose.Visibility = confirm || ruleSelect || adminAdvice ? Visibility.Collapsed : Visibility.Visible;
         if (settings)
         {
             DialogCard.Width = 560;
             ShowSettingsTab(general: false);
             HighlightThemeButtons();
             LoadAiFields();
+            RefreshKeptPathsUi();
         }
         else if (scanDetails)
         {
@@ -1793,21 +1898,141 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private void AiPresetPill_Click(object sender, RoutedEventArgs e)
+    private void AiMode_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string tag } || !int.TryParse(tag, out int idx)) return;
-        if (AiPresetBox != null && idx >= 0 && idx < AiPresetBox.Items.Count)
-            AiPresetBox.SelectedIndex = idx;
+        if (sender is not Button { Tag: string tag }) return;
+        var next = string.Equals(tag, "Custom", StringComparison.OrdinalIgnoreCase)
+            ? AiProviderMode.Custom
+            : AiProviderMode.Preset;
+        if (_aiEditMode == next) return;
+
+        _aiEditMode = next;
+        _aiPresetLoading = true;
+        try
+        {
+            var presetInfo = AiConfigurationService.Preset(_aiEditPreset);
+            if (_aiEditMode == AiProviderMode.Preset)
+            {
+                AiUrlBox.Text = presetInfo.BaseUrl;
+                if (string.IsNullOrWhiteSpace(AiDecisionModelBox.Text))
+                    AiDecisionModelBox.Text = presetInfo.Model;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(AiUrlBox.Text))
+                    AiUrlBox.Text = presetInfo.BaseUrl;
+                if (AiProtocolBox != null && AiProtocolBox.SelectedValue == null)
+                    AiProtocolBox.SelectedValue = presetInfo.Protocol;
+            }
+        }
+        finally
+        {
+            _aiPresetLoading = false;
+        }
+
         UpdatePresetPillsVisuals();
+        ResetModelCatalog();
+        ClearTestDiagnostic();
+    }
+
+    private void AiPresetChoice_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag }) return;
+        var next = string.Equals(tag, "Gemini", StringComparison.OrdinalIgnoreCase)
+            ? AiSetupPreset.Gemini
+            : AiSetupPreset.DeepSeek;
+        _aiEditMode = AiProviderMode.Preset;
+        _aiEditPreset = next;
+
+        var preset = AiConfigurationService.Preset(next);
+        _aiPresetLoading = true;
+        try
+        {
+            AiUrlBox.Text = preset.BaseUrl;
+            string curModel = (AiDecisionModelBox.Text ?? "").Trim();
+            bool modelIsDefault = curModel.Length == 0 || AiConfigurationService.Presets.Any(
+                x => x.Model.Length > 0 && string.Equals(curModel, x.Model, StringComparison.OrdinalIgnoreCase));
+            if (modelIsDefault && preset.Model.Length > 0)
+                AiDecisionModelBox.Text = preset.Model;
+
+            string curName = (AiNameBox.Text ?? "").Trim();
+            string shortName = next == AiSetupPreset.Gemini ? "Gemini" : "DeepSeek";
+            if (curName.Length == 0 || curName is "提供方" or "Provider" or "DeepSeek" or "Gemini" or "OpenAI" or "Ollama")
+                AiNameBox.Text = shortName;
+        }
+        finally
+        {
+            _aiPresetLoading = false;
+        }
+
+        UpdatePresetPillsVisuals();
+        ResetModelCatalog();
+        AiTestHint.Text = "";
+        SetDiagnosticNext("");
+    }
+
+    private void AiProtocol_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_aiPresetLoading) return;
+        ResetModelCatalog();
+        ClearTestDiagnostic();
     }
 
     private void UpdatePresetPillsVisuals()
     {
-        if (PresetBtnDeepSeek == null) return;
-        int idx = AiPresetBox?.SelectedIndex ?? -1;
-        ApplySegmentedVisuals(
-            new[] { PresetBtnDeepSeek, PresetBtnOpenAi, PresetBtnOllama, PresetBtnCustom },
-            idx);
+        bool isPreset = _aiEditMode == AiProviderMode.Preset;
+        if (AiPresetModePanel != null) AiPresetModePanel.Visibility = isPreset ? Visibility.Visible : Visibility.Collapsed;
+        if (AiCustomModePanel != null) AiCustomModePanel.Visibility = isPreset ? Visibility.Collapsed : Visibility.Visible;
+
+        if (AiModePresetBtn != null && AiModeCustomBtn != null)
+            ApplySegmentedVisuals(new[] { AiModePresetBtn, AiModeCustomBtn }, isPreset ? 0 : 1);
+
+        if (PresetBtnDeepSeek != null && PresetBtnGemini != null)
+            ApplySegmentedVisuals(new[] { PresetBtnDeepSeek, PresetBtnGemini }, _aiEditPreset == AiSetupPreset.Gemini ? 1 : 0);
+
+        if (AiPresetEndpointSummary != null)
+        {
+            var preset = AiConfigurationService.Preset(_aiEditPreset);
+            AiPresetEndpointSummary.Text = Loc.IsEn
+                ? $"Endpoint: {preset.BaseUrl} · Protocol: {AiConfigurationService.ProtocolDisplayName(preset.WireProtocol)}"
+                : $"官方地址：{preset.BaseUrl} · 协议：{AiConfigurationService.ProtocolDisplayName(preset.WireProtocol)}";
+        }
+    }
+
+    private void RefreshKeptPathsUi()
+    {
+        if (KeptPathsList == null) return;
+        var entries = _keepStore.ListAll();
+        KeptPathsList.ItemsSource = entries;
+        if (KeptPathsEmptyText != null)
+            KeptPathsEmptyText.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (KeptPathsClearBtn != null)
+            KeptPathsClearBtn.IsEnabled = entries.Count > 0;
+        if (KeptPathsTitle != null)
+            KeptPathsTitle.Text = entries.Count > 0 ? $"已记住保留的目录（{entries.Count}）" : "已记住保留的目录";
+    }
+
+    private void SyncKeepStateToOrganizeNodes()
+    {
+        foreach (var node in _organizeAll)
+            node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
+    }
+
+    private void KeptPathRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string path }) return;
+        if (_keepStore.Remove(path))
+        {
+            RefreshKeptPathsUi();
+            SyncKeepStateToOrganizeNodes();
+        }
+    }
+
+    private void KeptPathsClear_Click(object sender, RoutedEventArgs e)
+    {
+        _keepStore.Clear();
+        RefreshKeptPathsUi();
+        SyncKeepStateToOrganizeNodes();
     }
 
     private void AiKeyReveal_Click(object sender, RoutedEventArgs e) => SetKeyRevealed(!_aiKeyRevealed);
@@ -2022,28 +2247,45 @@ public partial class MainWindow : Window
 
     void ShowProv(AiProviderCfg? p)
     {
-        AiNameBox.Text = p?.Name ?? "";
-        AiUrlBox.Text = p?.BaseUrl ?? "";
-        UpdateDecisionsHint();
-        if (AiPresetBox != null)
+        _aiPresetLoading = true;
+        try
         {
-            _aiPresetLoading = true;
-            AiPresetBox.SelectedIndex = FindPresetIndex(p?.BaseUrl);
-            _aiPresetLoading = false;
-            UpdatePresetHint();
+            _aiEditMode = p?.Mode ?? AiProviderMode.Preset;
+            var presetByKey = AiConfigurationService.PresetByKey(p?.PresetId);
+            if (presetByKey == null && p != null)
+            {
+                string normUrl = (p.BaseUrl ?? "").Trim().TrimEnd('/');
+                presetByKey = AiConfigurationService.Presets.FirstOrDefault(x =>
+                    string.Equals(normUrl, x.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
+            }
+            _aiEditPreset = presetByKey?.Id ?? AiSetupPreset.DeepSeek;
+            if (_aiEditMode == AiProviderMode.Preset && p != null && presetByKey == null && !string.IsNullOrWhiteSpace(p.BaseUrl))
+                _aiEditMode = AiProviderMode.Custom;
+
+            AiNameBox.Text = p?.Name ?? "";
+            AiUrlBox.Text = _aiEditMode == AiProviderMode.Preset
+                ? AiConfigurationService.Preset(_aiEditPreset).BaseUrl
+                : (p?.BaseUrl ?? "");
+            if (AiProtocolBox != null)
+                AiProtocolBox.SelectedValue = AiConfigurationService.NormalizeProtocolKey(p?.Protocol);
+
+            UpdateDecisionsHint();
             UpdatePresetPillsVisuals();
+            SetCurrentApiKey(p?.ApiKey ?? "");
+            AiDecisionModelBox.Text = p?.ModelLabel ?? "";
+            if (AiKeyHint != null)
+            {
+                AiKeyHint.Text = !SecretProtector.Available
+                    ? Loc.AiKeyUnavailable
+                    : (p?.HasStoredKey == true ? Loc.AiKeyStored : Loc.AiKeyMissing);
+                AiKeyHint.ToolTip = SecretProtector.Available ? Loc.AiKeyStoreHint : null;
+            }
+            if (AiKeyClearBtn != null) AiKeyClearBtn.Content = Loc.AiKeyClear;
         }
-        SetCurrentApiKey(p?.ApiKey ?? "");
-        // 显示这一家自己的模型（跟供应商走）；不再用全局 DecisionModelId，否则编辑 B 会看到 A 的模型。
-        AiDecisionModelBox.Text = p?.ModelLabel ?? "";
-        if (AiKeyHint != null)
+        finally
         {
-            AiKeyHint.Text = !SecretProtector.Available
-                ? Loc.AiKeyUnavailable
-                : (p?.HasStoredKey == true ? Loc.AiKeyStored : Loc.AiKeyMissing);
-            AiKeyHint.ToolTip = SecretProtector.Available ? Loc.AiKeyStoreHint : null;
+            _aiPresetLoading = false;
         }
-        if (AiKeyClearBtn != null) AiKeyClearBtn.Content = Loc.AiKeyClear;
     }
 
     /// <summary>
@@ -2149,10 +2391,24 @@ public partial class MainWindow : Window
     /// 「清除密钥」：把当前供应商的密钥从内存和加密仓库里都去掉，并立刻落盘。
     /// 只清当前这家，不动别的提供方。
     /// </summary>
+    private string CurrentEditorBaseUrl()
+    {
+        if (_aiEditMode == AiProviderMode.Preset)
+            return AiConfigurationService.Preset(_aiEditPreset).BaseUrl;
+        return AiUrlBox.Text?.Trim() ?? "";
+    }
+
+    private LlmWireProtocol CurrentEditorWireProtocol()
+    {
+        if (_aiEditMode == AiProviderMode.Preset)
+            return AiConfigurationService.Preset(_aiEditPreset).WireProtocol;
+        return AiConfigurationService.ParseProtocol(AiProtocolBox?.SelectedValue as string);
+    }
+
     private async void AiFetchModels_Click(object sender, RoutedEventArgs e)
     {
         if (_modelsBusy) return;
-        string url = AiUrlBox.Text?.Trim() ?? "";
+        string url = CurrentEditorBaseUrl();
         if (url.Length == 0 || !Uri.TryCreate(url, UriKind.Absolute, out _))
         {
             SetModelsHint(Loc.AiModelsNeedUrl, "#E0B050");
@@ -2168,10 +2424,7 @@ public partial class MainWindow : Window
         SetModelsHint(Loc.AiModelsLoading, "#8A8A8A");
         try
         {
-            var list = await ChatModelCatalog.FetchAsync(
-                url,
-                key,
-                _provEditTarget?.ResolveWireProtocol() ?? AiDiskCleaner.Core.Contracts.LlmWireProtocol.OpenAiCompletions);
+            var list = await ChatModelCatalog.FetchAsync(url, key, CurrentEditorWireProtocol());
             if (!list.Ok)
             {
                 SetModelsHint(Loc.AiModelsFailed(list.Error ?? ""), "#E0B050");
@@ -2254,14 +2507,30 @@ public partial class MainWindow : Window
     /// </summary>
     void WriteProv(AiProviderCfg p)
     {
-        string oldUrl = p.BaseUrl;
+        var oldMode = p.Mode;
+        string oldPreset = p.PresetId;
+        string oldUrl = p.ResolveBaseUrl();
+        var oldProto = p.ResolveWireProtocol();
         string oldKey = p.ApiKey;
         string oldModel = p.ModelLabel;
 
         p.Name = AiNameBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(p.Name)) p.Name = p.Id;
-        p.BaseUrl = AiUrlBox.Text?.Trim() ?? "";
-        p.Protocol = AiConfigurationService.NormalizeProtocolKey(p.Protocol);
+
+        var presetInfo = AiConfigurationService.Preset(_aiEditPreset);
+        p.Mode = _aiEditMode;
+        p.PresetId = presetInfo.PresetKey;
+        if (_aiEditMode == AiProviderMode.Preset)
+        {
+            p.BaseUrl = presetInfo.BaseUrl;
+            p.Protocol = presetInfo.Protocol;
+        }
+        else
+        {
+            p.BaseUrl = AiUrlBox.Text?.Trim() ?? "";
+            p.Protocol = AiConfigurationService.NormalizeProtocolKey(AiProtocolBox?.SelectedValue as string);
+        }
+
         p.ApiKey = CurrentApiKey();
 
         string model = AiDecisionModelBox.Text?.Trim() ?? "";
@@ -2271,9 +2540,11 @@ public partial class MainWindow : Window
             p.Models.RemoveAll(m => string.Equals(m, model, StringComparison.OrdinalIgnoreCase));
             p.Models.Insert(0, model);
         }
-        // 只有连接相关的地址/密钥/模型真的变了，之前的测试结论才作废。
-        // 只改名字或切换语言时不要清掉绿/黄灯。
-        bool changed = !string.Equals(oldUrl, p.BaseUrl, StringComparison.OrdinalIgnoreCase)
+        // 只有连接相关的地址/协议/密钥/模型真的变了，之前的测试结论才作废。
+        bool changed = oldMode != p.Mode
+                    || (p.Mode == AiProviderMode.Preset && !string.Equals(oldPreset, p.PresetId, StringComparison.OrdinalIgnoreCase))
+                    || !string.Equals(oldUrl, p.ResolveBaseUrl(), StringComparison.OrdinalIgnoreCase)
+                    || oldProto != p.ResolveWireProtocol()
                     || !string.Equals(oldKey, p.ApiKey, StringComparison.Ordinal)
                     || !string.Equals(oldModel, p.ModelLabel, StringComparison.OrdinalIgnoreCase);
         if (changed)
@@ -2345,7 +2616,7 @@ public partial class MainWindow : Window
         try
         {
             var model = provider?.ModelLabel ?? App.Settings.DecisionModelId();
-            if (provider == null || string.IsNullOrWhiteSpace(provider.BaseUrl) || string.IsNullOrWhiteSpace(model))
+            if (provider == null || string.IsNullOrWhiteSpace(provider.ResolveBaseUrl()) || string.IsNullOrWhiteSpace(model))
             {
                 var missing = AiConfigurationService.Missing(Loc.IsEn);
                 SetAiTestHint(missing.Summary, "#E0B050");
