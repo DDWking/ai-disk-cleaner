@@ -265,7 +265,10 @@ public static class EvidenceCardBuilder
 
     public static int AgeDays(ScanSession session, DateTime modified)
     {
-        double days = (session.ScannedAt - new DateTimeOffset(modified)).TotalDays;
+        var modifiedOffset = modified.Kind == DateTimeKind.Unspecified
+            ? new DateTimeOffset(modified, session.ScannedAt.Offset)
+            : new DateTimeOffset(modified);
+        double days = (session.ScannedAt - modifiedOffset).TotalDays;
         if (days < 0) return 0;
         return days > 36500 ? 36500 : (int)days;
     }
