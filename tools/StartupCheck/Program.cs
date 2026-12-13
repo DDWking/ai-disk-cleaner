@@ -387,6 +387,9 @@ public static class Program
             new() { FolderId = "v1", RelPath = @"Apps\Demo\v1", Title = "Demo", SizeBytes = 10 },
             new() { FolderId = "v2", RelPath = @"Apps\Demo\v2", Title = "Demo", SizeBytes = 20 },
             new() { FolderId = "unknown", RelPath = @"Apps\Demo\other", Verdict = ReportVerdict.Unknown },
+            new() { FolderId = "steam", RelPath = "SteamLibrary", Title = "Steam", SizeBytes = 10, Verdict = ReportVerdict.Consider },
+            new() { FolderId = "riot", RelPath = "Riot Games", Title = "Riot", SizeBytes = 34, Verdict = ReportVerdict.Consider },
+            new() { FolderId = "docs", RelPath = "Archive", CategoryId = "dev", Title = "Tools", SizeBytes = 5, Verdict = ReportVerdict.Consider },
             new() { FolderId = "keep", RelPath = @"Apps\Demo\data", Verdict = ReportVerdict.Keep },
         ] }] };
         Expander[] Render(AgentReport current)
@@ -413,6 +416,20 @@ public static class Program
         groups = Render(report);
         Check("收起子目录不影响父分类，重绘保留状态", groups[0].IsExpanded &&
             (groups[0].Content as StackPanel)?.Children.OfType<Expander>().SingleOrDefault() is { IsExpanded: false });
+        groups[1].IsExpanded = true;
+        groups = Render(report);
+        var categories = ((StackPanel)groups[1].Content).Children.Cast<Expander>().ToArray();
+        Check("待看散项按用途收进带边框的折叠组，含未归类单项", categories.Length == 3 &&
+            categories.All(c => !c.IsExpanded && c.Content == null &&
+                c.Template.FindName("FoldFrame", c) is Border frame && frame.BorderThickness.Left == 1));
+        if (categories.Length != 3) return;
+        Check("游戏同组，已有报告分类优先于名称匹配", System.Windows.Automation.AutomationProperties.GetName(categories[0]).StartsWith("游戏娱乐 · 2") &&
+            System.Windows.Automation.AutomationProperties.GetName(categories[1]).StartsWith("开发与工具 · 1"));
+        categories[0].IsExpanded = true;
+        groups = Render(report);
+        var restored = ((StackPanel)groups[1].Content).Children.OfType<Expander>().First();
+        Check("重绘保留展开状态，原始建议各显示一次", restored.IsExpanded &&
+            (restored.Content as StackPanel)?.Children.OfType<Border>().Count() == 2);
         Check("新报告默认收起", Render(new AgentReport { Groups = report.Groups }).All(g => !g.IsExpanded));
     }
 

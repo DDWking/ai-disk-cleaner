@@ -10,6 +10,8 @@ internal sealed class ReportFolderTree
     public IReadOnlyList<ReportFolderTree> Children { get; private set; } = [];
     public string Label { get; private set; } = "";
     public string Key { get; private set; } = "";
+    public string? CategoryId { get; private set; }
+    public bool IsSingleItem => Children.Count == 0 && Items.Count == 1;
     public int Count { get; private set; }
     public long Bytes { get; private set; }
 
@@ -55,6 +57,26 @@ internal sealed class ReportFolderTree
         return root;
     }
 
+    // 只归拢当前层的散项。真实父目录及其子树保持完整，不把同一建议计入两个组。
+    public void GroupStandaloneItems(Func<ReportItem, (string Id, string Name)> classify)
+    {
+        var groups = Children.Where(c => c.IsSingleItem)
+            .GroupBy(c => classify(c.Items[0]))
+            .Select(group => new ReportFolderTree
+            {
+                CategoryId = group.Key.Id,
+                Key = "category:" + group.Key.Id,
+                Label = group.Key.Name,
+                Children = group.ToList(),
+                Count = group.Count(),
+                Bytes = group.Sum(child => child.Bytes),
+            });
+        Children = SortBySize(Children.Where(c => !c.IsSingleItem).Concat(groups));
+    }
+
+    private static List<ReportFolderTree> SortBySize(IEnumerable<ReportFolderTree> branches) =>
+        branches.OrderByDescending(b => b.Bytes).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).ToList();
+
     private void Summarize()
     {
         var branches = new List<ReportFolderTree>(_children.Count);
@@ -71,7 +93,7 @@ internal sealed class ReportFolderTree
             else branches.Add(child);
         }
         _children.Clear();
-        Children = branches.OrderByDescending(b => b.Bytes).ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase).ToList();
+        Children = SortBySize(branches);
         Count = Items.Count + Children.Sum(c => c.Count);
         long ownBytes = Items.Select(i => i.SizeBytes > 0 ? i.SizeBytes : i.ReclaimableBytes).DefaultIfEmpty().Max();
         Bytes = Math.Max(ownBytes, Children.Sum(c => c.Bytes));

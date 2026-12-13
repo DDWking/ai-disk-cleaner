@@ -820,6 +820,29 @@ public partial class MainWindow
             return;
         }
 
+        var categories = _classifyCachedCats.Count > 0 ? _classifyCachedCats : App.Settings.EffectiveClassifyCategories();
+        var byPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in _classifyAllItems)
+            byPath[OrganizeNormalizePath(entry.SourcePath)] = EffectiveGroupKey(entry);
+
+        (string Id, string Name) ClassifySingle(ReportItem item)
+        {
+            var entry = ResolveReportFolder(item.FolderId);
+            string id = item.CategoryId;
+            if (entry != null && byPath.TryGetValue(OrganizeNormalizePath(entry.FullPath), out var current))
+                id = current;
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                var name = entry?.Name ?? Path.GetFileName(item.RelPath);
+                id = FolderClassificationService.SuggestCategoryByName(
+                    string.IsNullOrWhiteSpace(name) ? item.Title : name, categories);
+            }
+            var rule = categories.FirstOrDefault(c => c.Enabled && string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+            return rule == null
+                ? (ClassifyCategoryRule.KeepId, Loc.IsEn ? "Uncategorized" : "未归类")
+                : (rule.Id, rule.Name);
+        }
+
         var groups = new[]
         {
             (ReportVerdict.Recommend, Loc.IsEn ? "Cleanable" : "可清理", "ToneGreenAccent"),
@@ -829,6 +852,7 @@ public partial class MainWindow
         foreach (var (verdict, title, accent) in groups)
         {
             var tree = ReportFolderTree.Build(allItems[verdict], i => ResolveReportFolder(i.FolderId)?.FullPath);
+            tree.GroupStandaloneItems(ClassifySingle);
             var group = BuildReportFold(tree, verdict, accent, expanded, isDocked, title, meta);
             container.Children.Add(group);
             if (runStagger)
@@ -840,10 +864,21 @@ public partial class MainWindow
         HashSet<string> expanded, bool isDocked, string? groupTitle = null, string? meta = null)
     {
         bool isGroup = groupTitle != null;
+        bool isCategory = tree.CategoryId != null;
         string key = $"{verdict}:{tree.Key}";
         string label = groupTitle ?? tree.Label;
         string size = FileEntry.FormatSize(tree.Bytes);
         var header = new DockPanel { ToolTip = meta ?? label };
+        if (tree.CategoryId is string categoryId)
+        {
+            var index = _classifyCachedCats.FindIndex(c => string.Equals(c.Id, categoryId, StringComparison.OrdinalIgnoreCase));
+            var palette = ClassifyCategoryPalette.For(categoryId, Math.Max(0, index));
+            header.Children.Add(new Border
+            {
+                Width = 3, Height = 13, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(0, 0, 7, 0),
+                Background = CachedHexBrushConverter.Resolve(palette.AccentHex),
+            });
+        }
         var bytes = new TextBlock
         {
             Text = size, FontSize = isGroup ? 13 : 11.5, FontWeight = FontWeights.SemiBold,
@@ -871,20 +906,28 @@ public partial class MainWindow
             Style = TryFindResource("ReportFolderFold") as Style, Header = header, IsEnabled = tree.Count > 0,
             Padding = isGroup ? new Thickness(6, 12, 6, 12) : new Thickness(2, 8, 6, 8),
         };
+        if (isCategory)
+        {
+            fold.Background = ThemeService.Brush("CardSurface");
+            fold.BorderBrush = ThemeService.Brush("Border");
+            fold.BorderThickness = new Thickness(1);
+            fold.Padding = new Thickness(7, 9, 6, 9);
+            fold.Margin = new Thickness(0, 3, 0, 3);
+        }
         System.Windows.Automation.AutomationProperties.SetName(fold, $"{label} · {tree.Count} · {size}");
         fold.Expanded += (_, e) =>
         {
             if (e.OriginalSource != fold) return;
             expanded.Add(key);
             if (fold.Content != null) return;
-            var body = new StackPanel { Margin = new Thickness(isGroup ? 0 : 10, 5, 0, 0) };
+            var body = new StackPanel { Margin = isCategory ? new Thickness(0) : new Thickness(isGroup ? 0 : 10, 5, 0, 0) };
             // 汇总目录只负责展开；仅真实建议有定位与白名单操作。
             foreach (var item in tree.Items)
                 body.Children.Add(BuildReportItem(item, !isDocked, tree.Label));
             foreach (var child in tree.Children)
             {
-                if (child.Children.Count == 0 && child.Items.Count == 1)
-                    body.Children.Add(BuildReportItem(child.Items[0], !isDocked, child.Label));
+                if (child.IsSingleItem)
+                    body.Children.Add(BuildReportItem(child.Items[0], !isDocked, child.Label, isCategory));
                 else
                     body.Children.Add(BuildReportFold(child, verdict, accent, expanded, isDocked));
             }
@@ -898,7 +941,7 @@ public partial class MainWindow
         return fold;
     }
 
-    private Border BuildReportItem(ReportItem item, bool closeModalOnJump, string label)
+    private Border BuildReportItem(ReportItem item, bool closeModalOnJump, string label, bool grouped = false)
     {
         var accentKey = item.Verdict switch
         {
@@ -922,26 +965,28 @@ public partial class MainWindow
 
         var card = new Border
         {
-            BorderBrush = ThemeService.Brush("Border"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            BorderBrush = ThemeService.Brush(grouped ? "GridLine" : "Border"),
+            BorderThickness = grouped ? new Thickness(0, 1, 0, 0) : new Thickness(1),
+            CornerRadius = new CornerRadius(grouped ? 0 : 8),
             Background = ThemeService.Brush("CardSurface"),
             Padding = closeModalOnJump ? new Thickness(12, 10, 12, 10) : new Thickness(10, 8, 10, 8),
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = grouped ? new Thickness(0) : new Thickness(0, 0, 0, 6),
             Cursor = System.Windows.Input.Cursors.Hand,
             ToolTip = string.Join("\n", tipParts),
             RenderTransform = new TranslateTransform(0, 0),
         };
         card.MouseEnter += (_, _) =>
         {
-            card.BorderBrush = ThemeService.Brush("BrandAccent");
             card.Background = ThemeService.Brush("HoverBg");
+            if (grouped) return;
+            card.BorderBrush = ThemeService.Brush("BrandAccent");
             AnimateHoverLift(card, lifted: true);
         };
         card.MouseLeave += (_, _) =>
         {
-            card.BorderBrush = ThemeService.Brush("Border");
             card.Background = ThemeService.Brush("CardSurface");
+            if (grouped) return;
+            card.BorderBrush = ThemeService.Brush("Border");
             AnimateHoverLift(card, lifted: false);
         };
         card.MouseLeftButtonUp += (_, e) =>

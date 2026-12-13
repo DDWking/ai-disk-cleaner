@@ -1,4 +1,5 @@
 using AiDiskCleaner.Models;
+using AiDiskCleaner.Services;
 using AiDiskCleaner.Services.Agent;
 using Xunit;
 
@@ -29,6 +30,50 @@ public class ReportFolderTreeTests
         Assert.Same(second, Assert.Single(cache.Children[0].Items));
         Assert.Same(first, Assert.Single(cache.Children[1].Items));
         Assert.Same(unrelated, Assert.Single(tree.Children[1].Items));
+    }
+
+    [Fact]
+    public void StandaloneItemsGroupByUseWhileParentFoldersKeepTheirContentsAndTotals()
+    {
+        var steam = Item("a", "SteamLibrary", 10);
+        var riot = Item("b", "Riot Games", 34);
+        var backup = Item("c", "backup.zip", 12);
+        var tree = ReportFolderTree.Build([steam, riot, backup, Item("d", @"Games\one", 20),
+            Item("e", @"Games\two", 15), steam], _ => null);
+        var rules = ClassifyCategoryRule.DefaultPresets();
+        tree.GroupStandaloneItems(item =>
+        {
+            var id = FolderClassificationService.SuggestCategoryByName(item.RelPath, rules);
+            return (id, rules.Single(c => c.Id == id).Name);
+        });
+
+        Assert.Equal(5, tree.Count);
+        Assert.Equal(91, tree.Bytes);
+        Assert.Equal(3, tree.Children.Count);
+        var games = tree.Children[0];
+        Assert.Equal("games", games.CategoryId);
+        Assert.Equal(44, games.Bytes);
+        Assert.Equal(2, games.Count);
+        Assert.Empty(games.Items);
+        Assert.Same(riot, Assert.Single(games.Children[0].Items));
+        Assert.Same(steam, Assert.Single(games.Children[1].Items));
+        Assert.Null(tree.Children[1].CategoryId);
+        Assert.Equal("Games", tree.Children[1].Label);
+        Assert.Equal(35, tree.Children[1].Bytes);
+        Assert.Equal("installers", tree.Children[2].CategoryId);
+        Assert.Same(backup, Assert.Single(Assert.Single(tree.Children[2].Children).Items));
+    }
+
+    [Theory]
+    [InlineData("Mypintos", "dev")]
+    [InlineData("BaiduNetdiskDownload", "installers")]
+    [InlineData("notes.PDF", "docs")]
+    [InlineData("video.mp4", "media")]
+    [InlineData("本地资源库", ClassifyCategoryRule.KeepId)]
+    public void ReportFallbackUsesExistingNameAndFileTypeRules(string name, string expected)
+    {
+        var rules = ClassifyCategoryRule.DefaultPresets();
+        Assert.Equal(expected, FolderClassificationService.SuggestCategoryByName(name, rules));
     }
 
     [Fact]

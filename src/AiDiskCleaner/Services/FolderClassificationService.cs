@@ -664,9 +664,16 @@ public sealed class FolderClassificationService
         if (tier == ClassifySafetyTier.BlockedConservative)
             return ClassifyCategoryRule.KeepId;
 
+        return SuggestCategoryByName(dir.Name, categories, summary, installedHint);
+    }
+
+    // 报告散项可能只有名称。复用分类规则，缺少摘要时不为展示重新遍历目录。
+    internal static string SuggestCategoryByName(string name, IReadOnlyList<ClassifyCategoryRule> categories,
+        ContentSummary? summary = null, string installedHint = "")
+    {
         bool HasEnabled(string id) => categories.Any(c => c.Enabled && c.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-        string lowerName = (dir.Name ?? "").Trim().ToLowerInvariant();
-        string hint = (lowerName + " " + (installedHint ?? "") + " " + (summary.DigestText ?? "")).ToLowerInvariant();
+        string lowerName = (name ?? "").Trim().ToLowerInvariant();
+        string hint = (lowerName + " " + (installedHint ?? "") + " " + (summary?.DigestText ?? "")).ToLowerInvariant();
 
         // 1) 优先按目录名精确匹配规则自身名称或别名（如 D:\文档 → docs，D:\视频 / D:\图片 → media，D:\Games → games）
         foreach (var rule in categories)
@@ -691,7 +698,7 @@ public sealed class FolderClassificationService
             || hint.Contains("playwright") || hint.Contains("pnpm") || hint.Contains("conda")
             || hint.Contains("anaconda") || hint.Contains("miniconda") || hint.Contains("cargo")
             || hint.Contains("gradle") || hint.Contains("maven") || hint.Contains("node_modules")
-            || summary.HasVenvMarker || summary.Markers.Contains(".git")))
+            || summary?.HasVenvMarker == true || summary?.Markers.Contains(".git") == true))
             return "dev";
 
         // 3) 知名游戏平台库与启动器目录
@@ -700,7 +707,7 @@ public sealed class FolderClassificationService
             || hint.Contains("gog") || hint.Contains("ubisoft") || hint.Contains("riot")
             || hint.Contains("battle.net") || hint.Contains("minecraft") || hint.Contains("r2modman")
             || hint.Contains("tlauncher") || hint.Contains("curseforge") || hint.Contains("steamlibrary")
-            || lowerName == "mc" || lowerName == "pcl" || lowerName == "hmcl" || summary.HasGameMarker))
+            || lowerName == "mc" || lowerName == "pcl" || lowerName == "hmcl" || summary?.HasGameMarker == true))
             return "games";
 
         // 4) 常见创意/影视后期工具与录屏工具目录
@@ -709,6 +716,17 @@ public sealed class FolderClassificationService
             || hint.Contains("davinci") || hint.Contains("capcut") || hint.Contains("jianying")
             || lowerName == "obs" || lowerName.StartsWith("obs ") || lowerName.Contains("obs-studio") || lowerName.Contains("obs studio")))
             return "media";
+
+        if (summary == null)
+        {
+            var ext = Path.GetExtension(lowerName);
+            if (MediaExtensions.Contains(ext) && HasEnabled("media")) return "media";
+            if (DevExtensions.Contains(ext) && HasEnabled("dev")) return "dev";
+            if (DocsExtensions.Contains(ext) && HasEnabled("docs")) return "docs";
+            if ((InstallerExtensions.Contains(ext) || LooseDownloadDirNames.Contains(lowerName)) && HasEnabled("installers"))
+                return "installers";
+            return ClassifyCategoryRule.KeepId;
+        }
 
         long totalBytes = Math.Max(1, summary.TopExtensions.Sum(e => e.Bytes));
         long SumBytes(HashSet<string> set) => summary.TopExtensions.Where(e => set.Contains(e.Ext)).Sum(e => e.Bytes);
@@ -722,7 +740,7 @@ public sealed class FolderClassificationService
         if ((double)SumBytes(DocsExtensions) / totalBytes >= 0.45 && HasEnabled("docs"))
             return "docs";
 
-        if ((LooseDownloadDirNames.Contains(dir.Name ?? "") || (double)SumBytes(InstallerExtensions) / totalBytes >= 0.45)
+        if ((LooseDownloadDirNames.Contains(name ?? "") || (double)SumBytes(InstallerExtensions) / totalBytes >= 0.45)
             && HasEnabled("installers"))
             return "installers";
 
