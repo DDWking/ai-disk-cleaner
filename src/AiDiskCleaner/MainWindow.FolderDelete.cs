@@ -121,6 +121,8 @@ public partial class MainWindow
             PumpUi();
         });
 
+        string? drive = DriveBox.SelectedItem as string;
+        long? freeBefore = AvailableSpace(drive);
         FolderDeleteResult result;
         try
         {
@@ -152,6 +154,7 @@ public partial class MainWindow
             + $"uncertain={result.Uncertain} failed={result.Failed} blocked={result.Protected} "
             + $"skipped={result.Skipped} total={result.Total}");
         RefreshFolderDeleteBar();
+        if (result.Recycled > 0) RefreshSpaceAfterCleanup(drive, freeBefore);
         SaveActiveDriveToCache();
     }
 
@@ -192,13 +195,17 @@ public partial class MainWindow
     {
         if (OrganizeGrid == null) return;
         var selection = FolderSelectionService.Build(PicksOf(_organizeAll));
+        bool selectionChanged = _folderCheckedCount != selection.KeptCount || _folderCheckedBytes != selection.TotalBytes;
         _folderCheckedCount = selection.KeptCount;
         _folderCheckedBytes = selection.TotalBytes;
         FolderDelete.Refresh(selection.SelectedCount, selection.KeptCount, selection.NestedCount, selection.TotalBytes);
+        UpdateSelectionArc();
         UpdateRadialCenterText();
         bool hasSel = selection.SelectedCount > 0;
-        if (!_hadFolderSelection && hasSel)
-            AnimateSpringPop(FolderDeleteBarCard, fromScale: 0.96, offsetY: 4, durationMs: 220);
+        if (selectionChanged && hasSel && ReportSelectionSummary?.IsVisible == true)
+            AnimateSlideFadeIn(ReportSelectionSummary, offsetY: _hadFolderSelection ? 0 : 4, durationMs: 150, fromOpacity: 0.6);
+        if (!_hadFolderSelection && hasSel && FolderDeleteBarCard?.IsVisible == true)
+            AnimateSlideFadeIn(FolderDeleteBarCard, offsetY: 4, durationMs: 160, fromOpacity: 0.75);
         _hadFolderSelection = hasSel;
     }
 

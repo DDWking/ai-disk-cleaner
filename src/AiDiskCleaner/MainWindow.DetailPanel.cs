@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 
@@ -23,6 +24,8 @@ public partial class MainWindow
         if (OrganizeItemDetailPanel == null || OrganizeDetailSplitter == null) return;
         if (node.IsClassifyGroupHeader) return;
 
+        bool opening = OrganizeItemDetailPanel.Visibility != Visibility.Visible;
+        bool switching = !ReferenceEquals(node, _detailTargetNode);
         HookDetailNode(node);
         PopulateDetailPanel(node);
 
@@ -37,6 +40,10 @@ public partial class MainWindow
 
         OrganizeDetailSplitter.Visibility = Visibility.Visible;
         OrganizeItemDetailPanel.Visibility = Visibility.Visible;
+        if (opening)
+            AnimateSlideFadeIn(OrganizeItemDetailPanel, offsetX: 12, offsetY: 0, durationMs: 200, fromOpacity: 0.55);
+        else if (switching && OrganizeItemDetailPanel.Child is FrameworkElement content)
+            AnimateOpacityBloom(content, 0.65, 110);
         Dispatcher.BeginInvoke(() => ApplyOrganizeColumnPriority(OrganizeContentWidth()));
     }
 
@@ -193,7 +200,7 @@ public partial class MainWindow
         return ("将上级目录移出白名单", $"将上级目录移出白名单，影响其下所有子项：{covering.Path}", true);
     }
 
-    private void ToggleKeepForPath(string? path, string? note = null)
+    private void ToggleKeepForPath(string? path, string? note = null, Border? card = null)
     {
         string clean = PersistentKeepStore.NormalizePath(path);
         if (clean.Length == 0) return;
@@ -213,8 +220,25 @@ public partial class MainWindow
         }
         else
         {
-            _keepStore.Add(clean, note);
+            if (!_keepStore.Add(clean, note)) return;
             SetOrganizeNote("已加入白名单，后续 AI 清理分析会跳过此项及其子项");
+            if (card?.IsVisible == true && CanAnimate && card.Parent is StackPanel rows)
+            {
+                card.IsHitTestVisible = false;
+                SyncKeepStateToOrganizeNodes();
+                RefreshOrganizeItemDetail();
+                var fade = UiMotion.Ease(1, 0, 155);
+                fade.Completed += (_, _) => RefreshWhitelistUi();
+                card.BeginAnimation(OpacityProperty, fade);
+                for (int index = rows.Children.IndexOf(card) + 1; index < rows.Children.Count; index++)
+                {
+                    var sibling = rows.Children[index];
+                    if (!sibling.IsVisible) continue;
+                    EnsureCompositeTransform(sibling).Translate.BeginAnimation(TranslateTransform.YProperty,
+                        UiMotion.Ease(0, -card.ActualHeight, 155));
+                }
+                return;
+            }
         }
 
         RefreshWhitelistUi();

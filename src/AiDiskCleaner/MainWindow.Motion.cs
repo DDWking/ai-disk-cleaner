@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using AiDiskCleaner.Models;
+using AiDiskCleaner.Services;
 
 namespace AiDiskCleaner;
 
@@ -22,7 +24,33 @@ public partial class MainWindow
 
     private static readonly ConditionalWeakTable<DependencyObject, MotionEpoch> _motionEpochs = new();
 
-    private bool CanAnimate => IsUiReady && IsLoaded && IsVisible;
+    private bool CanAnimate => IsUiReady && IsLoaded && IsVisible && WindowState != WindowState.Minimized && UiMotion.GetEnabled(this);
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property != UiMotion.EnabledProperty || !IsUiReady) return;
+        RefreshActivityMotion();
+        if (CanAnimate) return;
+        foreach (var row in _realizedRows) ResetRowMotionTransform(row);
+        if (_topBeamSweeping) SetTopScanBeam(false);
+    }
+
+    private void TransitionCardColor(Border card, string key)
+    {
+        var target = ThemeService.Brush(key);
+        if (!CanAnimate || card.Background is not SolidColorBrush current)
+        {
+            card.Background = target;
+            return;
+        }
+        var brush = new SolidColorBrush(target.Color);
+        card.Background = brush;
+        brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(current.Color, target.Color, TimeSpan.FromMilliseconds(100))
+        {
+            FillBehavior = FillBehavior.Stop,
+        });
+    }
 
     private static int NextMotionEpoch(DependencyObject target)
     {
@@ -268,18 +296,8 @@ public partial class MainWindow
             ThemeToggleScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             ThemeToggleScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
 
-            ThemeToggleRotate.Angle = -160;
-            ThemeToggleScale.ScaleX = 0.65;
-            ThemeToggleScale.ScaleY = 0.65;
-
-            var spin = new DoubleAnimation(-160, 0, TimeSpan.FromMilliseconds(320))
-            {
-                EasingFunction = new BackEase { Amplitude = 0.30, EasingMode = EasingMode.EaseOut },
-            };
-            var popX = new DoubleAnimation(0.65, 1.0, TimeSpan.FromMilliseconds(280))
-            {
-                EasingFunction = new BackEase { Amplitude = 0.38, EasingMode = EasingMode.EaseOut },
-            };
+            var spin = UiMotion.Ease(-65, 0, 225);
+            var popX = UiMotion.Ease(0.92, 1, 175);
             var popY = popX.Clone();
 
             spin.Completed += (_, _) =>
@@ -297,9 +315,6 @@ public partial class MainWindow
             ThemeToggleScale.BeginAnimation(ScaleTransform.ScaleXProperty, popX);
             ThemeToggleScale.BeginAnimation(ScaleTransform.ScaleYProperty, popY);
         }
-
-        AnimateOpacityBloom(RightPanel, 0.85, 210);
-        AnimateOpacityBloom(NavRailPanel, 0.88, 180);
     }
 
     private void AnimateOpacityBloom(FrameworkElement? el, double fromOpacity, int durationMs)
@@ -341,322 +356,75 @@ public partial class MainWindow
         translate.BeginAnimation(TranslateTransform.YProperty, anim);
     }
 
-    private void StaggerRevealVisibleRows(DataGrid? grid, int maxAnimatedRows = 18)
-    {
-        if (!CanAnimate || grid == null) return;
-        grid.UpdateLayout();
+    // 只记录虚拟化面板已创建且实际落在视口中的行。布局提交后按同一节点的新旧位置做一次平移。
+    private readonly HashSet<DataGridRow> _realizedRows = new();
 
-        var targets = new List<(DataGridRow Row, TranslateTransform Translate, int Epoch)>(maxAnimatedRows);
-        for (int i = 0; i < grid.Items.Count && targets.Count < maxAnimatedRows; i++)
+    private bool TryGetVisibleTop(DataGridRow row, out double top)
+    {
+        top = 0;
+        if (!row.IsVisible || row.ActualHeight <= 0 || !OrganizeGrid.IsAncestorOf(row)) return false;
+        top = row.TranslatePoint(default, OrganizeGrid).Y;
+        return top < OrganizeGrid.ActualHeight && top + row.ActualHeight > 0;
+    }
+
+    private Dictionary<OrganizeNode, double>? CaptureVisibleRows()
+    {
+        if (!CanAnimate || OrganizeGrid?.IsVisible != true) return null;
+        var tops = new Dictionary<OrganizeNode, double>(ReferenceEqualityComparer.Instance);
+        foreach (var row in _realizedRows)
         {
-            if (grid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow row || !row.IsVisible)
+            if (row.Item is OrganizeNode node && TryGetVisibleTop(row, out double top))
+                tops[node] = top;
+            // 连点或连续批次从上一帧的画面接续，不能把旧位移重复计入新布局。
+            if (row.RenderTransform is TransformGroup) ResetRowMotionTransform(row);
+        }
+        return tops;
+    }
+
+    private void AnimateVisibleRows(Dictionary<OrganizeNode, double>? before, int durationMs, OrganizeNode? anchor = null)
+    {
+        if (before == null || !CanAnimate || OrganizeGrid?.IsVisible != true) return;
+        OrganizeGrid.UpdateLayout();
+        foreach (var row in _realizedRows)
+        {
+            if (row.Item is not OrganizeNode node || !TryGetVisibleTop(row, out double top)) continue;
+            if (ReferenceEquals(node, anchor))
+            {
+                // 目录刷新可能重建整行，包括刚被点中的箭头。
+                if (OrganizeGrid.Columns.Contains(ColOrgName) && ColOrgName.GetCellContent(row) is FrameworkElement cell &&
+                    ColOrgName.CellTemplate.FindName("OrgFoldArrow", cell) is FrameworkElement arrow)
+                    UiMotion.TurnArrow(arrow, node.IsExpanded, replay: true);
                 continue;
-            int epoch = NextMotionEpoch(row);
-            var (translate, _) = EnsureCompositeTransform(row);
-            row.BeginAnimation(OpacityProperty, null);
-            translate.BeginAnimation(TranslateTransform.YProperty, null);
-            row.Opacity = 0.0;
-            translate.Y = 16.0;
-            targets.Add((row, translate, epoch));
-        }
-
-        if (targets.Count == 0) return;
-
-        // 先在首帧前把可见行锁定在待滑入位置，待本帧布局落地（DispatcherPriority.Render）后再统一启动 60fps 瀑布显现，
-        // 避免首帧闪白或前几行延迟被同步布局耗时吞掉。
-        grid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(() =>
-        {
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var dur = TimeSpan.FromMilliseconds(260);
-            for (int idx = 0; idx < targets.Count; idx++)
-            {
-                var (row, translate, epoch) = targets[idx];
-                if (!IsMotionEpoch(row, epoch)) continue;
-                var begin = TimeSpan.FromMilliseconds(idx * 28);
-
-                var fade = new DoubleAnimation(0.0, 1.0, dur) { BeginTime = begin, EasingFunction = ease };
-                var slide = new DoubleAnimation(16.0, 0.0, dur) { BeginTime = begin, EasingFunction = ease };
-                fade.Completed += (_, _) =>
-                {
-                    if (!IsMotionEpoch(row, epoch)) return;
-                    row.BeginAnimation(OpacityProperty, null);
-                    translate.BeginAnimation(TranslateTransform.YProperty, null);
-                    row.Opacity = 1.0;
-                    translate.Y = 0.0;
-                };
-                row.BeginAnimation(OpacityProperty, fade);
-                translate.BeginAnimation(TranslateTransform.YProperty, slide);
             }
-        }));
-    }
-
-    private void AnimateStreamedScanRowIn(DataGridRow row)
-    {
-        if (!CanAnimate || row == null) return;
-        int epoch = NextMotionEpoch(row);
-        var (translate, _) = EnsureCompositeTransform(row);
-        row.BeginAnimation(OpacityProperty, null);
-        translate.BeginAnimation(TranslateTransform.XProperty, null);
-        translate.BeginAnimation(TranslateTransform.YProperty, null);
-        row.Opacity = 0.0;
-        translate.X = 28.0;
-        translate.Y = 6.0;
-
-        row.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(() =>
-        {
-            if (!IsMotionEpoch(row, epoch)) return;
-            var lockEase = new BackEase { Amplitude = 0.14, EasingMode = EasingMode.EaseOut };
-            var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var durX = TimeSpan.FromMilliseconds(520);
-            var durFade = TimeSpan.FromMilliseconds(360);
-
-            var fade = new DoubleAnimation(0.0, 1.0, durFade) { EasingFunction = easeOut };
-            var slideX = new DoubleAnimation(28.0, 0.0, durX) { EasingFunction = lockEase };
-            var slideY = new DoubleAnimation(6.0, 0.0, durFade) { EasingFunction = easeOut };
-            slideX.Completed += (_, _) =>
+            if (before.TryGetValue(node, out double oldTop))
             {
-                if (!IsMotionEpoch(row, epoch)) return;
-                row.BeginAnimation(OpacityProperty, null);
-                translate.BeginAnimation(TranslateTransform.XProperty, null);
-                translate.BeginAnimation(TranslateTransform.YProperty, null);
-                row.Opacity = 1.0;
-                translate.X = 0.0;
-                translate.Y = 0.0;
-            };
-            row.BeginAnimation(OpacityProperty, fade);
-            translate.BeginAnimation(TranslateTransform.XProperty, slideX);
-            translate.BeginAnimation(TranslateTransform.YProperty, slideY);
-        }));
-    }
-
-    // ==================== 开机 6.8s「机甲组装」分阶段装配动画（除顶栏外全机落锁） ====================
-
-    private void PrepareMechaAssemblyVisuals()
-    {
-        if (!CanAnimate) return;
-
-        LockElementPreAssemble(NavRailPanel, offsetX: -58, offsetY: 0, scale: 1.0);
-        LockElementPreAssemble(DriveCardsList, offsetX: 0, offsetY: -18, scale: 0.88);
-        LockElementPreAssemble(RadialDriveMetaRow, offsetX: 0, offsetY: -14, scale: 0.90);
-        LockElementPreAssemble(RadialRingHost, offsetX: 0, offsetY: 0, scale: 0.78);
-        LockElementPreAssemble(FolderDeleteBarCard, offsetX: 0, offsetY: 22, scale: 0.92);
-        LockElementPreAssemble(OrganizeFilterBar, offsetX: 0, offsetY: 20, scale: 0.92);
-
-        if (OrganizeCenterSpineScale != null)
-        {
-            OrganizeCenterSpineScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            OrganizeCenterSpineScale.ScaleY = 0.0;
-        }
-        if (OrganizeSpineSpark != null && OrganizeSpineSparkY != null)
-        {
-            OrganizeSpineSpark.BeginAnimation(OpacityProperty, null);
-            OrganizeSpineSparkY.BeginAnimation(TranslateTransform.YProperty, null);
-            OrganizeSpineSpark.Opacity = 0.0;
-            OrganizeSpineSparkY.Y = 0.0;
+                double dy = oldTop - top;
+                if (Math.Abs(dy) > 0.8)
+                    AnimateSlideFadeIn(row, offsetY: dy, durationMs: durationMs, fromOpacity: 1);
+            }
+            else AnimateSlideFadeIn(row, offsetY: -6, durationMs: Math.Min(180, durationMs), fromOpacity: 0.3);
         }
     }
 
-    private async Task PlayMechaAssemblyChassisPhaseAsync(CancellationToken ct)
+    private void AnimateJumpSpotlight(DataGridRow row)
     {
-        if (!CanAnimate) return;
-
-        await Task.Delay(60, ct);
-        UnlockElementMecha(NavRailPanel, fromX: -58, fromY: 0, fromScale: 1.0, durationMs: 620, backAmp: 0.24);
-
-        await Task.Delay(170, ct);
-        UnlockElementMecha(DriveCardsList, fromX: 0, fromY: -18, fromScale: 0.88, durationMs: 500, backAmp: 0.26);
-
-        // 1px 中轴分界线从上往下焊接拉出 + 亮橙光点同步滑落
-        FireMechaCenterSpineWeld(durationMs: 840);
-
-        await Task.Delay(150, ct);
-        UnlockElementMecha(RadialDriveMetaRow, fromX: 0, fromY: -14, fromScale: 0.90, durationMs: 480, backAmp: 0.20);
-        UnlockElementMecha(RadialRingHost, fromX: 0, fromY: 0, fromScale: 0.78, durationMs: 680, backAmp: 0.22);
-    }
-
-    private void PlayMechaAssemblyOutroButtons()
-    {
-        if (!CanAnimate)
+        if (!CanAnimate || !row.IsVisible) return;
+        var background = row.Background as SolidColorBrush;
+        var highlight = ThemeService.Brush("BrandAccent").Color;
+        highlight.A = 74;
+        // 动画使用独立画刷，不修改主题资源；完成后交还给选中、悬停和分类样式。
+        var flash = new SolidColorBrush(highlight);
+        var fade = new ColorAnimation(highlight, background?.Color ?? Colors.Transparent, TimeSpan.FromMilliseconds(630))
         {
-            RestoreMechaAssemblyVisualsImmediate();
-            return;
-        }
-
-        UnlockElementMecha(FolderDeleteBarCard, fromX: 0, fromY: 22, fromScale: 0.92, durationMs: 520, backAmp: 0.24, delayMs: 110);
-        UnlockElementMecha(OrganizeFilterBar, fromX: 0, fromY: 20, fromScale: 0.92, durationMs: 480, backAmp: 0.22, delayMs: 250);
-    }
-
-    private void RestoreMechaAssemblyVisualsImmediate()
-    {
-        FrameworkElement?[] parts =
-        {
-            NavRailPanel, DriveCardsList, RadialDriveMetaRow,
-            RadialRingHost, FolderDeleteBarCard, OrganizeFilterBar,
+            BeginTime = TimeSpan.FromMilliseconds(90),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         };
-        foreach (var el in parts)
-        {
-            if (el == null) continue;
-            NextMotionEpoch(el);
-            el.BeginAnimation(OpacityProperty, null);
-            el.Opacity = 1.0;
-            if (el.RenderTransform is TransformGroup)
-            {
-                var (tr, sc) = EnsureCompositeTransform(el);
-                tr.BeginAnimation(TranslateTransform.XProperty, null);
-                tr.BeginAnimation(TranslateTransform.YProperty, null);
-                sc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                sc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                tr.X = 0;
-                tr.Y = 0;
-                sc.ScaleX = 1.0;
-                sc.ScaleY = 1.0;
-            }
-        }
-
-        if (OrganizeCenterSpineScale != null)
-        {
-            OrganizeCenterSpineScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            OrganizeCenterSpineScale.ScaleY = 1.0;
-        }
-        if (OrganizeSpineSpark != null && OrganizeSpineSparkY != null)
-        {
-            OrganizeSpineSpark.BeginAnimation(OpacityProperty, null);
-            OrganizeSpineSparkY.BeginAnimation(TranslateTransform.YProperty, null);
-            OrganizeSpineSpark.Opacity = 0.0;
-            OrganizeSpineSparkY.Y = 0.0;
-        }
-    }
-
-    private static void LockElementPreAssemble(FrameworkElement? el, double offsetX, double offsetY, double scale)
-    {
-        if (el == null) return;
-        NextMotionEpoch(el);
-        el.RenderTransformOrigin = new Point(0.5, 0.5);
-        var (tr, sc) = EnsureCompositeTransform(el);
-        el.BeginAnimation(OpacityProperty, null);
-        tr.BeginAnimation(TranslateTransform.XProperty, null);
-        tr.BeginAnimation(TranslateTransform.YProperty, null);
-        sc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-        sc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-        el.Opacity = 0.0;
-        tr.X = offsetX;
-        tr.Y = offsetY;
-        sc.ScaleX = scale;
-        sc.ScaleY = scale;
-    }
-
-    private static void UnlockElementMecha(
-        FrameworkElement? el, double fromX, double fromY, double fromScale,
-        int durationMs, double backAmp, int delayMs = 0)
-    {
-        if (el == null) return;
-        int epoch = NextMotionEpoch(el);
-        var (tr, sc) = EnsureCompositeTransform(el);
-        var begin = delayMs > 0 ? TimeSpan.FromMilliseconds(delayMs) : TimeSpan.Zero;
-        var dur = TimeSpan.FromMilliseconds(durationMs);
-        var backEase = new BackEase { Amplitude = backAmp, EasingMode = EasingMode.EaseOut };
-        var fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-        var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(Math.Min(durationMs, 380)))
-        { BeginTime = begin, EasingFunction = fadeEase };
         fade.Completed += (_, _) =>
         {
-            if (!IsMotionEpoch(el, epoch)) return;
-            el.BeginAnimation(OpacityProperty, null);
-            el.Opacity = 1.0;
+            if (ReferenceEquals(row.Background, flash)) row.ClearValue(Control.BackgroundProperty);
         };
-        el.BeginAnimation(OpacityProperty, fade);
-
-        if (Math.Abs(fromX) > 0.01)
-        {
-            var animX = new DoubleAnimation(fromX, 0.0, dur) { BeginTime = begin, EasingFunction = backEase };
-            animX.Completed += (_, _) => { if (IsMotionEpoch(el, epoch)) { tr.BeginAnimation(TranslateTransform.XProperty, null); tr.X = 0; } };
-            tr.BeginAnimation(TranslateTransform.XProperty, animX);
-        }
-        if (Math.Abs(fromY) > 0.01)
-        {
-            var animY = new DoubleAnimation(fromY, 0.0, dur) { BeginTime = begin, EasingFunction = backEase };
-            animY.Completed += (_, _) => { if (IsMotionEpoch(el, epoch)) { tr.BeginAnimation(TranslateTransform.YProperty, null); tr.Y = 0; } };
-            tr.BeginAnimation(TranslateTransform.YProperty, animY);
-        }
-        if (Math.Abs(fromScale - 1.0) > 0.005)
-        {
-            var animS = new DoubleAnimation(fromScale, 1.0, dur) { BeginTime = begin, EasingFunction = backEase };
-            animS.Completed += (_, _) =>
-            {
-                if (!IsMotionEpoch(el, epoch)) return;
-                sc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                sc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                sc.ScaleX = 1.0;
-                sc.ScaleY = 1.0;
-            };
-            sc.BeginAnimation(ScaleTransform.ScaleXProperty, animS);
-            sc.BeginAnimation(ScaleTransform.ScaleYProperty, animS.Clone());
-        }
-    }
-
-    private void FireMechaCenterSpineWeld(int durationMs)
-    {
-        if (OrganizeCenterSpineScale == null) return;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(durationMs);
-
-        var growY = new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease };
-        growY.Completed += (_, _) =>
-        {
-            OrganizeCenterSpineScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            OrganizeCenterSpineScale.ScaleY = 1.0;
-        };
-        OrganizeCenterSpineScale.BeginAnimation(ScaleTransform.ScaleYProperty, growY);
-
-        if (OrganizeSpineSpark == null || OrganizeSpineSparkY == null || OrganizeCenterSpine == null) return;
-        double spineH = OrganizeCenterSpine.ActualHeight > 60 ? OrganizeCenterSpine.ActualHeight - 18 : 480;
-        int epoch = NextMotionEpoch(OrganizeSpineSpark);
-
-        var sparkTravel = new DoubleAnimation(0.0, spineH, dur) { EasingFunction = ease };
-        var sparkOp = new DoubleAnimationUsingKeyFrames();
-        sparkOp.KeyFrames.Add(new DiscreteDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        sparkOp.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(durationMs * 0.12))));
-        sparkOp.KeyFrames.Add(new LinearDoubleKeyFrame(0.95, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(durationMs * 0.85))));
-        sparkOp.KeyFrames.Add(new LinearDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(dur)));
-        sparkOp.Completed += (_, _) =>
-        {
-            if (!IsMotionEpoch(OrganizeSpineSpark, epoch)) return;
-            OrganizeSpineSpark.BeginAnimation(OpacityProperty, null);
-            OrganizeSpineSparkY.BeginAnimation(TranslateTransform.YProperty, null);
-            OrganizeSpineSpark.Opacity = 0.0;
-            OrganizeSpineSparkY.Y = 0.0;
-        };
-        OrganizeSpineSparkY.BeginAnimation(TranslateTransform.YProperty, sparkTravel);
-        OrganizeSpineSpark.BeginAnimation(OpacityProperty, sparkOp);
-    }
-
-    private void AnimateJumpSpotlight(DataGridRow? row)
-    {
-        if (!CanAnimate || row == null || !row.IsVisible) return;
-        int epoch = NextMotionEpoch(row);
-        row.RenderTransformOrigin = new Point(0.5, 0.5);
-        var (_, scale) = EnsureCompositeTransform(row);
-        Panel.SetZIndex(row, 40);
-
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var easeInOut = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        var pulse = new DoubleAnimationUsingKeyFrames();
-        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.018, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140)), easeOut));
-        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(340)), easeInOut));
-        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.011, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(480)), easeOut));
-        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(680)), easeInOut));
-        pulse.Completed += (_, _) =>
-        {
-            if (!IsMotionEpoch(row, epoch)) return;
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            scale.ScaleX = 1.0;
-            scale.ScaleY = 1.0;
-            Panel.SetZIndex(row, 0);
-        };
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse.Clone());
+        row.Background = flash;
+        flash.BeginAnimation(SolidColorBrush.ColorProperty, fade);
     }
 
     private static void ResetRowMotionTransform(DataGridRow? row)

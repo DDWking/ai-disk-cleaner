@@ -149,11 +149,11 @@ public partial class MainWindow
                 if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
             });
 
-            _agentProgressText = "正在同步分析垃圾并开启逐行智能排序归拢…";
+            _agentProgressText = "正在分析目录并按用途归类…";
             if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
 
             CancelStartupChoreographyAndFlush();
-            // 若左侧当前正展示上一次报告（点击了「重分析」），先平滑切回四色圆环舞台再启动灵动旋转
+            // 重分析时恢复容量图，仅外环提示 AI 活动。
             SetDockedReportVisible(false);
             SetRadialAiRotating(true);
 
@@ -678,66 +678,15 @@ public partial class MainWindow
             }
 
             OrganizeReportPanel.Visibility = Visibility.Visible;
-            if (wasHidden && CanAnimate)
-            {
-                // 左侧圆环舞台轻柔上浮淡出，AI 清理报告面板从下方丝滑滑入接管左侧栏
-                if (RadialRingStageContainer != null && RadialRingStageContainer.Visibility == Visibility.Visible)
-                {
-                    int ringEpoch = NextMotionEpoch(RadialRingStageContainer);
-                    var (rTr, _) = EnsureCompositeTransform(RadialRingStageContainer);
-                    var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                    var rY = new DoubleAnimation(0.0, -18.0, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease };
-                    var rO = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease };
-                    rO.Completed += (_, _) =>
-                    {
-                        if (!IsMotionEpoch(RadialRingStageContainer, ringEpoch)) return;
-                        RadialRingStageContainer.Visibility = Visibility.Collapsed;
-                        RadialRingStageContainer.BeginAnimation(OpacityProperty, null);
-                        rTr.BeginAnimation(TranslateTransform.YProperty, null);
-                        RadialRingStageContainer.Opacity = 1.0;
-                        rTr.Y = 0.0;
-                    };
-                    rTr.BeginAnimation(TranslateTransform.YProperty, rY);
-                    RadialRingStageContainer.BeginAnimation(OpacityProperty, rO);
-                }
-
-                AnimateSlideFadeIn(OrganizeReportPanel, offsetX: 0, offsetY: 22, durationMs: 420, fromOpacity: 0.0);
-            }
-            else
-            {
-                if (RadialRingStageContainer != null)
-                {
-                    NextMotionEpoch(RadialRingStageContainer);
-                    RadialRingStageContainer.Visibility = Visibility.Collapsed;
-                    RadialRingStageContainer.Opacity = 1.0;
-                }
-                OrganizeReportPanel.BeginAnimation(OpacityProperty, null);
-                OrganizeReportPanel.Opacity = 1.0;
-            }
+            RadialRingStageContainer.Visibility = Visibility.Collapsed;
+            if (wasHidden) AnimateSlideFadeIn(OrganizeReportPanel, offsetY: 8, durationMs: 210, fromOpacity: 0.45);
         }
         else
         {
             bool wasReportVisible = OrganizeReportPanel.Visibility == Visibility.Visible;
-            NextMotionEpoch(OrganizeReportPanel);
-            OrganizeReportPanel.BeginAnimation(OpacityProperty, null);
             OrganizeReportPanel.Visibility = Visibility.Collapsed;
-            OrganizeReportPanel.Opacity = 1.0;
-
-            if (RadialRingStageContainer != null)
-            {
-                NextMotionEpoch(RadialRingStageContainer);
-                RadialRingStageContainer.BeginAnimation(OpacityProperty, null);
-                if (RadialRingStageContainer.RenderTransform is TransformGroup)
-                {
-                    var (rTr, _) = EnsureCompositeTransform(RadialRingStageContainer);
-                    rTr.BeginAnimation(TranslateTransform.YProperty, null);
-                    rTr.Y = 0.0;
-                }
-                RadialRingStageContainer.Visibility = Visibility.Visible;
-                RadialRingStageContainer.Opacity = 1.0;
-                if (wasReportVisible && CanAnimate)
-                    AnimateSlideFadeIn(RadialRingStageContainer, offsetX: 0, offsetY: -12, durationMs: 280, fromOpacity: 0.0);
-            }
+            RadialRingStageContainer.Visibility = Visibility.Visible;
+            if (wasReportVisible) AnimateSlideFadeIn(RadialRingStageContainer, offsetY: -8, durationMs: 200, fromOpacity: 0.5);
         }
         UpdateAiReportDockToggle();
     }
@@ -797,9 +746,11 @@ public partial class MainWindow
         container.Children.Clear();
         bool runStagger = animate && CanAnimate;
 
-        var allItems = report.AllItems.ToLookup(i => i.Verdict == ReportVerdict.Unknown ? ReportVerdict.Consider : i.Verdict);
+        var visibleItems = report.AllItems.Where(item => ResolveReportFolder(item.FolderId) is not { } folder ||
+            !_keepStore.IsKept(folder.FullPath)).ToList();
+        var allItems = visibleItems.ToLookup(i => i.Verdict == ReportVerdict.Unknown ? ReportVerdict.Consider : i.Verdict);
         var expanded = _reportExpansions.GetOrCreateValue(report);
-        string meta = Loc.AiReportMeta(report.Model, report.AllItems.Count(), FileEntry.FormatSize(report.TotalReclaimableBytes));
+        string meta = Loc.AiReportMeta(report.Model, visibleItems.Count, FileEntry.FormatSize(visibleItems.Sum(i => i.ReclaimableBytes)));
         if (!string.IsNullOrWhiteSpace(report.Summary)) meta += "\n" + report.Summary.Trim();
 
         var statusBlock = AddText("", 11, "TextMuted", FontWeights.Normal, new Thickness(0, 0, 0, 8));
@@ -935,7 +886,11 @@ public partial class MainWindow
         {
             if (e.OriginalSource != fold) return;
             expanded.Add(key);
-            if (fold.Content != null) return;
+            if (fold.Content is StackPanel cached)
+            {
+                if (fold.IsLoaded) AnimateSlideFadeIn(cached, offsetY: -6, durationMs: 165, fromOpacity: 0.4);
+                return;
+            }
             var body = new StackPanel();
             if (isGroup)
             {
@@ -971,6 +926,7 @@ public partial class MainWindow
                         : BuildReportFold(child, verdict, expanded, isDocked));
             }
             fold.Content = body;
+            if (fold.IsLoaded) AnimateSlideFadeIn(body, offsetY: -6, durationMs: 165, fromOpacity: 0.4);
         };
         fold.Collapsed += (_, e) =>
         {
@@ -1003,8 +959,8 @@ public partial class MainWindow
             Cursor = System.Windows.Input.Cursors.Hand,
             ToolTip = string.Join("\n", tipParts),
         };
-        card.MouseEnter += (_, _) => card.Background = ThemeService.Brush("HoverBg");
-        card.MouseLeave += (_, _) => card.Background = ThemeService.Brush("CardSurface");
+        card.MouseEnter += (_, _) => TransitionCardColor(card, "HoverBg");
+        card.MouseLeave += (_, _) => TransitionCardColor(card, "CardSurface");
         card.MouseLeftButtonUp += (_, e) =>
         {
             if (e.Handled) return;
@@ -1104,7 +1060,7 @@ public partial class MainWindow
             keepBtn.Click += (_, e) =>
             {
                 e.Handled = true;
-                ToggleKeepForPath(fullPath, item.Title);
+                ToggleKeepForPath(fullPath, item.Title, card);
             };
             actionRow.Children.Add(keepBtn);
             body.Children.Add(actionRow);

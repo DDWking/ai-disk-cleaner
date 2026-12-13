@@ -312,226 +312,12 @@ public partial class MainWindow
     }
 
     private CancellationTokenSource? _startupChoreographyCts;
-    private bool _scanRowStreamActive;
-    private List<OrganizeNode>? _scanStreamPendingFlush;
 
     private void CancelStartupChoreographyAndFlush()
     {
-        var cts = _startupChoreographyCts;
-        _startupChoreographyCts = null;
-        if (cts != null)
-        {
-            try { cts.Cancel(); } catch { }
-            try { cts.Dispose(); } catch { }
-        }
-
-        _scanRowStreamActive = false;
-        RestoreMechaAssemblyVisualsImmediate();
-
-        var pending = _scanStreamPendingFlush;
-        _scanStreamPendingFlush = null;
-        if (pending != null && pending.Count > 0)
-        {
-            var existing = new HashSet<OrganizeNode>(_organizeRows, ReferenceEqualityComparer.Instance);
-            foreach (var row in pending)
-            {
-                if (existing.Add(row))
-                    _organizeRows.Add(row);
-            }
-            MarkCoveredRows();
-            UpdateRowSizeShares();
-            UpdateOrganizeHeader();
-            RefreshFolderDeleteBar();
-        }
-
+        CancelQuietly(_startupChoreographyCts);
         if (_scanRingActive && !_scanning)
             CompleteRadialScanGrowthImmediate();
-    }
-
-    private async Task RebuildOrganizeWithScanChoreographyAsync(
-        FileEntry root,
-        int expectedScanGen,
-        System.Diagnostics.Stopwatch choreoWatch,
-        int ringGrowMs,
-        bool alreadyChoreographedRing,
-        bool playMechaOutroButtons,
-        CancellationToken outerCt)
-    {
-        if (OrganizeGrid == null || root == null) return;
-        // 重要：当 alreadyChoreographedRing 为 true 时，本方法正是开机机甲动画本身，绝不能提前调 CancelStartupChoreographyAndFlush 掐断圆环！
-        if (!alreadyChoreographedRing)
-            _scanRowStreamActive = false;
-        ResetPurposeForNewScan();
-
-        int nodeGen = expectedScanGen;
-        string aiSig = AiConfigSignature();
-        var snap = await Task.Run(() =>
-        {
-            var prevPrio = Thread.CurrentThread.Priority;
-            try
-            {
-                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                outerCt.ThrowIfCancellationRequested();
-                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, null);
-            }
-            finally
-            {
-                Thread.CurrentThread.Priority = prevPrio;
-            }
-        }, outerCt);
-
-        if (outerCt.IsCancellationRequested || expectedScanGen != _scanGeneration || !ReferenceEquals(_root, root))
-            return;
-
-        if (!CanAnimate)
-        {
-            RestoreMechaAssemblyVisualsImmediate();
-            CommitOrganizeSnapshot(snap, expectedScanGen, resetFilter: true, animateReveal: false);
-            CompleteRadialScanGrowthImmediate();
-            return;
-        }
-
-        var localCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
-        var prevCts = _startupChoreographyCts;
-        _startupChoreographyCts = localCts;
-        var ct = localCts.Token;
-
-        // 1) 提交树状态与容量统计（暂不一次性倒进 _organizeRows，留给逐行机甲锁入流式释放）
-        _organizeGeneration++;
-        _organizeBuiltForScan = expectedScanGen;
-        _organizeRows.Clear();
-        _organizeAll.Clear();
-        _organizeAll.AddRange(snap.All);
-        _organizeByDir.Clear();
-        foreach (var kv in snap.ByDir) _organizeByDir[kv.Key] = kv.Value;
-        _organizeRoots.Clear();
-        _organizeRoots.AddRange(snap.Roots);
-        _organizeEntryPoints = snap.EntryPoints;
-        _organizeUnlistedTotal = snap.UnlistedTotal;
-        _directFilesMaterialized.Clear();
-        _filterDrillChildren.Clear();
-        _filterDrillOnlyNodes.Clear();
-        _filterExpandedNodes.Clear();
-        _organizeColorFilter = null;
-        _organizePendingOnly = false;
-        _lastJumpNode = null;
-        _organizeNote = snap.Skipped > 0 ? Loc.OrganizeSkippedNoAccess(snap.Skipped) : "";
-
-        if (_organizeRoots.Count == 0)
-        {
-            ShowOrganizeState(OrganizeStateKind.Empty);
-            UpdateOrganizeHeader();
-            RefreshDockedReportPlaceholder();
-            CompleteRadialScanGrowth();
-            if (playMechaOutroButtons) PlayMechaAssemblyOutroButtons();
-            return;
-        }
-
-        var plannedRows = new List<OrganizeNode>(_organizeRoots.Count);
-        long maxSize = 0;
-        int budget = 0;
-        foreach (var r in _organizeRoots)
-        {
-            if (FolderOrganize.RowBudgetReached(budget)) break;
-            plannedRows.Add(r);
-            if (r.Size > maxSize) maxSize = r.Size;
-            budget++;
-        }
-        foreach (var r in plannedRows)
-            r.SetSizeShare(maxSize > 0 && r.Size > 0 ? (double)r.Size / maxSize : 0.0);
-
-        _scanStreamPendingFlush = plannedRows;
-        ShowOrganizeState(OrganizeStateKind.None);
-        UpdateOrganizeHeader();
-        UpdateStorageBreakdownBar();
-        RefreshDockedReportPlaceholder();
-
-        int elapsedAlready = (int)choreoWatch.ElapsedMilliseconds;
-        int remainGrowMs = alreadyChoreographedRing
-            ? Math.Max(900, ringGrowMs - elapsedAlready)
-            : Math.Clamp(ringGrowMs - elapsedAlready, 1800, 4200);
-
-        if (!alreadyChoreographedRing)
-            AnimateScanDashTo(1.0, durationMs: remainGrowMs);
-
-        int streamVisibleCap = Math.Min(16, plannedRows.Count);
-        long totalFiles = Math.Max(1, root.FileCount);
-        double startPct = alreadyChoreographedRing
-            ? Math.Clamp((double)elapsedAlready / Math.Max(1, ringGrowMs), 0.0, 0.20)
-            : Math.Clamp(_scanRingFraction, 0.12, 0.70);
-
-        int streamStartMs = Math.Min(220, remainGrowMs / 8);
-        int streamEndMs = Math.Max(streamStartMs + 600, remainGrowMs - 320);
-        int nextRowIdx = 0;
-        var phaseWatch = System.Diagnostics.Stopwatch.StartNew();
-
-        _scanRowStreamActive = true;
-        try
-        {
-            while (phaseWatch.ElapsedMilliseconds < remainGrowMs)
-            {
-                ct.ThrowIfCancellationRequested();
-                long nowMs = phaseWatch.ElapsedMilliseconds;
-                double t = Math.Clamp((double)nowMs / Math.Max(1, remainGrowMs), 0.0, 1.0);
-                double eased = t < 0.5 ? 2.0 * t * t : 1.0 - Math.Pow(-2.0 * t + 2.0, 2.0) / 2.0;
-                double pctFrac = startPct + (1.0 - startPct) * eased;
-                int shownPct = Math.Clamp((int)Math.Round(pctFrac * 100.0), 1, 99);
-                long shownFiles = (long)Math.Round(totalFiles * pctFrac);
-                SetChoreographedScanCounterText(shownPct, shownFiles);
-
-                if (nowMs >= streamStartMs && nextRowIdx < streamVisibleCap)
-                {
-                    double rowT = Math.Clamp((double)(nowMs - streamStartMs) / Math.Max(1, streamEndMs - streamStartMs), 0.0, 1.0);
-                    int targetCount = Math.Min(streamVisibleCap, 1 + (int)Math.Floor(rowT * streamVisibleCap));
-                    while (nextRowIdx < targetCount)
-                    {
-                        _organizeRows.Add(plannedRows[nextRowIdx]);
-                        nextRowIdx++;
-                    }
-                }
-
-                await Task.Delay(32, ct);
-            }
-
-            while (nextRowIdx < streamVisibleCap)
-            {
-                _organizeRows.Add(plannedRows[nextRowIdx]);
-                nextRowIdx++;
-            }
-            _scanRowStreamActive = false;
-            while (nextRowIdx < plannedRows.Count)
-            {
-                _organizeRows.Add(plannedRows[nextRowIdx]);
-                nextRowIdx++;
-            }
-            _scanStreamPendingFlush = null;
-
-            MarkCoveredRows();
-            UpdateRowSizeShares();
-            UpdateOrganizeHeader();
-            RefreshFolderDeleteBar();
-
-            SetChoreographedScanCounterText(100, totalFiles);
-            CompleteRadialScanGrowth();
-
-            if (playMechaOutroButtons)
-            {
-                PlayMechaAssemblyOutroButtons();
-                await Task.Delay(520, ct);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _scanRowStreamActive = false;
-            RestoreMechaAssemblyVisualsImmediate();
-        }
-        finally
-        {
-            _scanRowStreamActive = false;
-            if (ReferenceEquals(_startupChoreographyCts, localCts))
-                _startupChoreographyCts = prevCts;
-            localCts.Dispose();
-        }
     }
 
     private void CommitOrganizeSnapshot(BuiltOrganizeSnapshot snap, int scanGen, bool resetFilter = true, bool animateReveal = true)
@@ -576,9 +362,7 @@ public partial class MainWindow
         RefreshDockedReportPlaceholder();
         if (animateReveal)
         {
-            AnimateSlideFadeIn(OrganizeGridHost, offsetY: 8, durationMs: 200, fromOpacity: 0.6);
-            AnimateSpringPop(RadialRingCanvas, fromScale: 0.94, offsetY: 0, durationMs: 240);
-            StaggerRevealVisibleRows(OrganizeGrid);
+            AnimateSlideFadeIn(OrganizeGridHost, offsetY: 6, durationMs: 190, fromOpacity: 0.75);
         }
     }
 
@@ -1116,7 +900,6 @@ public partial class MainWindow
     private void RefreshOrganizeRowsCore(OrganizeNode? anchorNode, double? restoreScrollOffset, bool skipViewportRestore)
     {
         if (OrganizeGrid == null) return;
-        CancelStartupChoreographyAndFlush();
         OnBeforeStandardOrganizeRefresh();
         _organizeFilterSet = null;
         double scrollOffset = restoreScrollOffset ?? (FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0);
@@ -1790,13 +1573,15 @@ public partial class MainWindow
 
     private void OrganizeGrid_LoadingRow(object? sender, DataGridRowEventArgs e)
     {
-        if (_scanRowStreamActive && CanAnimate)
-        {
-            AnimateStreamedScanRowIn(e.Row);
-            return;
-        }
-        if (!_classifyAnimInFlight)
-            ResetRowMotionTransform(e.Row);
+        ResetRowMotionTransform(e.Row);
+        _realizedRows.Add(e.Row);
+    }
+
+    private void OrganizeGrid_UnloadingRow(object sender, DataGridRowEventArgs e)
+    {
+        _realizedRows.Remove(e.Row);
+        e.Row.ClearValue(Control.BackgroundProperty);
+        ResetRowMotionTransform(e.Row);
     }
 
     private void OrganizeExpand_Click(object sender, RoutedEventArgs e)
@@ -1831,6 +1616,7 @@ public partial class MainWindow
         // 展开前先记一下滚动位置：下面补位时要把「DataGrid 自己把视图甩到了哪」写进日志，
         // 这条日志是真机上判断这次展开到底有没有踩到 bug 的唯一凭据。
         var offsetBefore = OrganizeScrollOffset();
+        var before = CaptureVisibleRows();
 
         if (_organizeColorFilter.HasValue)
         {
@@ -1855,6 +1641,7 @@ public partial class MainWindow
             }
             RefreshOrganizeRows(anchorNode: node);
             KeepExpandedRowInView(node, offsetBefore);
+            AnimateVisibleRows(before, node.IsExpanded ? 180 : 145, node);
             // 平铺分支也要留痕：不然日志里「anchor 后面没有 toggle」会让人分不清
             // 是走了筛选分支还是丢了日志（这次排查就是这么被绕了一道的）。
             AppLog.Info("Organize", $"op=toggle mode=flat dir={node.Name} level={node.Level} "
@@ -1928,6 +1715,7 @@ public partial class MainWindow
             RefreshOrganizeRows(anchorNode: node);
         }
         KeepExpandedRowInView(node, offsetBefore);
+        AnimateVisibleRows(before, node.IsExpanded ? 180 : 145, node);
         AppLog.Info("Organize", $"op=toggle dir={node.Name} level={node.Level} "
             + $"expanded={node.IsExpanded} loaded={node.ChildrenLoaded} kids={node.Children.Count} "
             + $"rows={_organizeRows.Count}");
@@ -2136,33 +1924,31 @@ public partial class MainWindow
     private void ScrollOrganizeRowIntoCenterAndSpotlight(OrganizeNode node)
     {
         if (OrganizeGrid == null) return;
-        OrganizeGrid.UpdateLayout();
-        OrganizeGrid.ScrollIntoView(node);
-        OrganizeGrid.UpdateLayout();
-
         OrganizeGrid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
         {
-            if (OrganizeGrid == null || !_organizeRows.Contains(node)) return;
+            if (!ReferenceEquals(_lastJumpNode, node) || !ReferenceEquals(OrganizeGrid.SelectedItem, node)
+                || !_organizeRows.Contains(node)) return;
+
+            var before = CaptureVisibleRows();
             OrganizeGrid.ScrollIntoView(node);
             OrganizeGrid.UpdateLayout();
-
+            if (OrganizeGrid.ItemContainerGenerator.ContainerFromItem(node) is not DataGridRow row) return;
             var sv = FindScrollViewer(OrganizeGrid);
-            if (OrganizeGrid.ItemContainerGenerator.ContainerFromItem(node) is DataGridRow row && row.IsVisible)
+            if (sv != null && row.ActualHeight > 0 && OrganizeGrid.IsAncestorOf(row))
             {
-                if (sv != null && OrganizeGrid.ActualHeight > 0 && row.ActualHeight > 0)
+                double top = row.TranslatePoint(default, OrganizeGrid).Y;
+                double desired = Math.Max(42.0, (OrganizeGrid.ActualHeight - row.ActualHeight) * 0.40);
+                if (Math.Abs(top - desired) > 8)
                 {
-                    double rowTopInGrid = row.TransformToAncestor(OrganizeGrid).Transform(new Point(0, 0)).Y;
-                    double desiredTop = Math.Max(42.0, (OrganizeGrid.ActualHeight - row.ActualHeight) * 0.40);
-                    double delta = rowTopInGrid - desiredTop;
-                    if (Math.Abs(delta) > 8.0)
-                    {
-                        double targetOffset = Math.Clamp(sv.VerticalOffset + delta, 0.0, sv.ScrollableHeight);
-                        sv.ScrollToVerticalOffset(targetOffset);
-                        OrganizeGrid.UpdateLayout();
-                    }
+                    sv.ScrollToVerticalOffset(Math.Clamp(sv.VerticalOffset + top - desired, 0, sv.ScrollableHeight));
+                    OrganizeGrid.UpdateLayout();
                 }
-                AnimateJumpSpotlight(row);
             }
+            // 近处只平移已有的可见行；跨屏直接定位，不播放途经的目录。
+            if (before?.ContainsKey(node) == true)
+                AnimateVisibleRows(before, 170);
+            if (OrganizeGrid.ItemContainerGenerator.ContainerFromItem(node) is DataGridRow target)
+                AnimateJumpSpotlight(target);
         }));
     }
 

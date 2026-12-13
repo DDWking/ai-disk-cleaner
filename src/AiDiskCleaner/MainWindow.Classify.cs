@@ -1,10 +1,8 @@
-using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 using AiDiskCleaner.Services.Agent;
@@ -13,11 +11,8 @@ using Path = System.IO.Path;
 namespace AiDiskCleaner;
 
 /// <summary>
-/// 「软件内虚拟分类视图」· 60fps 原位逐个接力排序引擎 + 本地持久化缓存：
-/// 100% 纯只读可视化分组（绝不移动、软链或改动磁盘上任何真实文件与注册表）：
-/// 1) 点击 AI 分析后保持右侧原有容量顺序不动，左侧亮起四段式呼吸流光弧；
-/// 2) 每判出一个目录：先原位轻亮分类色条并触发左环同色共振脉冲，再以 1200ms 弹性缓动逐个接力飞升至顶部对应色组；
-/// 3) 自动持久化到本地缓存（按盘符独立存储），下次打开软件或切盘直接恢复上次分好的颜色分组与折叠状态，省 AI 额度。
+/// 软件内虚拟分类：按批更新同一张表，只对可见行做位移动画。
+/// 视图与分组缓存均不移动磁盘上的文件。
 /// </summary>
 public partial class MainWindow
 {
@@ -33,8 +28,6 @@ public partial class MainWindow
         public ChatUsage Usage { get; init; }
     }
 
-    private static readonly ConcurrentDictionary<string, Brush> _opaqueSlideBrushCache = new(StringComparer.OrdinalIgnoreCase);
-
     private readonly List<ClassifyItem> _classifyAllItems = new();
     private readonly FolderClassificationService _classifyService = new();
 
@@ -46,16 +39,13 @@ public partial class MainWindow
     private readonly HashSet<string> _classifySettledIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<OrganizeNode> _classifyOriginalOrder = new();
     private readonly List<OrganizeNode> _classifyExtraKeepNodes = new();
-    private readonly Dictionary<OrganizeNode, long> _activeFlightEndTick = new(ReferenceEqualityComparer.Instance);
 
     private List<ClassifyCategoryRule> _classifyCachedCats = new();
 
     private CancellationTokenSource? _classifyCts;
     private bool _classifySortActive;
-    private bool _classifyAnimInFlight;
     private bool _classifyHasAiPlan;
     private bool _classifyKeepHeaderVisible;
-    private int _sortFlyZIndex = 100;
     private int _classifyBuiltForScan = -1;
     private string _classifyBuiltForDrive = "";
     private string _classifyAiWarning = "";
@@ -189,7 +179,7 @@ public partial class MainWindow
         return true;
     }
 
-    // ==================== 流式 AI 虚拟分类与 60fps 原位逐个接力排序引擎 ====================
+    // ==================== 流式 AI 虚拟分类 ====================
 
     private async Task<UnifiedClassifyOutcome> RunUnifiedClassifyStreamingAsync(
         IChatModel model, List<ClassifyItem> built, List<ClassifyCategoryRule> cats, bool fullPaths,
@@ -214,21 +204,12 @@ public partial class MainWindow
             if (built.Count == 0)
                 return new UnifiedClassifyOutcome(true, false, 0, "", built, cats);
 
-            // 保持原大小排序列表纹丝不动，让每个彩色目录拥有真实可见的飞升轨迹
             _classifyCollapsedGroups.Clear();
             PrepareInPlaceSortStage(built);
             RefreshOrganizeClassifyShortcutBar(isSortingNow: true);
-
-            // Wave 0：本地高确定性命中的彩色目录立刻逐个接力起飞
-            var wave0Movables = built
-                .Where(x => !x.IsKeepInPlace && !x.IsBlocked && (x.LocalConfirmed || x.FromAi))
-                .OrderByDescending(x => x.SizeBytes)
-                .ToList();
-            if (wave0Movables.Count > 0)
-            {
-                await RelayGlideMovableItemsAsync(
-                    wave0Movables, animate: CanAnimate, relayMs: Math.Min(120, 1500 / wave0Movables.Count), glideMs: 680, sortCts.Token);
-            }
+            var local = built.Where(x => !x.IsKeepInPlace && !x.IsBlocked && (x.LocalConfirmed || x.FromAi)).ToList();
+            if (local.Count != 0)
+                SettleClassifyBatch(local, final: false, animate: true, sortCts.Token);
 
             var report = await reportTask;
             sortCts.Token.ThrowIfCancellationRequested();
@@ -236,7 +217,7 @@ public partial class MainWindow
                 if (report.Identities.TryGetValue(item.SourceEntry, out var identity))
                     FolderClassificationService.ApplyIdentity(item, identity);
 
-            // Waves 1..N：AI 每批 8 个目录流式返回后，彩色目录逐个接力飞升（下一批请求并行在飞）
+            // 每批立即提交，后续请求和持久化不等待 UI 动画。
             var aiRes = !report.Ok
                 ? new ClassifyAiResult(false, 0, 0, report.Error ?? "AI 分析失败", report.ErrorKind)
                 : await _classifyService.ClassifyWithAiAsync(
@@ -250,58 +231,18 @@ public partial class MainWindow
                     {
                         OrganizeClassifyBarText.Foreground = ThemeService.Brush("TextDim");
                         OrganizeClassifyBarText.Text =
-                            $"正在深度解读目录并逐个按色归类（第 {Math.Min(p.Completed + 1, p.Total)}/{p.Total} 批）…";
+                            $"正在按用途归类（第 {Math.Min(p.Completed + 1, p.Total)}/{p.Total} 批）…";
                     }
                 }),
                 ct: sortCts.Token,
-                onBatchReady: async slice =>
+                onBatchReady: slice =>
                 {
-                    foreach (var settled in slice.Where(x => _classifySettledIds.Contains(x.Id)))
-                    {
-                        if (_classifyNodesByItemId.TryGetValue(settled.Id, out var sNode))
-                            ApplyClassifyItemStyleToNode(sNode, settled);
-                    }
-
-                    var batchMovables = slice
-                        .Where(x => !x.IsKeepInPlace
-                                    && !x.IsBlocked
-                                    && !_classifySettledIds.Contains(x.Id))
-                        .ToList();
-                    var batchKeeps = slice
-                        .Where(x => (x.IsKeepInPlace || x.IsBlocked)
-                                    && !_classifySettledIds.Contains(x.Id))
-                        .ToList();
-
-                    foreach (var keepItem in batchKeeps)
-                    {
-                        _classifySettledIds.Add(keepItem.Id);
-                        if (_classifyNodesByItemId.TryGetValue(keepItem.Id, out var keepNode)
-                            && _organizeRows.Contains(keepNode))
-                        {
-                            ApplyClassifyItemStyleToNode(keepNode, keepItem);
-                        }
-                    }
-
-                    if (batchMovables.Count > 0)
-                    {
-                        await RelayGlideMovableItemsAsync(
-                            batchMovables, animate: CanAnimate, relayMs: 360, glideMs: 1200, sortCts.Token);
-                    }
+                    SettleClassifyBatch(slice, final: false, animate: true, sortCts.Token);
                     RefreshOrganizeClassifyShortcutBar(isSortingNow: true);
+                    return Task.CompletedTask;
                 });
 
-            // 补齐任何尚未起飞的已归类目录，确保 100% 飞入对应色组
-            var remainingMovables = built
-                .Where(x => !x.IsKeepInPlace && !x.IsBlocked && !_classifySettledIds.Contains(x.Id))
-                .ToList();
-            if (remainingMovables.Count > 0)
-            {
-                await RelayGlideMovableItemsAsync(
-                    remainingMovables, animate: CanAnimate, relayMs: Math.Min(120, 1800 / remainingMovables.Count), glideMs: 720, sortCts.Token);
-            }
-
-            await WaitForActiveFlightsAsync(sortCts.Token);
-            await RevealKeepSectionHeaderSmoothAsync(animate: CanAnimate, sortCts.Token);
+            SettleClassifyBatch(built, final: true, animate: true, sortCts.Token);
 
             string driveRoot = CurrentClassifyDriveRoot();
             if (!aiRes.Ok && !string.IsNullOrWhiteSpace(aiRes.Error))
@@ -350,7 +291,7 @@ public partial class MainWindow
     }
 
     /// <summary>供离线回归测试或回放直接展开同表彩色虚拟分类状态。</summary>
-    private async Task PresentClassifySortPreviewAsync(
+    private Task PresentClassifySortPreviewAsync(
         UnifiedClassifyOutcome outcome, bool animateSteps, CancellationToken ct = default)
     {
         RefreshClassifyCategoryMemo();
@@ -360,16 +301,9 @@ public partial class MainWindow
         _classifyBuiltForDrive = CurrentClassifyDriveRoot();
 
         PrepareInPlaceSortStage(outcome.Items);
-        bool anim = animateSteps && CanAnimate;
-        var movables = outcome.Items
-            .Where(x => !x.IsKeepInPlace && !x.IsBlocked)
-            .ToList();
-        if (movables.Count > 0)
-            await RelayGlideMovableItemsAsync(movables, animate: anim, relayMs: 115, glideMs: 480, ct);
-        if (anim)
-            await WaitForActiveFlightsAsync(ct);
-        await RevealKeepSectionHeaderSmoothAsync(animate: anim, ct);
+        SettleClassifyBatch(outcome.Items, final: true, animateSteps, ct);
         RefreshOrganizeClassifyShortcutBar(isSortingNow: false);
+        return Task.CompletedTask;
     }
 
     private void ReplaceClassifyItems(List<ClassifyItem> nextItems)
@@ -396,14 +330,12 @@ public partial class MainWindow
 
         _classifySortActive = true;
         _classifyKeepHeaderVisible = false;
-        _sortFlyZIndex = 100;
         _classifyNodesByItemId.Clear();
         _classifyParentAnchorByItemId.Clear();
         _classifyGroupHeaders.Clear();
         _classifySettledIds.Clear();
         _classifyOriginalOrder.Clear();
         _classifyExtraKeepNodes.Clear();
-        _activeFlightEndTick.Clear();
 
         ShowOrganizeState(OrganizeStateKind.None);
         foreach (var n in _organizeAll) n.ClearClassifyVisualState();
@@ -544,401 +476,25 @@ public partial class MainWindow
     private static string EffectiveGroupKey(ClassifyItem item)
         => item.IsKeepInPlace ? ClassifyCategoryRule.KeepId : item.CategoryId;
 
-    // ==================== 60fps 原位逐个接力排序动画引擎 ====================
-
-    private async Task RelayGlideMovableItemsAsync(
-        IReadOnlyList<ClassifyItem> movableItems,
-        bool animate,
-        int relayMs,
-        int glideMs,
-        CancellationToken ct)
+    private void SettleClassifyBatch(IReadOnlyList<ClassifyItem> items, bool final, bool animate, CancellationToken ct)
     {
-        if (OrganizeGrid == null || !_classifySortActive || movableItems.Count == 0) return;
-
-        var groupBytes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var it in _classifyAllItems)
-        {
-            if (it.IsKeepInPlace || it.IsBlocked) continue;
-            string gk = EffectiveGroupKey(it);
-            groupBytes.TryGetValue(gk, out long cur);
-            groupBytes[gk] = cur + Math.Max(0, it.SizeBytes);
-        }
-
-        var ordered = movableItems
-            .Where(x => !x.IsKeepInPlace && !x.IsBlocked && !_classifySettledIds.Contains(x.Id))
-            .OrderByDescending(x => groupBytes.TryGetValue(EffectiveGroupKey(x), out long gb) ? gb : 0)
-            .ThenByDescending(x => x.SizeBytes)
-            .ThenBy(x => x.SourceName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (ordered.Count == 0) return;
-
-        if (!animate)
-        {
-            foreach (var item in ordered)
-            {
-                _classifySettledIds.Add(item.Id);
-                if (_classifyNodesByItemId.TryGetValue(item.Id, out var node))
-                    ApplyClassifyItemStyleToNode(node, item);
-            }
-            var desired = BuildInPlaceProgressiveOrder(_classifyKeepHeaderVisible);
-            ApplyMinimalCollectionDiff(_organizeRows, desired);
-            RefreshAllSortHeaderNodes();
-            return;
-        }
-
-        for (int idx = 0; idx < ordered.Count; idx++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var item = ordered[idx];
-            await GlideSingleItemIntoColorGroupAsync(item, glideMs, ct);
-
-            if (idx < ordered.Count - 1)
-            {
-                int stepDelay = idx < 8 ? relayMs : Math.Max(240, relayMs - 100);
-                await Task.Delay(stepDelay, ct);
-            }
-        }
-    }
-
-    private async Task GlideSingleItemIntoColorGroupAsync(ClassifyItem item, int glideMs, CancellationToken ct)
-    {
-        if (OrganizeGrid == null || !_classifySortActive) return;
-        if (!_classifyNodesByItemId.TryGetValue(item.Id, out var node)) return;
-
-        bool isDark = ThemeService.CurrentTheme == AppTheme.Dark;
-        bool wasAlreadyInGrid = _organizeRows.Contains(node);
-
-        ApplyClassifyItemStyleToNode(node, item);
-        if (wasAlreadyInGrid)
-        {
-            int curIdx = _organizeRows.IndexOf(node);
-            if (curIdx >= 0 && OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(curIdx) is DataGridRow spotRow && spotRow.IsVisible)
-            {
-                spotRow.RenderTransformOrigin = new Point(0.5, 0.5);
-                var (_, s) = EnsureCompositeTransform(spotRow);
-                var prePop = new DoubleAnimation(1.0, 1.022, TimeSpan.FromMilliseconds(120))
-                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-                s.BeginAnimation(ScaleTransform.ScaleXProperty, prePop);
-                s.BeginAnimation(ScaleTransform.ScaleYProperty, prePop.Clone());
-            }
-            await Task.Delay(145, ct);
-        }
-        else if (_classifyParentAnchorByItemId.TryGetValue(item.Id, out var parentAnc))
-        {
-            int ancIdx = _organizeRows.IndexOf(parentAnc);
-            if (ancIdx >= 0 && OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(ancIdx) is DataGridRow ancRow && ancRow.IsVisible)
-                AnimateSpringPop(ancRow, fromScale: 0.99, offsetY: 0, durationMs: 180);
-            await Task.Delay(110, ct);
-        }
-
         ct.ThrowIfCancellationRequested();
-        PulseRadialAiRing(node.ClassifyAccentHex);
-
-        _classifySettledIds.Add(item.Id);
-
-        var liveTopY = SnapshotVisibleRowVisualTops(clearTransformsAfterSnapshot: true);
-        double gridH = Math.Max(360, OrganizeGrid.ActualHeight > 0 ? OrganizeGrid.ActualHeight : 560);
-
-        double originY;
-        if (liveTopY.TryGetValue(node, out double selfY))
-            originY = selfY;
-        else if (_classifyParentAnchorByItemId.TryGetValue(item.Id, out var anchorNode)
-                 && liveTopY.TryGetValue(anchorNode, out double ancY))
-            originY = ancY + 8.0;
-        else
-            originY = Math.Min(gridH - 48.0, Math.Max(260.0, gridH * 0.74));
-
-        var existingHeaderKeys = new HashSet<string>(_classifyGroupHeaders.Keys, StringComparer.OrdinalIgnoreCase);
-        var desired = BuildInPlaceProgressiveOrder(_classifyKeepHeaderVisible);
-        var newlyCreatedHeaders = new HashSet<OrganizeNode>(ReferenceEqualityComparer.Instance);
-        foreach (var kv in _classifyGroupHeaders)
-        {
-            if (!existingHeaderKeys.Contains(kv.Key))
-                newlyCreatedHeaders.Add(kv.Value);
-        }
-
-        _classifyAnimInFlight = true;
-        try
-        {
-            ApplyMinimalCollectionDiff(_organizeRows, desired);
-            RefreshAllSortHeaderNodes();
-            OrganizeGrid.UpdateLayout();
-
-            long nowTick = Environment.TickCount64;
-            var launchEase = new QuarticEase { EasingMode = EasingMode.EaseInOut };
-            var continueEase = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var yieldEase = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-            for (int i = 0; i < _organizeRows.Count; i++)
-            {
-                var rowNode = _organizeRows[i];
-                if (OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow row || !row.IsVisible)
-                    continue;
-
-                double afterY = MeasureRowLayoutTop(row);
-
-                if (newlyCreatedHeaders.Contains(rowNode))
-                {
-                    int hdrEpoch = NextMotionEpoch(row);
-                    var (tr, _) = EnsureCompositeTransform(row);
-                    tr.BeginAnimation(TranslateTransform.YProperty, null);
-                    row.BeginAnimation(OpacityProperty, null);
-                    tr.Y = -10.0;
-                    row.Opacity = 0.0;
-
-                    var animY = new DoubleAnimation(-10.0, 0.0, TimeSpan.FromMilliseconds(320))
-                    { BeginTime = TimeSpan.FromMilliseconds(60), EasingFunction = continueEase };
-                    var animO = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(320))
-                    { BeginTime = TimeSpan.FromMilliseconds(60), EasingFunction = continueEase };
-                    animO.Completed += (_, _) =>
-                    {
-                        if (!IsMotionEpoch(row, hdrEpoch)) return;
-                        ResetRowMotionTransform(row);
-                    };
-                    tr.BeginAnimation(TranslateTransform.YProperty, animY);
-                    row.BeginAnimation(OpacityProperty, animO);
-                    continue;
-                }
-
-                if (ReferenceEquals(rowNode, node))
-                {
-                    double rawDy = originY - afterY;
-                    if (!wasAlreadyInGrid && Math.Abs(rawDy) < 28.0)
-                        rawDy = 104.0;
-                    double dy = Math.Clamp(rawDy, -gridH, gridH);
-
-                    int rowEpoch = NextMotionEpoch(row);
-                    row.RenderTransformOrigin = new Point(0.5, 0.5);
-                    var (translate, scale) = EnsureCompositeTransform(row);
-                    translate.BeginAnimation(TranslateTransform.YProperty, null);
-                    scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                    row.BeginAnimation(OpacityProperty, null);
-
-                    translate.Y = dy;
-                    row.Background = GetCachedOpaqueSlideBrush(rowNode.ClassifyAccentHex, isDark);
-                    Panel.SetZIndex(row, ++_sortFlyZIndex);
-
-                    if (!wasAlreadyInGrid)
-                    {
-                        row.Opacity = 0.2;
-                        scale.ScaleX = 0.94;
-                        scale.ScaleY = 0.94;
-                        row.BeginAnimation(OpacityProperty,
-                            new DoubleAnimation(0.2, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = continueEase });
-                        var sKf = new DoubleAnimationUsingKeyFrames();
-                        sKf.KeyFrames.Add(new EasingDoubleKeyFrame(1.022, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(160)), continueEase));
-                        sKf.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(glideMs)), launchEase));
-                        scale.BeginAnimation(ScaleTransform.ScaleXProperty, sKf);
-                        scale.BeginAnimation(ScaleTransform.ScaleYProperty, sKf.Clone());
-                    }
-                    else
-                    {
-                        row.Opacity = 1.0;
-                        scale.ScaleX = 1.022;
-                        scale.ScaleY = 1.022;
-                        var sBack = new DoubleAnimation(1.022, 1.0, TimeSpan.FromMilliseconds(glideMs)) { EasingFunction = launchEase };
-                        scale.BeginAnimation(ScaleTransform.ScaleXProperty, sBack);
-                        scale.BeginAnimation(ScaleTransform.ScaleYProperty, sBack.Clone());
-                    }
-
-                    _activeFlightEndTick[rowNode] = nowTick + glideMs;
-                    var animY = new DoubleAnimation(dy, 0.0, TimeSpan.FromMilliseconds(glideMs)) { EasingFunction = launchEase };
-                    animY.Completed += (_, _) =>
-                    {
-                        if (!IsMotionEpoch(row, rowEpoch)) return;
-                        _activeFlightEndTick.Remove(rowNode);
-                        row.ClearValue(Control.BackgroundProperty);
-                        ResetRowMotionTransform(row);
-                    };
-                    translate.BeginAnimation(TranslateTransform.YProperty, animY);
-                    continue;
-                }
-
-                if (!liveTopY.TryGetValue(rowNode, out double prevY))
-                    continue;
-
-                double deltaY = Math.Clamp(prevY - afterY, -gridH, gridH);
-                bool stillAirborne = _activeFlightEndTick.TryGetValue(rowNode, out long endTick) && endTick > nowTick;
-
-                if (!stillAirborne && Math.Abs(deltaY) <= 0.8)
-                    continue;
-
-                int nEpoch = NextMotionEpoch(row);
-                row.RenderTransformOrigin = new Point(0.5, 0.5);
-                var (trN, scN) = EnsureCompositeTransform(row);
-                trN.BeginAnimation(TranslateTransform.YProperty, null);
-                trN.Y = deltaY;
-
-                if (stillAirborne)
-                {
-                    int remainMs = (int)Math.Clamp(endTick - nowTick, 220, glideMs);
-                    row.Background = GetCachedOpaqueSlideBrush(rowNode.ClassifyAccentHex, isDark);
-                    if (Panel.GetZIndex(row) < 100) Panel.SetZIndex(row, ++_sortFlyZIndex);
-
-                    var contY = new DoubleAnimation(deltaY, 0.0, TimeSpan.FromMilliseconds(remainMs)) { EasingFunction = continueEase };
-                    contY.Completed += (_, _) =>
-                    {
-                        if (!IsMotionEpoch(row, nEpoch)) return;
-                        _activeFlightEndTick.Remove(rowNode);
-                        row.ClearValue(Control.BackgroundProperty);
-                        ResetRowMotionTransform(row);
-                    };
-                    trN.BeginAnimation(TranslateTransform.YProperty, contY);
-                }
-                else
-                {
-                    Panel.SetZIndex(row, 0);
-                    scN.ScaleX = 1.0;
-                    scN.ScaleY = 1.0;
-                    int yieldDurMs = Math.Clamp((int)(glideMs * 0.78), 460, 960);
-                    var yieldY = new DoubleAnimation(deltaY, 0.0, TimeSpan.FromMilliseconds(yieldDurMs)) { EasingFunction = yieldEase };
-                    yieldY.Completed += (_, _) =>
-                    {
-                        if (!IsMotionEpoch(row, nEpoch)) return;
-                        ResetRowMotionTransform(row);
-                    };
-                    trN.BeginAnimation(TranslateTransform.YProperty, yieldY);
-                }
-            }
-        }
-        finally
-        {
-            _classifyAnimInFlight = false;
-        }
-    }
-
-    private async Task WaitForActiveFlightsAsync(CancellationToken ct)
-    {
-        if (!CanAnimate || _activeFlightEndTick.Count == 0) return;
-        long now = Environment.TickCount64;
-        long latest = 0;
-        foreach (var end in _activeFlightEndTick.Values)
-            if (end > latest) latest = end;
-        int waitMs = (int)(latest - now) + 45;
-        if (waitMs > 0)
-            await Task.Delay(Math.Min(waitMs, 1450), ct);
-    }
-
-    private async Task RevealKeepSectionHeaderSmoothAsync(bool animate, CancellationToken ct)
-    {
         if (OrganizeGrid == null || !_classifySortActive) return;
 
-        foreach (var item in _classifyAllItems)
+        var before = animate ? CaptureVisibleRows() : null;
+        foreach (var item in items)
         {
-            if (!_classifySettledIds.Contains(item.Id))
-                _classifySettledIds.Add(item.Id);
-
-            if (_classifyNodesByItemId.TryGetValue(item.Id, out var node)
-                && (item.IsKeepInPlace || item.IsBlocked))
-            {
+            _classifySettledIds.Add(item.Id);
+            if (_classifyNodesByItemId.TryGetValue(item.Id, out var node))
                 ApplyClassifyItemStyleToNode(node, item);
-            }
         }
-        foreach (var extra in _classifyExtraKeepNodes)
-            StyleExtraKeepNode(extra);
-
-        _classifyKeepHeaderVisible = true;
-        var existingHeaderKeys = new HashSet<string>(_classifyGroupHeaders.Keys, StringComparer.OrdinalIgnoreCase);
-
-        if (!animate)
+        if (final)
         {
-            var desiredSync = BuildInPlaceProgressiveOrder(includeKeepHeader: true);
-            ApplyMinimalCollectionDiff(_organizeRows, desiredSync);
-            RefreshAllSortHeaderNodes();
-            return;
+            foreach (var extra in _classifyExtraKeepNodes) StyleExtraKeepNode(extra);
+            _classifyKeepHeaderVisible = true;
         }
-
-        var liveTopY = SnapshotVisibleRowVisualTops(clearTransformsAfterSnapshot: true);
-        double gridH = Math.Max(360, OrganizeGrid.ActualHeight > 0 ? OrganizeGrid.ActualHeight : 560);
-        var desired = BuildInPlaceProgressiveOrder(includeKeepHeader: true);
-        bool keepHeaderNewlyAdded = !existingHeaderKeys.Contains(ClassifyCategoryRule.KeepId)
-            && _classifyGroupHeaders.TryGetValue(ClassifyCategoryRule.KeepId, out _);
-
-        _classifyAnimInFlight = true;
-        try
-        {
-            ApplyMinimalCollectionDiff(_organizeRows, desired);
-            RefreshAllSortHeaderNodes();
-            OrganizeGrid.UpdateLayout();
-
-            var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-            for (int i = 0; i < _organizeRows.Count; i++)
-            {
-                var rowNode = _organizeRows[i];
-                if (OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow row || !row.IsVisible)
-                    continue;
-
-                if (keepHeaderNewlyAdded && rowNode.IsClassifyGroupHeader
-                    && string.Equals(rowNode.ClassifyGroupId, ClassifyCategoryRule.KeepId, StringComparison.OrdinalIgnoreCase))
-                {
-                    int hEpoch = NextMotionEpoch(row);
-                    var (tr, _) = EnsureCompositeTransform(row);
-                    tr.Y = -8.0;
-                    row.Opacity = 0.0;
-                    var aY = new DoubleAnimation(-8.0, 0.0, TimeSpan.FromMilliseconds(320)) { EasingFunction = easeOut };
-                    var aO = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(320)) { EasingFunction = easeOut };
-                    aO.Completed += (_, _) => { if (IsMotionEpoch(row, hEpoch)) ResetRowMotionTransform(row); };
-                    tr.BeginAnimation(TranslateTransform.YProperty, aY);
-                    row.BeginAnimation(OpacityProperty, aO);
-                    continue;
-                }
-
-                if (!liveTopY.TryGetValue(rowNode, out double prevY)) continue;
-                double afterY = MeasureRowLayoutTop(row);
-                double dy = Math.Clamp(prevY - afterY, -gridH, gridH);
-                if (Math.Abs(dy) <= 0.8) continue;
-
-                int rEpoch = NextMotionEpoch(row);
-                var (trN, _) = EnsureCompositeTransform(row);
-                trN.Y = dy;
-                var aSlide = new DoubleAnimation(dy, 0.0, TimeSpan.FromMilliseconds(360)) { EasingFunction = easeOut };
-                aSlide.Completed += (_, _) => { if (IsMotionEpoch(row, rEpoch)) ResetRowMotionTransform(row); };
-                trN.BeginAnimation(TranslateTransform.YProperty, aSlide);
-            }
-        }
-        finally
-        {
-            _classifyAnimInFlight = false;
-        }
-
-        await Task.Delay(340, ct);
-    }
-
-    private Dictionary<OrganizeNode, double> SnapshotVisibleRowVisualTops(bool clearTransformsAfterSnapshot)
-    {
-        var map = new Dictionary<OrganizeNode, double>(ReferenceEqualityComparer.Instance);
-        if (OrganizeGrid == null) return map;
-
-        for (int i = 0; i < _organizeRows.Count; i++)
-        {
-            if (OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow row
-                || !row.IsVisible || row.ActualHeight <= 0)
-                continue;
-
-            double halfH = row.ActualHeight * 0.5;
-            double visualTop = row.TransformToAncestor(OrganizeGrid).Transform(new Point(0, halfH)).Y - halfH;
-            map[_organizeRows[i]] = visualTop;
-
-            if (clearTransformsAfterSnapshot)
-            {
-                var (tr, sc) = EnsureCompositeTransform(row);
-                tr.BeginAnimation(TranslateTransform.YProperty, null);
-                sc.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                sc.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                tr.Y = 0;
-                sc.ScaleX = 1.0;
-                sc.ScaleY = 1.0;
-            }
-        }
-        return map;
-    }
-
-    private double MeasureRowLayoutTop(DataGridRow row)
-    {
-        double halfH = row.ActualHeight * 0.5;
-        return row.TransformToAncestor(OrganizeGrid!).Transform(new Point(0, halfH)).Y - halfH;
+        SyncClassifyGroupedRowsInPlace();
+        AnimateVisibleRows(before, 280);
     }
 
     private List<OrganizeNode> BuildInPlaceProgressiveOrder(bool includeKeepHeader)
@@ -1084,29 +640,6 @@ public partial class MainWindow
         }
     }
 
-    private static Brush GetCachedOpaqueSlideBrush(string accentHex, bool isDark)
-    {
-        string cacheKey = (isDark ? "D:" : "L:") + (accentHex ?? "");
-        return _opaqueSlideBrushCache.GetOrAdd(cacheKey, _ =>
-        {
-            Color bg = isDark ? Color.FromRgb(0x16, 0x19, 0x20) : Color.FromRgb(0xFF, 0xFF, 0xFF);
-            Color accent = Color.FromRgb(0xFF, 0x5A, 0x1F);
-            try
-            {
-                if (ColorConverter.ConvertFromString(accentHex) is Color c) accent = c;
-            }
-            catch { }
-
-            double alpha = isDark ? 0.16 : 0.08;
-            byte r = (byte)(bg.R * (1 - alpha) + accent.R * alpha);
-            byte g = (byte)(bg.G * (1 - alpha) + accent.G * alpha);
-            byte b = (byte)(bg.B * (1 - alpha) + accent.B * alpha);
-            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
-            brush.Freeze();
-            return brush;
-        });
-    }
-
     private OrganizeNode EnsureOrCreateGroupHeaderNode(string groupKey, IReadOnlyList<ClassifyCategoryRule> cats)
     {
         if (_classifyGroupHeaders.TryGetValue(groupKey, out var existing))
@@ -1212,63 +745,9 @@ public partial class MainWindow
         if (nowCollapsed) _classifyCollapsedGroups.Add(groupId);
         else _classifyCollapsedGroups.Remove(groupId);
 
-        if (!CanAnimate)
-        {
-            SyncClassifyGroupedRowsInPlace();
-            SaveActiveDriveToCache();
-            PersistCollapsedGroupsAsync();
-            return;
-        }
-
-        var liveTopY = SnapshotVisibleRowVisualTops(clearTransformsAfterSnapshot: true);
-        double gridH = Math.Max(360, OrganizeGrid.ActualHeight > 0 ? OrganizeGrid.ActualHeight : 560);
-        var desired = BuildInPlaceProgressiveOrder(_classifyKeepHeaderVisible);
-
-        _classifyAnimInFlight = true;
-        try
-        {
-            ApplyMinimalCollectionDiff(_organizeRows, desired);
-            RefreshAllSortHeaderNodes();
-            OrganizeGrid.UpdateLayout();
-
-            var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-            for (int i = 0; i < _organizeRows.Count; i++)
-            {
-                var rowNode = _organizeRows[i];
-                if (OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow row || !row.IsVisible)
-                    continue;
-
-                if (liveTopY.TryGetValue(rowNode, out double prevY))
-                {
-                    double afterY = MeasureRowLayoutTop(row);
-                    double dy = Math.Clamp(prevY - afterY, -gridH, gridH);
-                    if (Math.Abs(dy) <= 0.8) continue;
-
-                    int epoch = NextMotionEpoch(row);
-                    var (tr, _) = EnsureCompositeTransform(row);
-                    tr.Y = dy;
-                    var slide = new DoubleAnimation(dy, 0.0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut };
-                    slide.Completed += (_, _) => { if (IsMotionEpoch(row, epoch)) ResetRowMotionTransform(row); };
-                    tr.BeginAnimation(TranslateTransform.YProperty, slide);
-                }
-                else if (!nowCollapsed)
-                {
-                    int epoch = NextMotionEpoch(row);
-                    var (tr, _) = EnsureCompositeTransform(row);
-                    tr.Y = -8.0;
-                    row.Opacity = 0.0;
-                    var aY = new DoubleAnimation(-8.0, 0.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut };
-                    var aO = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut };
-                    aO.Completed += (_, _) => { if (IsMotionEpoch(row, epoch)) ResetRowMotionTransform(row); };
-                    tr.BeginAnimation(TranslateTransform.YProperty, aY);
-                    row.BeginAnimation(OpacityProperty, aO);
-                }
-            }
-        }
-        finally
-        {
-            _classifyAnimInFlight = false;
-        }
+        var before = CaptureVisibleRows();
+        SyncClassifyGroupedRowsInPlace();
+        AnimateVisibleRows(before, nowCollapsed ? 145 : 180);
 
         SaveActiveDriveToCache();
         PersistCollapsedGroupsAsync();
@@ -1381,9 +860,7 @@ public partial class MainWindow
     private void ExitClassifySortMode(bool clearState)
     {
         _classifySortActive = false;
-        _classifyAnimInFlight = false;
         _classifyKeepHeaderVisible = false;
-        _sortFlyZIndex = 100;
 
         foreach (var hdr in _classifyGroupHeaders.Values)
             _organizeRows.Remove(hdr);
@@ -1393,7 +870,6 @@ public partial class MainWindow
         _classifySettledIds.Clear();
         _classifyOriginalOrder.Clear();
         _classifyExtraKeepNodes.Clear();
-        _activeFlightEndTick.Clear();
 
         foreach (var n in _organizeAll)
         {
