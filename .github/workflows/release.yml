@@ -1,0 +1,41 @@
+name: Release portable Windows build
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag against the main branch and project version
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit must be on main.' }
+          [xml]$project = Get-Content -Raw src/AiDiskCleaner/AiDiskCleaner.csproj
+          $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and project version differ.' }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build, test, package, and verify checksum
+        shell: pwsh
+        run: ./scripts/release.ps1 -OutDir dist/release
+      - name: Publish verified portable package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "dist/release/AiDiskCleaner-$tag-win-x64-portable.zip"
+          gh release create $tag $zip dist/release/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --notes-from-tag --title "大扫货 $tag"

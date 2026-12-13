@@ -368,26 +368,9 @@ public partial class MainWindow : Window
         var ct = startupCts.Token;
 
         var cacheTask = Task.Run(() => OrganizeTreeCache.TryLoad(key, out _));
-        System.Diagnostics.Stopwatch ringWatch;
 
         try
         {
-            if (CanAnimate && !_scanning && _root == null)
-            {
-                ShowOrganizeState(OrganizeStateKind.None);
-                _organizeRows.Clear();
-                PrepareMechaAssemblyVisuals();
-                // Phase 1：除顶栏不动外，左侧导航、盘符切片、1px 中轴焊接线、圆环底框精密装入（~0.4s 启动，0.84s 焊接完成）
-                await PlayMechaAssemblyChassisPhaseAsync(ct);
-                // Phase 2：核心圆环 0% → 100% 旋转充能生长（5.35s，与 Phase 1 + Phase 3 合计 ~6.8s）
-                ringWatch = System.Diagnostics.Stopwatch.StartNew();
-                BeginRadialScanGrowthChoreographed(growMs: 5350);
-            }
-            else
-            {
-                ringWatch = System.Diagnostics.Stopwatch.StartNew();
-            }
-
             var cachedRoot = await cacheTask;
             string curKey = NormalizeDriveKey(DriveBox?.SelectedItem?.ToString());
             if (!ct.IsCancellationRequested && cachedRoot != null
@@ -400,16 +383,8 @@ public partial class MainWindow : Window
                 UpdateVolumeInfo();
                 UpdateAiReportButton();
                 RefreshDriveCards();
-                SetStatus($"{key} 机甲自检扫描中…");
-
-                await RebuildOrganizeWithScanChoreographyAsync(
-                    cachedRoot,
-                    gen,
-                    ringWatch,
-                    ringGrowMs: 5350,
-                    alreadyChoreographedRing: true,
-                    playMechaOutroButtons: true,
-                    ct);
+                SetStatus(Loc.Scanning);
+                await RebuildOrganizeAsync(cachedRoot, gen, preserveChecks: false, ct);
 
                 if (ct.IsCancellationRequested || gen != _scanGeneration
                     || !string.Equals(_activeDriveKey, key, StringComparison.OrdinalIgnoreCase))
@@ -418,12 +393,9 @@ public partial class MainWindow : Window
                 bool restoredClassify = await TryRestorePersistedVirtualClassifyAsync(cachedRoot, gen, key);
                 if (ct.IsCancellationRequested || gen != _scanGeneration) return;
                 UpdateAiReportButton();
-                RefreshDockedReportPlaceholder();
                 SaveActiveDriveToCache();
                 RefreshDriveCards();
-                SetStatus(restoredClassify
-                    ? $"{key} 已恢复软件内彩色分类视图，后台静默校准中"
-                    : $"{key} 已就绪，后台静默校准中");
+                SetStatus($"{key} 已就绪");
                 if (!_agentBusy)
                     _ = RunScanCoreAsync(silentRefresh: true);
                 StartStartupPreloadQueueAsync();
@@ -432,7 +404,6 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            RestoreMechaAssemblyVisualsImmediate();
             return;
         }
         finally
@@ -443,7 +414,6 @@ public partial class MainWindow : Window
         }
 
         // 无本地快照（首次打开）：平滑转入真实扫盘，保留机甲装配按钮待扫完弹出
-        RestoreMechaAssemblyVisualsImmediate();
         if (!ct.IsCancellationRequested && !_scanning && !_loadingDrive && _root == null)
             RunScan();
     }
@@ -515,28 +485,6 @@ public partial class MainWindow : Window
             AiReportBtn.ToolTip = Loc.AiReportBtnTip;
             System.Windows.Automation.AutomationProperties.SetName(AiReportBtn, Loc.AiReportBtn);
             UpdateAiReportButton();
-        }
-        if (OrganizeReportHeaderTitle != null) OrganizeReportHeaderTitle.Text = Loc.AiReportTitle;
-        if (OrganizeReportExpandBtn != null) OrganizeReportExpandBtn.Content = Loc.AiReportExpandModal;
-        if (OrganizeReportCloseBtn != null)
-        {
-            OrganizeReportCloseBtn.ToolTip = Loc.AiReportCollapsePanel;
-            System.Windows.Automation.AutomationProperties.SetName(OrganizeReportCloseBtn, Loc.AiReportCollapsePanel);
-        }
-        if (_lastAgentReport != null)
-        {
-            _dockedReportRenderedFor = null;
-            if (OrganizeReportPanel?.Visibility == Visibility.Visible && OrganizeReportContent != null)
-            {
-                PopulateReportPanel(OrganizeReportContent, _lastAgentReport, isDocked: true, animate: false);
-                _dockedReportRenderedFor = _lastAgentReport;
-            }
-            if (ReportBody?.Visibility == Visibility.Visible)
-                PopulateReportPanel(ReportContent, _lastAgentReport, isDocked: false, animate: false);
-        }
-        else
-        {
-            RefreshDockedReportPlaceholder();
         }
         // 底部「全选」是单个切换按钮：文字恒为 Loc.SelectAll，状态（幽灵 / 主按钮、
         // 提示、可访问名称、可用性）统一由 ApplySelectAllButton 维护，ApplyUi 之后
@@ -616,7 +564,7 @@ public partial class MainWindow : Window
         if (AboutVersionBadge != null)
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            AboutVersionBadge.Text = "v" + (ver != null ? ver.ToString(3) : "4.1.0");
+            AboutVersionBadge.Text = "v" + (ver != null ? ver.ToString(3) : "4.2.0");
         }
         if (AboutQqLabel != null) AboutQqLabel.Text = Loc.IsEn ? "Author QQ" : "联系 QQ";
         if (AboutQqCopyBtn != null) AboutQqCopyBtn.Content = Loc.IsEn ? "Copy" : "复制";
@@ -740,6 +688,7 @@ public partial class MainWindow : Window
         CancelQuietly(_aiConfigCts);
         CancelQuietly(_preloadCts);
         CancelQuietly(_classifyCts);
+        CancelQuietly(_agentCts);
         // 整理页已无批量/自动识别任务：模型请求只由用户对单项发起，走逐项取消按钮
         // 标记「正在取消」：按钮立刻变成不可再点，并给出反馈，不等任务真正退出。
         _work.RequestCancel();
@@ -755,11 +704,12 @@ public partial class MainWindow : Window
     private void UpdateStopButton()
     {
         if (StopButton == null) return;
-        bool canStop = _work.Busy;
+        bool canStop = _work.Busy || _agentBusy || _scanning;
         StopButton.Visibility = canStop ? Visibility.Visible : Visibility.Collapsed;
-        StopButton.IsEnabled = _work.CanStop;
+        StopButton.IsEnabled = _work.CanStop || _agentBusy || _scanning;
         StopButton.Content = _work.CancelRequested && canStop ? Loc.Canceling : Loc.Stop;
-        ScanButton.IsEnabled = !_scanning && !_loadingDrive;
+        ScanButton.Visibility = canStop ? Visibility.Collapsed : Visibility.Visible;
+        ScanButton.IsEnabled = !_scanning && !_loadingDrive && !_agentBusy;
     }
 
     private void Work_Changed(object? sender, EventArgs e)
@@ -785,6 +735,8 @@ public partial class MainWindow : Window
         string activeScanDrive = DriveBox.SelectedItem.ToString()!;
         if (!silentRefresh)
         {
+            _organizeSkipped = 0;
+            _analysisUsage = null;
             _scanQuality = null;
             _allFiles = new();
             _report = null;
@@ -794,7 +746,6 @@ public partial class MainWindow : Window
             _dupIncomplete = 0;
             _layerGeneration++;
             ClearCleanLayers();
-            _organizeRows.Clear();
             CleanPageTitle.Text = Loc.PagePurposeTitle;
             CleanPageSub.Text = "";
             CleanSummarySub.Text = "";
@@ -802,9 +753,8 @@ public partial class MainWindow : Window
             UpdateSelectionUi();
             ShowOrganizeState(OrganizeStateKind.None);
             CancelStartupChoreographyAndFlush();
-            BeginRadialScanGrowth();
+            ShowScanProgress(0, 0, "");
         }
-        var scanChoreoWatch = System.Diagnostics.Stopwatch.StartNew();
         ScanButton.IsEnabled = false;
         _scanStart = DateTime.Now;
         using var scanOp = StartOperation(ref _scanCts, "Scan");
@@ -827,7 +777,6 @@ public partial class MainWindow : Window
         else
         {
             SetStatus(Loc.Scanning);
-            SetTopScanBeam(false);
             HideCleanProgress();
         }
 
@@ -856,7 +805,7 @@ public partial class MainWindow : Window
                     SetStatus(_scanUsedFallback
                         ? Loc.ScanFallbackProgress(shownPct, p.CurrentDirectory, p.FileCount, _scanFallbackReason)
                         : Loc.ScanPct(shownPct));
-                    UpdateRadialScanGrowth(shownPct, p.FileCount);
+                    ShowScanProgress(shownPct, p.FileCount, p.CurrentDirectory);
                 }
                 if (cleanVisible)
                 {
@@ -869,7 +818,7 @@ public partial class MainWindow : Window
             else if (!silentRefresh)
             {
                 SetStatus(Loc.ScanCount(p.FileCount));
-                UpdateRadialScanGrowth(-1, p.FileCount);
+                ShowScanProgress(-1, p.FileCount, p.CurrentDirectory);
             }
         });
 
@@ -897,7 +846,7 @@ public partial class MainWindow : Window
             var scrollPos = silentRefresh ? (FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0) : 0;
 
             _ = Task.Run(() => OrganizeTreeCache.Save(outcome.Root, ct), ct);
-            if (silentRefresh && (_agentBusy || _classifySortActive || _classifyHasAiPlan))
+            if (silentRefresh && (_agentBusy || _classifyHasAiPlan))
             {
                 // 用户已在看或正在跑 AI 分析：静默校准只落盘快照，绝不打断正在展示的 AI 报告与颜色分组
                 SetTopScanBeam(false);
@@ -908,10 +857,7 @@ public partial class MainWindow : Window
             if (!silentRefresh)
             {
                 _root = outcome.Root;
-                await RebuildOrganizeWithScanChoreographyAsync(
-                    outcome.Root, myGeneration, scanChoreoWatch,
-                    ringGrowMs: 5200, alreadyChoreographedRing: false,
-                    playMechaOutroButtons: false, ct);
+                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: false, ct);
             }
             else
             {
@@ -923,7 +869,6 @@ public partial class MainWindow : Window
                 FindScrollViewer(OrganizeGrid)?.ScrollToVerticalOffset(scrollPos);
 
             UpdateAiReportButton();
-            RefreshDockedReportPlaceholder();
             SaveActiveDriveToCache();
             StartStartupPreloadQueueAsync();
             SetTopScanBeam(false);
@@ -934,7 +879,6 @@ public partial class MainWindow : Window
         {
             if (myGeneration != _scanGeneration) return;
             SetTopScanBeam(false);
-            CompleteRadialScanGrowth();
             HideCleanProgress();
             SetStatus(Loc.Aborted);
             if (_organizeRows.Count == 0)
@@ -945,7 +889,6 @@ public partial class MainWindow : Window
         {
             if (myGeneration != _scanGeneration) return;
             SetTopScanBeam(false);
-            CompleteRadialScanGrowth();
             HideCleanProgress();
             string userMsg = AppLog.Record("Scan", ex, "scan failed");
             if (!silentRefresh)
@@ -961,7 +904,6 @@ public partial class MainWindow : Window
             if (myGeneration == _scanGeneration)
             {
                 _scanning = false;
-                CompleteRadialScanGrowth();
                 UpdateAiReportButton();
                 UpdateStopButton();
                 ScanProgressPanel.Visibility = Visibility.Collapsed;
@@ -987,12 +929,13 @@ public partial class MainWindow : Window
             await RebuildOrganizeAsync(root, _scanGeneration, preserveChecks: true, _preloadCts?.Token ?? default);
         if (generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
         UpdateAiReportButton();
-        RefreshDockedReportPlaceholder();
-        if (!_agentBusy && !_classifySortActive && !_classifyHasAiPlan)
+        if (!_agentBusy && !_classifyHasAiPlan)
             OnScanCompletedRefreshClassify();
 
         UpdateVolumeInfo();
         _scanElapsed = (DateTime.Now - _scanStart).TotalSeconds;
+        _classifyView.ScannedAt = DateTime.Now;
+        RefreshScanStamp();
         ShowScanQuality();
         SetStatus(_scanUsedFallback ? Loc.ScanDoneFallback : Loc.ScanDone);
         perf.Flush();
@@ -1285,12 +1228,11 @@ public partial class MainWindow : Window
         _driveInfoMemo.TryGetValue(NormalizeDriveKey(name), out var info);
         _volumeTotal = info.Total;
         _volumeUsed = Math.Max(0, info.Total - info.Free);
-        if (TitleDriveSub != null) TitleDriveSub.Text = " · " + name.TrimEnd(Path.DirectorySeparatorChar);
-        if (VolumeText != null)
-            VolumeText.Text = info.Total == 0 ? "" : Loc.Volume(FileEntry.FormatSize(info.Total),
-                FileEntry.FormatSize(_volumeUsed), 100.0 * _volumeUsed / info.Total, FileEntry.FormatSize(info.Free));
+        TitleDriveSub.Text = Loc.IsEn ? "   Disk Cleanup" : "   磁盘清理";
+        VolumeText.Text = info.Total == 0 ? "" : $"{(Loc.IsEn ? "Used" : "已用")} {FileEntry.FormatSize(_volumeUsed)} / {FileEntry.FormatSize(info.Total)}";
+        DiskFreeText.Text = info.Total == 0 ? "" : $"{(Loc.IsEn ? "Free" : "可用")} {FileEntry.FormatSize(info.Free)}";
+        DiskUsage.Value = info.Total > 0 ? 100.0 * _volumeUsed / info.Total : 0;
         RefreshDriveCards();
-        RenderStorageBreakdown();
     }
 
     private void MinButton_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -1302,8 +1244,6 @@ public partial class MainWindow : Window
 
     private void ScanButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Content: UIElement icon })
-            AnimateSpinIconOnce(icon, 480);
         InvalidateDriveCache(DriveBox.SelectedItem?.ToString());
         RunScan();
     }
@@ -1485,8 +1425,8 @@ public partial class MainWindow : Window
         if (AdminAdviceBody != null) AdminAdviceBody.Visibility = adminAdvice ? Visibility.Visible : Visibility.Collapsed;
         SelectionBody.Visibility = selection ? Visibility.Visible : Visibility.Collapsed;
         RuleSelectBody.Visibility = ruleSelect ? Visibility.Visible : Visibility.Collapsed;
-        ReportBody.Visibility = Visibility.Collapsed;
-        // 报告弹层会把卡片加宽；普通弹层回到默认尺寸。
+        FolderPreviewBody.Visibility = Visibility.Collapsed;
+        FolderPreviewList.ItemsSource = null;
         DialogCard.Width = 520;
         DialogCard.MaxHeight = 680;
         if (ProvEditBackBtn != null) ProvEditBackBtn.Visibility = Visibility.Collapsed;
@@ -1509,75 +1449,16 @@ public partial class MainWindow : Window
         ShowOverlay();
     }
 
-    /// <summary>
-    /// 弹层淡入淡出的代次。每次开/关都 +1，
-    /// 这样上一次淡出挂在 <c>Completed</c> 上的 Collapse **不会**把刚打开的弹层收掉
-    /// （以前没有这个守卫：淡出还没结束时再打开弹层，旧回调会把新弹层隐藏掉）。
-    /// </summary>
-    private int _overlayEpoch;
-
     void ShowOverlay()
     {
-        _overlayEpoch++;
-        int epoch = _overlayEpoch;
-
-        Overlay.BeginAnimation(OpacityProperty, null);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-        DialogTranslate.BeginAnimation(TranslateTransform.YProperty, null);
-
         if (ProvEditBackBtn != null && ProvEditBody.Visibility != Visibility.Visible)
             ProvEditBackBtn.Visibility = Visibility.Collapsed;
 
         OverlayRoot.Visibility = Visibility.Visible;
 
-        if (!CanAnimate)
-        {
-            Overlay.Opacity = 1;
-            DialogScale.ScaleX = 1;
-            DialogScale.ScaleY = 1;
-            DialogTranslate.Y = 0;
-            DialogCard.Focus();
-            return;
-        }
-
-        // **只让遮罩做不透明度动画**。卡片保持完全不透明：
-        // 以前动画加在包含卡片的父容器上，WPF 的 Opacity 会乘到子元素，
-        // 于是弹层内容在动画期间是半透明的，后面的列表直接透出来。
-        Overlay.Opacity = 0;
-        DialogScale.ScaleX = 0.95;
-        DialogScale.ScaleY = 0.95;
-        DialogTranslate.Y = 14;
-
-        var cubic = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var spring = new BackEase { Amplitude = 0.22, EasingMode = EasingMode.EaseOut };
-
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = cubic };
-        fade.Completed += (_, _) =>
-        {
-            if (epoch != _overlayEpoch) return;
-            Overlay.BeginAnimation(OpacityProperty, null);
-            Overlay.Opacity = 1;   // 动画结束后落回确定值，避免留下动画时钟
-        };
-        Overlay.BeginAnimation(OpacityProperty, fade);
-
-        var growX = new DoubleAnimation(0.95, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = spring };
-        var growY = growX.Clone();
-        var slideY = new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = cubic };
-        slideY.Completed += (_, _) =>
-        {
-            if (epoch != _overlayEpoch) return;
-            DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            DialogTranslate.BeginAnimation(TranslateTransform.YProperty, null);
-            DialogScale.ScaleX = 1;
-            DialogScale.ScaleY = 1;
-            DialogTranslate.Y = 0;
-        };
-        DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, growX);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, growY);
-        DialogTranslate.BeginAnimation(TranslateTransform.YProperty, slideY);
-
+        Overlay.Opacity = 1;
+        DialogScale.ScaleX = DialogScale.ScaleY = 1;
+        DialogTranslate.Y = 0;
         // 遮罩挡住了鼠标，但键盘焦点默认还留在下面的列表上（Tab/方向键会误操作底层）。
         // 把焦点移进对话框，键盘操作就落在弹层内。
         DialogCard.Focus();
@@ -1586,6 +1467,13 @@ public partial class MainWindow : Window
     void HideOverlay()
     {
         CancelConfirmReminder();
+        _confirmYes = null;
+        if (FolderPreviewBody.Visibility == Visibility.Visible)
+        {
+            FolderPreviewBody.Visibility = Visibility.Collapsed;
+            FolderPreviewList.ItemsSource = null;
+            ConfirmYesBtn.IsEnabled = true;
+        }
         SaveAiFields();
         // 确认 / 取消按钮的文案是「按弹层定的」，关掉时恢复默认，
         // 免得下一次 AskConfirm 顶着上一次的「确认勾选这些」。
@@ -1605,56 +1493,10 @@ public partial class MainWindow : Window
         SetKeyRevealed(false);
         if (ProvEditBackBtn != null) ProvEditBackBtn.Visibility = Visibility.Collapsed;
         DialogClose.Content = Loc.Close;
-        if (ReportBody.Visibility == Visibility.Visible)
-        {
-            // 报告弹层是加宽过的，关掉时恢复默认尺寸，避免下次设置弹层也变宽
-            ReportBody.Visibility = Visibility.Collapsed;
-            DialogCard.Width = 520;
-            DialogCard.MaxHeight = 680;
-        }
 
-        int epoch = ++_overlayEpoch;
-        Overlay.BeginAnimation(OpacityProperty, null);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-        DialogTranslate.BeginAnimation(TranslateTransform.YProperty, null);
-
-        if (!CanAnimate)
-        {
-            if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
-            Overlay.Opacity = 0;
-            OverlayRoot.Visibility = Visibility.Collapsed;
-            DialogScale.ScaleX = 0.96;
-            DialogScale.ScaleY = 0.96;
-            DialogTranslate.Y = 12;
-            return;
-        }
-
-        var cubic = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var fade = new DoubleAnimation(Overlay.Opacity, 0, TimeSpan.FromMilliseconds(130)) { EasingFunction = cubic };
-        var shrinkX = new DoubleAnimation(DialogScale.ScaleX, 0.97, TimeSpan.FromMilliseconds(130)) { EasingFunction = cubic };
-        var shrinkY = shrinkX.Clone();
-        var slideOut = new DoubleAnimation(DialogTranslate.Y, 8, TimeSpan.FromMilliseconds(130)) { EasingFunction = cubic };
-
-        fade.Completed += (_, _) =>
-        {
-            // 只有「还是同一次关闭」才允许收起来；否则说明期间又打开过，绝不能隐藏。
-            if (epoch != _overlayEpoch) return;
-            Overlay.BeginAnimation(OpacityProperty, null);
-            DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            DialogTranslate.BeginAnimation(TranslateTransform.YProperty, null);
-            if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
-            Overlay.Opacity = 0;
-            OverlayRoot.Visibility = Visibility.Collapsed;
-            DialogScale.ScaleX = 0.96;
-            DialogScale.ScaleY = 0.96;
-            DialogTranslate.Y = 12;
-        };
-        Overlay.BeginAnimation(OpacityProperty, fade);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleXProperty, shrinkX);
-        DialogScale.BeginAnimation(ScaleTransform.ScaleYProperty, shrinkY);
-        DialogTranslate.BeginAnimation(TranslateTransform.YProperty, slideOut);
+        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
+        Overlay.Opacity = 0;
+        OverlayRoot.Visibility = Visibility.Collapsed;
     }
 
     public void ShowCrash(string text) => ShowAlert(Loc.AppName, text);
@@ -1765,7 +1607,6 @@ public partial class MainWindow : Window
         var next = App.Settings.Theme == AppTheme.Dark ? AppTheme.Light : AppTheme.Dark;
         if (next == App.Settings.Theme) return;
         App.SaveTheme(next);
-        AnimateThemeSwitchFeedback();
     }
 
     private void ThemeChoice_Click(object sender, RoutedEventArgs e)
@@ -1774,7 +1615,6 @@ public partial class MainWindow : Window
         var next = tag == "Light" ? AppTheme.Light : AppTheme.Dark;
         if (next == App.Settings.Theme) return;
         App.SaveTheme(next);
-        AnimateThemeSwitchFeedback();
     }
 
     public void ApplyThemeRefresh()
@@ -1797,25 +1637,8 @@ public partial class MainWindow : Window
         RefreshBgPreloadTheme();
         RefreshDriveCards();
         UpdateVolumeInfo();
-        UpdateRadialCenterText();
         UpdateAiLamp();
         UpdateAiActiveStrip();
-        RefreshClassifySortColorsForTheme();
-        if (_lastAgentReport != null)
-        {
-            _dockedReportRenderedFor = null;
-            if (OrganizeReportPanel?.Visibility == Visibility.Visible && OrganizeReportContent != null)
-            {
-                PopulateReportPanel(OrganizeReportContent, _lastAgentReport, isDocked: true, animate: false);
-                _dockedReportRenderedFor = _lastAgentReport;
-            }
-            if (ReportBody?.Visibility == Visibility.Visible)
-                PopulateReportPanel(ReportContent, _lastAgentReport, isDocked: false, animate: false);
-        }
-        else
-        {
-            RefreshDockedReportPlaceholder();
-        }
         if (ScanDetailsBody?.Visibility == Visibility.Visible)
             PopulateScanDetailsPanel();
     }
@@ -2217,7 +2040,6 @@ public partial class MainWindow : Window
             AiLampText.Text = p.ModelLabel;
             AiLampButton.ToolTip = Loc.AiLampOkTip(p.Name, p.ModelLabel);
         }
-        if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
     }
 
     /// <summary>点顶栏的灯直接进设置：用户不需要先找齿轮。</summary>
@@ -2847,7 +2669,6 @@ public partial class MainWindow : Window
         MarkTab(TabCleanBtn, true);
         if (TabCleanIndicator != null)
             TabCleanIndicator.Visibility = Visibility.Visible;
-        RefreshOrganizeClassifyShortcutBar();
         UpdateScanStateLine();
     }
 
@@ -3930,12 +3751,29 @@ public partial class MainWindow : Window
         if (ScanDetailsContent == null) return;
         ScanDetailsContent.Children.Clear();
 
+        ScanDetailsBody.ScrollToTop();
         var q = _scanQuality;
+        if (_organizeSkipped > 0 || _analysisUsage != null)
+        {
+            var summary = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+            bool hasSummaryRows = false;
+            if (_organizeSkipped > 0)
+                AddScanKvRow(summary, ref hasSummaryRows, Loc.IsEn ? "Skipped folders" : "目录树跳过",
+                    Loc.IsEn ? $"{_organizeSkipped:N0} inaccessible or missing" : $"{_organizeSkipped:N0} 个目录权限不足或未扫描到", "TextDim");
+            if (_analysisUsage is { } usage)
+            {
+                AddScanKvRow(summary, ref hasSummaryRows, Loc.IsEn ? "Last AI analysis" : "最近一次 AI 分析",
+                    Loc.IsEn ? $"{usage.Total:N0} Token · {usage.Requests:N0} requests" : $"{usage.Total:N0} Token · {usage.Requests:N0} 次请求", "BrandAccent");
+                AddScanKvRow(summary, ref hasSummaryRows, Loc.IsEn ? "Input / Output" : "输入 / 输出",
+                    $"{usage.Input:N0} / {usage.Output:N0} Token", "TextDim");
+            }
+            ScanDetailsContent.Children.Add(summary);
+        }
         if (q == null)
         {
             ScanDetailsContent.Children.Add(new TextBlock
             {
-                Text = Loc.NoScanYet,
+                Text = _root == null ? Loc.NoScanYet : (Loc.IsEn ? "Cached directory snapshot" : "当前为缓存目录快照"),
                 FontSize = 12.5,
                 Foreground = ThemeService.Brush("TextMuted"),
                 HorizontalAlignment = HorizontalAlignment.Center,

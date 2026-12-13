@@ -107,77 +107,11 @@
               </Trigger>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1.08" Duration="0:0:0.11">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1.08" Duration="0:0:0.11">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="box" Property="Background" Value="{DynamicResource BrandAccent}"/>
                 <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
                 <Setter TargetName="checkMark" Property="Visibility" Value="Visible"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleX"
-                                       From="0.82" To="1" Duration="0:0:0.22">
-                        <DoubleAnimation.EasingFunction>
-                          <BackEase Amplitude="0.44" EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleY"
-                                       From="0.82" To="1" Duration="0:0:0.22">
-                        <DoubleAnimation.EasingFunction>
-                          <BackEase Amplitude="0.44" EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="checkScale" Storyboard.TargetProperty="ScaleX"
-                                       From="0.35" To="1" Duration="0:0:0.19">
-                        <DoubleAnimation.EasingFunction>
-                          <BackEase Amplitude="0.38" EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="checkScale" Storyboard.TargetProperty="ScaleY"
-                                       From="0.35" To="1" Duration="0:0:0.19">
-                        <DoubleAnimation.EasingFunction>
-                          <BackEase Amplitude="0.38" EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
               </Trigger>
               <Trigger Property="IsChecked" Value="{x:Null}">
                 <Setter TargetName="box" Property="Background" Value="{DynamicResource BrandAccent}"/>
@@ -218,72 +152,8 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource BrandAccentHover}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1.025" Duration="0:0:0.13">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1.025" Duration="0:0:0.13">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.14">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.14">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.96" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.96" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.13">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.13">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.34"/>
@@ -322,34 +192,6 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.91" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.91" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Accent}"/>
@@ -795,73 +637,9 @@
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource BrandAccentHover}"/>
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BrandAccentHover}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1.015" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1.015" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.13">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.13">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Opacity" Value="0.9"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.97" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.97" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.4"/>
@@ -907,26 +685,6 @@
                 <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.88" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.88" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.10"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.10"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -949,26 +707,6 @@
                 <Setter Property="Foreground" Value="{DynamicResource CloseHoverFg}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.88" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.88" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.10"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.10"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -998,76 +736,6 @@
           </ControlTemplate>
         </Setter.Value>
       </Setter>
-    </Style>
-    <!-- 标题、目录和分类使用同一折叠入口。引导线沿箭头中心向下延伸。 -->
-    <Style TargetType="Expander" x:Key="ReportFolderFold">
-      <Setter Property="IsExpanded" Value="False"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
-      <Setter Property="Padding" Value="6,0,8,0"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Expander">
-            <StackPanel SnapsToDevicePixels="True">
-              <ToggleButton x:Name="FoldToggle" Cursor="Hand" HorizontalContentAlignment="Stretch"
-                            Content="{TemplateBinding Header}" Padding="{TemplateBinding Padding}"
-                            Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
-                            AutomationProperties.Name="{TemplateBinding AutomationProperties.Name}"
-                            IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                <ToggleButton.Template>
-                  <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="FoldBg" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5">
-                      <DockPanel>
-                        <Path x:Name="FoldArrow" Width="6" Height="9" Margin="4,0,7,0" Stretch="Fill"
-                              Data="{StaticResource IconChevronRight}" Fill="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
-                        <ContentPresenter VerticalAlignment="Center"/>
-                      </DockPanel>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                      <Trigger Property="IsChecked" Value="True">
-                        <Setter TargetName="FoldArrow" Property="Data" Value="{StaticResource IconChevronDown}"/>
-                        <Setter TargetName="FoldArrow" Property="Width" Value="9"/>
-                        <Setter TargetName="FoldArrow" Property="Height" Value="6"/>
-                        <Setter TargetName="FoldArrow" Property="Margin" Value="2.5,0,5.5,0"/>
-                      </Trigger>
-                      <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource HoverBg}"/>
-                        <Setter TargetName="FoldArrow" Property="Fill" Value="{DynamicResource BrandAccent}"/>
-                      </Trigger>
-                      <Trigger Property="IsKeyboardFocused" Value="True">
-                        <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
-                        <Setter TargetName="FoldArrow" Property="Fill" Value="{DynamicResource BrandAccent}"/>
-                      </Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>
-                </ToggleButton.Template>
-              </ToggleButton>
-              <Border x:Name="FoldBody" Visibility="Collapsed" Margin="13,1,0,3" Padding="6,0,0,0"
-                      BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1,0,0,0">
-                <ContentPresenter/>
-              </Border>
-            </StackPanel>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsExpanded" Value="True">
-                <Setter TargetName="FoldBody" Property="Visibility" Value="Visible"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="FoldToggle" Property="Opacity" Value="0.55"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="Expander" x:Key="ReportSectionFold" BasedOn="{StaticResource ReportFolderFold}">
-      <Setter Property="Margin" Value="0,0,0,6"/>
-      <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
-      <Style.Triggers>
-        <Trigger Property="IsExpanded" Value="True">
-          <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
-          <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
-        </Trigger>
-      </Style.Triggers>
     </Style>
 
     <!-- 文字链接式入口：不占一整排按钮，但保留键盘焦点 -->
@@ -1228,34 +896,6 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.97" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.97" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.45"/>
@@ -1325,34 +965,6 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.97" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.97" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -1430,34 +1042,6 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="0.95" Duration="0:0:0.06"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="0.95" Duration="0:0:0.06"/>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
-                                       To="1" Duration="0:0:0.12">
-                        <DoubleAnimation.EasingFunction>
-                          <CubicEase EasingMode="EaseOut"/>
-                        </DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
@@ -1771,24 +1355,51 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="WorkButton" TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                    BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}" CornerRadius="5">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource HoverBg}"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource SelectBg}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="SideFilter" TargetType="Button" BasedOn="{StaticResource WorkButton}">
+      <Setter Property="Height" Value="40"/><Setter Property="Margin" Value="0,2"/>
+      <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style x:Key="ToolLabel" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <Style x:Key="SubLine" TargetType="TextBlock" BasedOn="{StaticResource ToolLabel}">
+      <Setter Property="FontSize" Value="11.5"/><Setter Property="Margin" Value="0,2,0,0"/>
+      <Style.Triggers><DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=DataGrid}}" Value="compact"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+    </Style>
   </Window.Resources>
 
   <Grid>
   <DockPanel x:Name="AppRootDock">
-    <!-- 顶部 2.5px 亮橙无感扫盘激光进度条（替代厚重弹窗/遮挡横幅） -->
-    <Grid x:Name="TopScanBeamHost" DockPanel.Dock="Top" Height="2.5" Background="Transparent" ClipToBounds="True">
-      <Border x:Name="TopScanBeamBar" HorizontalAlignment="Left" Width="0" Opacity="0"
-              Background="{DynamicResource BrandAccent}" CornerRadius="1.25"/>
-      <Border x:Name="TopScanBeamSweep" Width="260" HorizontalAlignment="Left" Opacity="0"
-              Background="{DynamicResource BrandAccent}" CornerRadius="1.25">
-        <Border.RenderTransform>
-          <TranslateTransform x:Name="TopScanSweepTranslate" X="-260"/>
-        </Border.RenderTransform>
-      </Border>
-    </Grid>
-
     <!-- 顶部极简标题栏（38px，与背景融合无重分隔线）：品牌 + 轻量同步胶囊 + AI灯 + 主题切换 + 设置 + 窗口控制 -->
-    <Border DockPanel.Dock="Top" Height="38" Background="{DynamicResource Bg}" Padding="16,0,8,0">
+    <Border DockPanel.Dock="Top" Height="44" Background="{DynamicResource Bg}" Padding="20,0,8,0">
       <Grid>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/>
@@ -1797,7 +1408,8 @@
         </Grid.ColumnDefinitions>
 
         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBlock x:Name="TitleText" Text="大扫货" Foreground="{DynamicResource TextDim}" FontSize="12.5"
+          <Image Source="Assets/logo-256.png" Width="23" Height="23" Margin="0,0,9,0"/>
+          <TextBlock x:Name="TitleText" Text="大扫货" Foreground="{DynamicResource Text}" FontSize="16"
                      FontWeight="SemiBold" VerticalAlignment="Center"/>
           <TextBlock x:Name="TitleDriveSub" Text="" Foreground="{DynamicResource TextMuted}" FontSize="12"
                      VerticalAlignment="Center"/>
@@ -1819,9 +1431,6 @@
         </Border>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-          <Button x:Name="StopButton" Content="停止" Style="{StaticResource GhostButton}"
-                  Padding="10,3" FontSize="11" Margin="0,0,6,0" IsEnabled="False" Visibility="Collapsed"
-                  Click="StopButton_Click" WindowChrome.IsHitTestVisibleInChrome="True"/>
           <Button x:Name="AdminStatusChip" Style="{StaticResource ChipButton}" Margin="0,0,4,0"
                   Padding="8,3" BorderThickness="1" Click="AdminElevate_Click"
                   WindowChrome.IsHitTestVisibleInChrome="True">
@@ -1857,32 +1466,6 @@
                   Margin="0,0,4,0" Click="SettingsButton_Click"
                   ToolTip="设置" AutomationProperties.Name="打开设置"
                   WindowChrome.IsHitTestVisibleInChrome="True">
-            <Button.Triggers>
-              <EventTrigger RoutedEvent="MouseEnter">
-                <BeginStoryboard>
-                  <Storyboard>
-                    <DoubleAnimation Storyboard.TargetName="SettingsGearRotate" Storyboard.TargetProperty="Angle"
-                                     To="55" Duration="0:0:0.24">
-                      <DoubleAnimation.EasingFunction>
-                        <CubicEase EasingMode="EaseOut"/>
-                      </DoubleAnimation.EasingFunction>
-                    </DoubleAnimation>
-                  </Storyboard>
-                </BeginStoryboard>
-              </EventTrigger>
-              <EventTrigger RoutedEvent="MouseLeave">
-                <BeginStoryboard>
-                  <Storyboard>
-                    <DoubleAnimation Storyboard.TargetName="SettingsGearRotate" Storyboard.TargetProperty="Angle"
-                                     To="0" Duration="0:0:0.22">
-                      <DoubleAnimation.EasingFunction>
-                        <CubicEase EasingMode="EaseOut"/>
-                      </DoubleAnimation.EasingFunction>
-                    </DoubleAnimation>
-                  </Storyboard>
-                </BeginStoryboard>
-              </EventTrigger>
-            </Button.Triggers>
             <Path Data="{StaticResource IconGear}" Fill="{Binding Foreground,
                   RelativeSource={RelativeSource AncestorType=Button}}"
                   Width="14" Height="14" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
@@ -1898,174 +1481,103 @@
       </Grid>
     </Border>
 
-    <Border x:Name="ScanProgressPanel" DockPanel.Dock="Top" Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
-            BorderThickness="0,0,0,1" Padding="20,7" Visibility="Collapsed">
+    <Border DockPanel.Dock="Top" Background="{DynamicResource PanelRight}" Padding="20,14" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Border}">
       <Grid>
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <ProgressBar x:Name="ScanProgressBar" Height="4" Minimum="0" Maximum="100" Value="0"/>
-        <TextBlock x:Name="ScanProgressText" Grid.Column="1" Foreground="{DynamicResource TextDim}" Margin="12,0,0,0"
-                   FontSize="11" VerticalAlignment="Center" Text="正在扫描…"/>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <ScrollViewer x:Name="DriveStrip" MaxWidth="350" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+          <ItemsControl x:Name="DriveCardsList">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Button Tag="{Binding}" Click="DriveCardBtn_Click" Height="36" Margin="0,0,7,0" Padding="11,4" AutomationProperties.Name="{Binding DriveLetter}">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource WorkButton}">
+                      <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+                      <Style.Triggers><DataTrigger Binding="{Binding IsActive}" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/><Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/><Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                      </DataTrigger></Style.Triggers>
+                    </Style>
+                  </Button.Style>
+                  <Button.ToolTip><StackPanel><TextBlock Text="{Binding Title}"/><TextBlock Text="{Binding UsageSummary}"/><TextBlock Text="{Binding FreeText}"/><TextBlock Text="{Binding StatusText}"/></StackPanel></Button.ToolTip>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Path Data="{StaticResource IconDriveOutline}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Stretch="Uniform" Width="16" Height="16" Margin="0,0,7,0"/>
+                    <TextBlock Text="{Binding DriveLetter}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Title}" MaxWidth="72" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                  </StackPanel>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <Grid Grid.Column="1" Margin="16,0,22,0" VerticalAlignment="Center">
+          <Grid MaxWidth="480" HorizontalAlignment="Stretch">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,7"><TextBlock x:Name="DiskFreeText" DockPanel.Dock="Right" Style="{StaticResource ToolLabel}" Margin="8,0,0,0"/><TextBlock x:Name="VolumeText" Style="{StaticResource ToolLabel}"/></DockPanel>
+              <ProgressBar x:Name="DiskUsage" Height="5" Maximum="100" Foreground="{DynamicResource BrandAccent}" Background="{DynamicResource BarTrack}" BorderThickness="0"/>
+            </StackPanel>
+          </Grid>
+        </Grid>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="OrganizeScanDetailsBtn" Style="{StaticResource WorkButton}" Click="ScanDetails_Click" Padding="6,6" Margin="0,0,6,0">
+            <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconInfo}" Fill="{DynamicResource TextDim}" Width="14" Height="14" Stretch="Uniform"/><TextBlock x:Name="ScanStamp" Margin="6,0,0,0" Style="{StaticResource ToolLabel}" Text="扫描信息"/></StackPanel>
+          </Button>
+          <Button x:Name="StopButton" Content="停止" Style="{StaticResource WorkButton}" Foreground="{DynamicResource BrandAccent}" BorderBrush="{DynamicResource BorderStrong}" Height="35" Padding="18,4" Click="StopButton_Click" Visibility="Collapsed"/>
+          <Button x:Name="ScanButton" Height="35" Style="{StaticResource WorkButton}" BorderBrush="{DynamicResource BorderStrong}" Foreground="{DynamicResource Text}" Padding="13,4" Click="ScanButton_Click">
+            <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconRefresh}" Fill="{DynamicResource Text}" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/><TextBlock x:Name="RescanLabel" FontSize="13" Text="重新扫描"/></StackPanel>
+          </Button>
+          <Button x:Name="AiReportBtn" Style="{StaticResource PrimaryButton}" MinWidth="104" Height="35" Padding="13,4" Margin="9,0,0,0" Click="AiReport_Click">
+            <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconAi}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Width="15" Height="15" Stretch="Uniform" Margin="0,0,7,0"/><TextBlock x:Name="AiReportBtnText" Text="AI 分析" FontSize="13"/></StackPanel>
+          </Button>
+        </StackPanel>
       </Grid>
     </Border>
-
+    <Border x:Name="ScanProgressPanel" DockPanel.Dock="Top" Background="{DynamicResource PanelRight}" Padding="20,0,20,12" Visibility="Collapsed">
+      <StackPanel>
+        <DockPanel Margin="0,0,0,6"><TextBlock x:Name="TaskCounters" DockPanel.Dock="Right" Margin="16,0,0,0" Style="{StaticResource ToolLabel}"/><TextBlock x:Name="ScanProgressText" Style="{StaticResource ToolLabel}" Foreground="{DynamicResource Text}"/></DockPanel>
+        <ProgressBar x:Name="ScanProgressBar" Height="4" Maximum="100" Foreground="{DynamicResource BrandAccent}" Background="{DynamicResource BarTrack}" BorderThickness="0"/>
+      </StackPanel>
+    </Border>
+    <Border x:Name="FolderDeleteBarCard" DockPanel.Dock="Bottom" Background="{DynamicResource Bg}" Padding="20,10" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Border}">
+      <DockPanel LastChildFill="False">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock x:Name="SelectionTotal" Style="{StaticResource ToolLabel}" FontSize="13"/>
+          <Border Width="1" Height="15" Background="{DynamicResource BorderStrong}" Margin="18,0"/>
+          <TextBlock x:Name="SelectionBytes" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource Text}"/>
+          <Button x:Name="FolderDeleteClearBtn" Style="{StaticResource WorkButton}" Click="FolderDeleteClear_Click" Margin="12,0,0,0" Content="取消选择" Visibility="Collapsed"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" DataContext="{Binding FolderDelete, RelativeSource={RelativeSource AncestorType=Window}}">
+          <Button Style="{StaticResource WorkButton}" Content="{Binding CancelText}" Click="FolderDeleteCancel_Click" IsEnabled="{Binding CanCancel}" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisible}}"/>
+          <Button x:Name="TreePreview" Style="{StaticResource PrimaryButton}" Content="清理预览" Height="35" MinWidth="118" Padding="12,4" IsEnabled="{Binding CanDelete}" Click="FolderDeletePreview_Click" ToolTip="{Binding SelectedText}"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
     <Grid>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="60"/>
-        <ColumnDefinition Width="*"/>
-      </Grid.ColumnDefinitions>
-
-      <!-- ===== 方案 1 左侧 60px 纯图标极简 Dock（零多余文字） ===== -->
-      <Border x:Name="NavRailPanel" Grid.Column="0" Background="{DynamicResource PanelLeft}"
-              BorderBrush="{DynamicResource Border}" BorderThickness="0,0,1,0" Padding="8,14">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Border x:Name="NavRailPanel" Grid.Column="0" Width="240" Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,1,0" Padding="12,10,0,8">
         <DockPanel>
-          <StackPanel DockPanel.Dock="Top" HorizontalAlignment="Center">
-            <Grid Margin="0,0,0,8">
-              <Border x:Name="TabCleanIndicator" Width="3" Height="20" CornerRadius="1.5"
-                      HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-8,0,0,0"
-                      Background="{DynamicResource BrandAccent}"/>
-              <Button x:Name="TabCleanBtn" Style="{StaticResource NavRailTabButton}" Width="42" Height="40"
-                      Padding="0" Margin="0" HorizontalContentAlignment="Center"
-                      Click="TabClean_Click" ToolTip="清理中心">
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                  <Path Data="{StaticResource IconDriveOutline}" Width="17" Height="17" Stretch="Uniform"
-                        Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                  <TextBlock x:Name="TabCleanText" Text="清理中心" Visibility="Collapsed"/>
-                </StackPanel>
-              </Button>
-            </Grid>
-            <Button x:Name="TabOrganizeBtn" Content="文件夹整理" Style="{StaticResource NavRailTabButton}"
-                    Click="TabOrganize_Click" Visibility="Collapsed"/>
-
-            <Border Width="22" Height="1" Background="{DynamicResource BorderStrong}" Margin="0,2,0,12"/>
+          <StackPanel Visibility="Collapsed" DockPanel.Dock="Top">
+            <Border x:Name="TabCleanIndicator"/><Button x:Name="TabCleanBtn" Click="TabClean_Click"><TextBlock x:Name="TabCleanText"/></Button><Button x:Name="TabOrganizeBtn" Click="TabOrganize_Click"/>
           </StackPanel>
-
-          <Button x:Name="ScanButton" DockPanel.Dock="Bottom" Style="{StaticResource IconButton}"
-                  Width="38" Height="38" HorizontalAlignment="Center" ToolTip="重新扫描"
-                  AutomationProperties.Name="扫描" Click="ScanButton_Click">
-            <Path Data="{StaticResource IconRefresh}" Width="15" Height="15" Stretch="Uniform"
-                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-          </Button>
-
-          <!-- 极简盘符切片按钮（C: / D:，仅留字母，容量与缓存状态在悬停详情中） -->
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <ItemsControl x:Name="DriveCardsList" HorizontalAlignment="Center">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <Button Margin="0,0,0,8" Background="Transparent" BorderThickness="0" Padding="0"
-                          Cursor="Hand" AutomationProperties.Name="{Binding DriveLetter}"
-                          Tag="{Binding}" Click="DriveCardBtn_Click">
-                    <Button.Template>
-                      <ControlTemplate TargetType="Button">
-                        <ContentPresenter/>
-                      </ControlTemplate>
-                    </Button.Template>
-                    <Border Width="40" Height="34" CornerRadius="9" BorderThickness="1"
-                            RenderTransformOrigin="0.5,0.5">
-                      <Border.ToolTip>
-                        <TextBlock>
-                          <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold"/>
-                          <Run Text=" · "/>
-                          <Run Text="{Binding UsageSummary, Mode=OneWay}"/>
-                          <LineBreak/>
-                          <Run Text="{Binding FreeText, Mode=OneWay}"/>
-                          <Run Text=" · "/>
-                          <Run Text="{Binding StatusText, Mode=OneWay}"/>
-                        </TextBlock>
-                      </Border.ToolTip>
-                      <Border.RenderTransform>
-                        <TransformGroup>
-                          <TranslateTransform Y="0"/>
-                          <ScaleTransform ScaleX="1" ScaleY="1"/>
-                        </TransformGroup>
-                      </Border.RenderTransform>
-                      <Border.Style>
-                        <Style TargetType="Border">
-                          <Setter Property="Background" Value="Transparent"/>
-                          <Setter Property="BorderBrush" Value="Transparent"/>
-                          <Style.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                              <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
-                              <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
-                              <Trigger.EnterActions>
-                                <BeginStoryboard>
-                                  <Storyboard>
-                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                                                     To="-1.5" Duration="0:0:0.14">
-                                      <DoubleAnimation.EasingFunction>
-                                        <CubicEase EasingMode="EaseOut"/>
-                                      </DoubleAnimation.EasingFunction>
-                                    </DoubleAnimation>
-                                  </Storyboard>
-                                </BeginStoryboard>
-                              </Trigger.EnterActions>
-                              <Trigger.ExitActions>
-                                <BeginStoryboard>
-                                  <Storyboard>
-                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                                                     To="0" Duration="0:0:0.16">
-                                      <DoubleAnimation.EasingFunction>
-                                        <CubicEase EasingMode="EaseOut"/>
-                                      </DoubleAnimation.EasingFunction>
-                                    </DoubleAnimation>
-                                  </Storyboard>
-                                </BeginStoryboard>
-                              </Trigger.ExitActions>
-                            </Trigger>
-                            <DataTrigger Binding="{Binding IsActive}" Value="True">
-                              <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
-                              <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
-                            </DataTrigger>
-                          </Style.Triggers>
-                        </Style>
-                      </Border.Style>
-                      <Grid>
-                        <TextBlock Text="{Binding DriveLetter}" FontSize="12" FontWeight="SemiBold"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center">
-                          <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                              <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
-                              <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                  <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
-                                  <Setter Property="FontWeight" Value="Bold"/>
-                                </DataTrigger>
-                              </Style.Triggers>
-                            </Style>
-                          </TextBlock.Style>
-                        </TextBlock>
-                        <Ellipse Width="4" Height="4" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                 Margin="0,5,5,0" Fill="{DynamicResource BrandAccent}">
-                          <Ellipse.Style>
-                            <Style TargetType="Ellipse">
-                              <Setter Property="Visibility" Value="Collapsed"/>
-                              <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsCached}" Value="True">
-                                  <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger>
-                              </Style.Triggers>
-                            </Style>
-                          </Ellipse.Style>
-                        </Ellipse>
-                      </Grid>
-                    </Border>
-                  </Button>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+          <Border DockPanel.Dock="Bottom" Margin="0,0,12,0" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Border}" Padding="0,6,0,0">
+            <Button x:Name="WhitelistButton" Style="{StaticResource SideFilter}" Click="OpenWhitelist_Click"><DockPanel><TextBlock x:Name="WhitelistTotal" DockPanel.Dock="Right" Style="{StaticResource ToolLabel}"/><Path Data="{StaticResource IconShieldOutline}" Stretch="Uniform" Width="16" Height="16" Fill="{DynamicResource TextDim}" Margin="0,0,8,0"/><TextBlock x:Name="WhitelistTitle" Text="白名单"/></DockPanel></Button>
+          </Border>
+          <ScrollViewer x:Name="FilterScroll" Padding="0,0,6,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+            <StackPanel>
+              <TextBlock x:Name="AdviceLabel" Text="清理建议" Margin="10,9,0,9" FontWeight="SemiBold" Style="{StaticResource ToolLabel}"/>
+              <StackPanel x:Name="OrganizeFilterBar"/>
+              <Border Height="1" Background="{DynamicResource Border}" Margin="4,14,4,12"/>
+              <DockPanel Margin="10,0,4,4" Height="29"><Button x:Name="ResetCategory" DockPanel.Dock="Right" Style="{StaticResource WorkButton}" Padding="6,0" Foreground="{DynamicResource BrandAccent}" Content="全部" Click="ResetCategory_Click" Visibility="Collapsed"/><TextBlock x:Name="CategoryLabel" Text="用途分类" Style="{StaticResource ToolLabel}" FontWeight="SemiBold"/></DockPanel>
+              <StackPanel x:Name="CategoryFilters"/>
+            </StackPanel>
           </ScrollViewer>
         </DockPanel>
       </Border>
-
-      <Border x:Name="RightPanel" Grid.Column="1" Background="{DynamicResource Bg}">
+      <Border x:Name="RightPanel" Grid.Column="1" Background="{DynamicResource PanelRight}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0">
         <Grid>
           <!-- ===== 方案 1：极简纯白/黑曜 × 亮橙空间圆环（去繁就简，图形与数字直接说话） ===== -->
           <DockPanel x:Name="OrganizePane">
             <!-- 隐形状态保留（兼容回归检查与辅助提示，不在主界面堆文字噪点） -->
             <StackPanel Visibility="Collapsed">
-              <TextBlock x:Name="VolumeText"/>
               <TextBlock x:Name="OrganizeSub"/>
               <TextBlock x:Name="OrganizeCounts"/>
               <TextBlock x:Name="OrganizeNoteText"/>
@@ -2088,269 +1600,30 @@
               </StackPanel>
             </Border>
 
-            <!-- 主双栏内容区（AI 完成后左侧圆环直接丝滑切换为清理报告面板，右侧始终宽敞双栏） -->
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="296"/>
-                <ColumnDefinition Width="1"/>
-                <ColumnDefinition Width="*" MinWidth="300"/>
-                <ColumnDefinition x:Name="OrganizeReportSplitterCol" Width="0"/>
-                <ColumnDefinition x:Name="OrganizeReportCol" Width="0" MinWidth="0" MaxWidth="760"/>
-              </Grid.ColumnDefinitions>
-
-              <!-- 左视觉舞台：扫盘/待命/AI分析中展示圆环；AI完成后丝滑切换为左侧清理报告面板 -->
-              <Grid x:Name="RadialStagePanel" Grid.Column="0" Background="{DynamicResource Bg}" ClipToBounds="True">
-                <!-- Layer 1：圆环舞台 -->
-                <StackPanel x:Name="RadialRingStageContainer" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20,0">
-
-                  <!-- 顶部极简盘信息行 -->
-                  <StackPanel x:Name="RadialDriveMetaRow" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,18">
-                    <TextBlock x:Name="RadialDriveMeta" Text="C:" FontSize="11.5" FontWeight="Medium"
-                               Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                    <Button x:Name="OrganizeScanDetailsBtn" Style="{StaticResource IconButton}" Width="22" Height="22"
-                            Margin="6,0,0,0" Click="ScanDetails_Click" ToolTip="扫描信息（来源、耗时、跳过项）"
-                            AutomationProperties.Name="查看扫描信息">
-                      <Path Data="{StaticResource IconInfo}" Width="12" Height="12" Stretch="Uniform"
-                            Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                    </Button>
-                  </StackPanel>
-
-                  <!-- 216x216 分段亮橙占比圆环（扫盘旋转生长，AI分析时四色分段环灵动变速呼吸 + 同色共振脉冲） -->
-                  <Grid x:Name="RadialRingHost" Width="216" Height="216" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-                    <!-- 归类起飞 / 扫描合拢脉冲光晕环 -->
-                    <Ellipse x:Name="RingPulseHalo" Width="204" Height="204"
-                             HorizontalAlignment="Center" VerticalAlignment="Center"
-                             Stroke="{DynamicResource RingOrange}" StrokeThickness="2.2"
-                             Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
-                      <Ellipse.RenderTransform>
-                        <ScaleTransform x:Name="RingPulseHaloScale" ScaleX="0.96" ScaleY="0.96"/>
-                      </Ellipse.RenderTransform>
-                    </Ellipse>
-
-                    <Canvas x:Name="RadialRingCanvas" Width="216" Height="216" RenderTransformOrigin="0.5,0.5">
-                      <Canvas.RenderTransform>
-                        <TransformGroup>
-                          <ScaleTransform x:Name="RadialRingScale" ScaleX="1" ScaleY="1"/>
-                          <TranslateTransform X="0" Y="0"/>
-                          <RotateTransform x:Name="RadialRingRotate" Angle="0"/>
-                        </TransformGroup>
-                      </Canvas.RenderTransform>
-                      <!-- 静谧环形底轨：扫盘生长时承托圆环轮廓 -->
-                      <Path x:Name="RingTrackBase" Data="M 108,22 A 86,86 0 1 1 107.99,22"
-                            Stroke="{DynamicResource RingLightGray}" StrokeThickness="24"
-                            Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"/>
-                      <Path x:Name="RingArcFree" Stroke="{DynamicResource RingLightGray}" StrokeThickness="24"
-                            StrokeStartLineCap="Flat" StrokeEndLineCap="Flat"/>
-                      <Path x:Name="RingArcRed" Stroke="{DynamicResource RingMidGray}" StrokeThickness="24"
-                            StrokeStartLineCap="Flat" StrokeEndLineCap="Flat"
-                            Cursor="Hand" MouseLeftButtonUp="StorageSegRed_Click" ToolTip="点击筛选：系统/重要"/>
-                      <Path x:Name="RingArcYellow" Stroke="{DynamicResource RingCharcoal}" StrokeThickness="24"
-                            StrokeStartLineCap="Flat" StrokeEndLineCap="Flat"
-                            Cursor="Hand" MouseLeftButtonUp="StorageSegYellow_Click" ToolTip="点击筛选：大文件"/>
-                      <Path x:Name="RingArcOrange" Stroke="{DynamicResource RingOrange}" StrokeThickness="24"
-                            StrokeStartLineCap="Flat" StrokeEndLineCap="Flat"
-                            Cursor="Hand" MouseLeftButtonUp="StorageSegGreen_Click" ToolTip="点击筛选：可清理"/>
-                      <!-- 扫盘专用双层生长流光弧：纯 GPU StrokeDashOffset + 独立旋转，零逐帧几何分配 -->
-                      <Path x:Name="RingScanTrailArc" Data="M 108,22 A 86,86 0 1 1 107.99,22"
-                            Stroke="{DynamicResource RingOrange}" StrokeThickness="24" Opacity="0.26"
-                            StrokeDashCap="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                            StrokeDashArray="22.515 24.0" StrokeDashOffset="22.515"
-                            Visibility="Collapsed" IsHitTestVisible="False">
-                        <Path.RenderTransform>
-                          <RotateTransform x:Name="RingScanTrailRotate" CenterX="108" CenterY="108" Angle="-28"/>
-                        </Path.RenderTransform>
-                      </Path>
-                      <Path x:Name="RingScanArc" Data="M 108,22 A 86,86 0 1 1 107.99,22"
-                            Stroke="{DynamicResource RingOrange}" StrokeThickness="24"
-                            StrokeDashCap="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                            StrokeDashArray="22.515 24.0" StrokeDashOffset="22.515"
-                            Visibility="Collapsed" IsHitTestVisible="False">
-                        <Path.RenderTransform>
-                          <RotateTransform x:Name="RingScanRotate" CenterX="108" CenterY="108" Angle="0"/>
-                        </Path.RenderTransform>
-                      </Path>
-                    </Canvas>
-                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False">
-                      <TextBlock x:Name="RadialHeroValue" Text="—" FontSize="29" FontWeight="SemiBold"
-                                 HorizontalAlignment="Center" Foreground="{DynamicResource Text}"/>
-                      <TextBlock x:Name="RadialHeroCaption" Text="准备就绪" FontSize="11"
-                                 HorizontalAlignment="Center" Margin="0,2,0,0"
-                                 Foreground="{DynamicResource TextMuted}"/>
-                    </StackPanel>
-                  </Grid>
-
-                  <!-- 核心亮橙胶囊行动区 -->
-                  <Border x:Name="FolderDeleteBarCard" Margin="0,24,0,0" HorizontalAlignment="Center"
-                          DataContext="{Binding FolderDelete, RelativeSource={RelativeSource AncestorType=Window}}">
-                    <StackPanel HorizontalAlignment="Center">
-                      <Button Style="{StaticResource OrangePillButton}" MinWidth="138" Height="38"
-                              Content="{Binding DeleteText}" IsEnabled="{Binding CanDelete}"
-                              Click="FolderDeletePreview_Click"
-                              AutomationProperties.Name="{Binding DeleteText}"
-                              ToolTip="{Binding SelectedText}"/>
-
-                      <ProgressBar Height="3.5" Width="120" Margin="0,8,0,0" IsIndeterminate="True"
-                                   Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisible}}"/>
-
-                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
-                        <Button x:Name="FolderDeleteClearBtn" Style="{StaticResource ChipButton}"
-                                Padding="10,4" FontSize="11" Margin="0,0,6,0" Content="清空"
-                                Click="FolderDeleteClear_Click"
-                                Visibility="{Binding CanDelete, Converter={StaticResource BoolToVisible}}"/>
-                        <Button Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11" Margin="0,0,6,0"
-                                Content="{Binding CancelText}" IsEnabled="{Binding CanCancel}"
-                                Click="FolderDeleteCancel_Click"
-                                AutomationProperties.Name="{Binding CancelText}"
-                                Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisible}}"/>
-                        <Button x:Name="AiReportBtn" Style="{StaticResource ChipButton}"
-                                Background="{DynamicResource BrandAccentSoft}"
-                                BorderBrush="{DynamicResource BrandAccentSoft}"
-                                Foreground="{DynamicResource BrandAccent}"
-                                Padding="13,4.5" Click="AiReport_Click"
-                                ToolTip="AI 分析：原地逐行染色聚拢文件夹并同步生成清理报告"
-                                AutomationProperties.Name="AI 分析">
-                          <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconAi}" Width="11" Height="11" Stretch="Uniform"
-                                  Margin="0,0,5,0" VerticalAlignment="Center"
-                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                            <TextBlock x:Name="AiReportBtnText" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                          </StackPanel>
-                        </Button>
-                        <Button x:Name="AiReportToggleBtn" Style="{StaticResource ChipButton}"
-                                Padding="10,4" FontSize="11"
-                                Visibility="Collapsed" Click="AiReportToggle_Click"
-                                AutomationProperties.Name="展开或收起 AI 分析面板"/>
-                      </StackPanel>
-                    </StackPanel>
-                  </Border>
-
-                  <!-- 极简 4 胶囊快捷筛选（数字全部收纳到悬停 Tooltip） -->
-                  <Border x:Name="OrganizeFilterBar" Margin="0,20,0,0" CornerRadius="10" Background="{DynamicResource PanelLeft}"
-                          BorderBrush="{DynamicResource Border}" BorderThickness="1" Padding="3"
-                          HorizontalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                      <Button x:Name="ColorFilterAllBtn" Style="{StaticResource ChipButton}"
-                              Padding="9,3.5" Margin="0,0,2,0" FontSize="11"
-                              Content="全部" Click="ColorFilterAll_Click"/>
-                      <Button x:Name="ColorFilterGreenBtn" Style="{StaticResource ChipButton}"
-                              Padding="9,3.5" Margin="0,0,2,0" FontSize="11"
-                              Click="ColorFilterGreen_Click">
-                        <StackPanel Orientation="Horizontal">
-                          <Ellipse Width="6" Height="6" Fill="{DynamicResource ToneGreenAccent}" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                          <TextBlock x:Name="ColorFilterGreenText" Text="可清" VerticalAlignment="Center"/>
-                        </StackPanel>
-                      </Button>
-                      <Button x:Name="ColorFilterYellowBtn" Style="{StaticResource ChipButton}"
-                              Padding="9,3.5" Margin="0,0,2,0" FontSize="11"
-                              Click="ColorFilterYellow_Click">
-                        <StackPanel Orientation="Horizontal">
-                          <Ellipse Width="6" Height="6" Fill="{DynamicResource ToneYellowAccent}" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                          <TextBlock x:Name="ColorFilterYellowText" Text="大文件" VerticalAlignment="Center"/>
-                        </StackPanel>
-                      </Button>
-                      <Button x:Name="ColorFilterRedBtn" Style="{StaticResource ChipButton}"
-                              Padding="9,3.5" FontSize="11"
-                              Click="ColorFilterRed_Click">
-                        <StackPanel Orientation="Horizontal">
-                          <Ellipse Width="6" Height="6" Fill="{DynamicResource ToneRedAccent}" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                          <TextBlock x:Name="ColorFilterRedText" Text="系统" VerticalAlignment="Center"/>
-                        </StackPanel>
-                      </Button>
-                    </StackPanel>
-                  </Border>
-                </StackPanel>
-
-                <!-- Layer 2：左侧 AI 清理建议报告面板（AI 分析完成后丝滑替换圆环，无冗余切回/大窗按钮） -->
-                <Border x:Name="OrganizeReportPanel" Visibility="Collapsed"
-                        Background="{DynamicResource Bg}" ClipToBounds="True">
-                  <DockPanel>
-                    <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
-                            Padding="16,14,14,12">
-                      <Grid>
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="*"/>
-                          <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                          <Border Width="20" Height="20" CornerRadius="6" Margin="0,0,7,0"
-                                  Background="{DynamicResource BrandAccentSoft}">
-                            <Path Data="{StaticResource IconAi}" Width="11" Height="11" Stretch="Uniform"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Fill="{DynamicResource BrandAccent}"/>
-                          </Border>
-                          <TextBlock x:Name="OrganizeReportHeaderTitle" Text="AI 清理建议"
-                                     FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Text}"
-                                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                          <Button x:Name="OrganizeReportReRunBtn" Style="{StaticResource ChipButton}"
-                                  Padding="8,3.5" FontSize="11" Content="↻ 重分析"
-                                  Click="AiReport_Click" ToolTip="重新对当前磁盘执行 AI 分析与排序"/>
-                          <Button x:Name="OrganizeReportExpandBtn" Visibility="Collapsed"
-                                  Click="OrganizeReportExpand_Click"/>
-                          <Button x:Name="OrganizeReportCloseBtn" Visibility="Collapsed"
-                                  Click="OrganizeReportClose_Click"/>
-                        </StackPanel>
-                      </Grid>
-                    </Border>
-
-                    <!-- 底部常驻极简行动条：删除文件夹 -->
-                    <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0"
-                            Background="{DynamicResource PanelLeft}" Padding="14,11"
-                            DataContext="{Binding FolderDelete, RelativeSource={RelativeSource AncestorType=Window}}">
-                      <StackPanel>
-                        <ProgressBar Height="3" Margin="0,0,0,8" IsIndeterminate="True"
-                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisible}}"/>
-                        <Button Style="{StaticResource OrangePillButton}" Height="36" Padding="14,0"
-                                HorizontalAlignment="Stretch"
-                                FontSize="12" Content="{Binding DeleteText}" IsEnabled="{Binding CanDelete}"
-                                Click="FolderDeletePreview_Click"
-                                AutomationProperties.Name="{Binding DeleteText}"
-                                ToolTip="{Binding SelectedText}"/>
-                      </StackPanel>
-                    </Border>
-
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14,10">
-                      <StackPanel x:Name="OrganizeReportContent"/>
-                    </ScrollViewer>
-                  </DockPanel>
-                </Border>
-              </Grid>
-
-              <!-- 1px 瑞士极细中轴焊接线（开机机甲装配时从上往下拉出 + 亮橙光点） -->
-              <Grid Grid.Column="1" Margin="0,28,0,28" ClipToBounds="False">
-                <Border x:Name="OrganizeCenterSpine" Width="1" Background="{DynamicResource Border}" RenderTransformOrigin="0.5,0">
-                  <Border.RenderTransform>
-                    <ScaleTransform x:Name="OrganizeCenterSpineScale" ScaleY="1"/>
-                  </Border.RenderTransform>
-                </Border>
-                <Border x:Name="OrganizeSpineSpark" Width="5" Height="18" CornerRadius="2.5"
-                        VerticalAlignment="Top" HorizontalAlignment="Center" Margin="-2,0,-2,0"
-                        Opacity="0" IsHitTestVisible="False">
-                  <Border.Background>
-                    <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                      <GradientStop Color="#00FF5A1F" Offset="0"/>
-                      <GradientStop Color="#FFFF5A1F" Offset="0.65"/>
-                      <GradientStop Color="#FFFFFFFF" Offset="1"/>
-                    </LinearGradientBrush>
-                  </Border.Background>
-                  <Border.RenderTransform>
-                    <TranslateTransform x:Name="OrganizeSpineSparkY" Y="0"/>
-                  </Border.RenderTransform>
-                </Border>
-              </Grid>
-
-              <!-- 右侧极净文件夹清单：全程单画面原地按色聚拢，绝不拥挤与跳转 -->
-              <Border x:Name="OrganizeGridHost" Grid.Column="2" Padding="14,12,14,10" Background="{DynamicResource Bg}">
+              <Border x:Name="OrganizeGridHost" Background="{DynamicResource PanelRight}">
                 <Grid x:Name="OrganizeStageGrid">
                   <DockPanel>
-                    <!-- 极轻无边框状态微条：仅展示软件内虚拟分类状态与提示文字 -->
-                    <Border x:Name="OrganizeClassifyBar" DockPanel.Dock="Top" Visibility="Collapsed"
-                            Margin="0,0,0,6" Padding="4,0,2,4" Background="Transparent" BorderThickness="0">
-                      <TextBlock x:Name="OrganizeClassifyBarText" FontSize="11.5"
-                                 Foreground="{DynamicResource TextDim}" VerticalAlignment="Center"
-                                 TextTrimming="CharacterEllipsis"/>
-                    </Border>
+                    <Grid DockPanel.Dock="Top" Height="59" Margin="18,0,14,0">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <DockPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock x:Name="TreeTitle" FontSize="17" Foreground="{DynamicResource Text}" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="TreeStats" Style="{StaticResource ToolLabel}"/>
+                      </DockPanel>
+                      <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
+                        <Border BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1" Background="{DynamicResource CardSurface}" CornerRadius="5" Height="33" Padding="9,0,3,0">
+                          <DockPanel>
+                            <Path DockPanel.Dock="Left" Data="{StaticResource IconSearch}" Fill="{DynamicResource TextDim}" Stretch="Uniform" Width="14" Height="14" Margin="0,0,8,0"/>
+                            <Button DockPanel.Dock="Right" x:Name="ClearTreeSearch" Visibility="Hidden" Style="{StaticResource WorkButton}" Padding="5,2" Click="ClearTreeSearch_Click" ToolTip="清除搜索"><Path Data="{StaticResource IconClose}" Stretch="Uniform" Fill="{DynamicResource TextDim}" Width="10" Height="10"/></Button>
+                            <Grid Width="172" x:Name="TreeSearchBox">
+                              <TextBlock x:Name="SearchHint" Style="{StaticResource ToolLabel}" Text="名称、路径或用途" IsHitTestVisible="False"/>
+                              <TextBox x:Name="TreeSearch" AutomationProperties.Name="搜索名称、路径或用途" Style="{x:Null}" VerticalContentAlignment="Center" Padding="0" BorderThickness="0" FontSize="13" Background="Transparent" Foreground="{DynamicResource Text}" CaretBrush="{DynamicResource Text}" TextChanged="TreeSearch_Changed" KeyDown="TreeSearch_KeyDown"/>
+                            </Grid>
+                          </DockPanel>
+                        </Border>
+                        <Button x:Name="FoldTree" Style="{StaticResource WorkButton}" Click="FoldTree_Click" ToolTip="展开一级" Padding="8,7" Margin="6,0,1,0"><Path x:Name="FoldGlyph" Stroke="{DynamicResource TextDim}" StrokeThickness="1.5" Data="M 3,6 L 8,1 L 13,6 M 3,10 L 8,15 L 13,10" Width="16" Height="16"/></Button>
+                        <Button x:Name="DensityButton" Style="{StaticResource WorkButton}" Click="Density_Click" ToolTip="紧凑行距" Padding="8,7"><Path Data="M1,2 H15 V14 H1 Z M1,6 H15 M1,10 H15" Width="16" Height="16" Stroke="{DynamicResource TextDim}" StrokeThickness="1.35"/></Button>
+                      </StackPanel>
+                    </Grid>
                     <Border x:Name="OrganizeNoteBanner" DockPanel.Dock="Top" Visibility="Collapsed"
                             Margin="0,0,0,8" Padding="10,6" CornerRadius="8"
                             Background="{DynamicResource BrandAccentSoft}"
@@ -2368,58 +1641,23 @@
                       </DockPanel>
                     </Border>
 
-                    <local:DriveGrid x:Name="OrganizeGrid" AutoGenerateColumns="False" CanUserSortColumns="False"
-                          HeadersVisibility="None" GridLinesVisibility="Horizontal"
-                          BorderThickness="0" RowHeight="NaN" MinRowHeight="46" Margin="0"
-                          RowBackground="{DynamicResource Bg}" Background="{DynamicResource Bg}"
-                          HorizontalGridLinesBrush="{DynamicResource GridLine}" EnableRowVirtualization="True"
-                          SelectionMode="Single" SelectionUnit="FullRow"
-                          VerticalContentAlignment="Center"
-                          HorizontalScrollBarVisibility="Disabled"
-                          VirtualizingPanel.IsVirtualizing="True"
-                          VirtualizingPanel.VirtualizationMode="Standard"
-                          VirtualizingPanel.CacheLength="1,1"
-                          VirtualizingPanel.CacheLengthUnit="Page"
-                          ScrollViewer.CanContentScroll="True"
-                          VirtualizingPanel.ScrollUnit="Pixel"
-                          LoadingRow="OrganizeGrid_LoadingRow"
-                          SelectionChanged="OrganizeGrid_SelectionChanged"
-                          MouseDoubleClick="OrganizeGrid_MouseDoubleClick"
-                          PreviewMouseLeftButtonUp="OrganizeGrid_PreviewLeftButtonUp"
-                          PreviewMouseRightButtonDown="OrganizeGrid_PreviewRightDown">
-                  <DataGrid.RowStyle>
-                    <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
-                      <Setter Property="Background" Value="{DynamicResource Bg}"/>
-                      <Setter Property="BorderBrush" Value="Transparent"/>
-                      <Setter Property="BorderThickness" Value="0"/>
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding IsFilterBranchRoot}" Value="True">
-                          <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding HasClassifyTint}" Value="True">
-                          <Setter Property="Background" Value="{Binding ClassifyRowBgHex, Converter={StaticResource HexBrush}}"/>
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding IsClassifyGroupHeader}" Value="True">
-                          <Setter Property="Background" Value="{DynamicResource Bg}"/>
-                          <Setter Property="MinHeight" Value="38"/>
-                          <Setter Property="Cursor" Value="Hand"/>
-                          <Setter Property="ToolTip" Value="{Binding ClassifyGroupCollapseTip}"/>
-                        </DataTrigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                          <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
-                        </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                          <Setter Property="Background" Value="{DynamicResource SelectBg}"/>
-                          <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-                        </Trigger>
-                        <DataTrigger Binding="{Binding IsJumpHighlighted}" Value="True">
-                          <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
-                          <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
-                          <Setter Property="BorderThickness" Value="3,1.5,1.5,1.5"/>
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </DataGrid.RowStyle>
+                    <local:DriveGrid x:Name="OrganizeGrid" AutoGenerateColumns="False" CanUserSortColumns="False" CanUserReorderColumns="False"
+                      HeadersVisibility="Column" ColumnHeaderHeight="34" GridLinesVisibility="Horizontal" RowHeight="NaN" MinRowHeight="56"
+                      Background="{DynamicResource PanelRight}" RowBackground="{DynamicResource PanelRight}" BorderThickness="0" HorizontalGridLinesBrush="{DynamicResource GridLine}"
+                      EnableRowVirtualization="True" SelectionMode="Single" SelectionUnit="FullRow" VerticalContentAlignment="Center"
+                      HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                      VirtualizingPanel.CacheLength="1,1" VirtualizingPanel.CacheLengthUnit="Page" ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel"
+                      SelectionChanged="OrganizeGrid_SelectionChanged" MouseDoubleClick="OrganizeGrid_MouseDoubleClick" PreviewMouseRightButtonDown="OrganizeGrid_PreviewRightDown">
+                      <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                          <Setter Property="Background" Value="{DynamicResource PanelRight}"/>
+                          <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource HoverBg}"/></Trigger>
+                            <DataTrigger Binding="{Binding IsChecked}" Value="True"><Setter Property="Background" Value="{DynamicResource SelectBg}"/></DataTrigger>
+                            <DataTrigger Binding="{Binding IsJumpHighlighted}" Value="True"><Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/></DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </DataGrid.RowStyle>
                   <DataGrid.ContextMenu>
                     <ContextMenu Opened="OrganizeMenu_Opened">
                       <MenuItem x:Name="OrgCtxDetail" Header="查看项目详情" Click="OrganizeDetail_Click"/>
@@ -2430,171 +1668,34 @@
                     </ContextMenu>
                   </DataGrid.ContextMenu>
                   <DataGrid.Columns>
-                    <DataGridTemplateColumn Width="34" MinWidth="34" CanUserResize="False" CanUserSort="False"
-                                            IsReadOnly="True">
-                      <DataGridTemplateColumn.Header>
-                        <TextBlock Text=""/>
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <Grid VerticalAlignment="Center" HorizontalAlignment="Center"
-                                Width="24" Height="24" Background="Transparent"
-                                ToolTip="{Binding SelectionNote}">
-                            <CheckBox VerticalAlignment="Center" HorizontalAlignment="Center"
-                                      IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                      IsEnabled="{Binding IsSelectionProtected, Converter={StaticResource InvertBool}}"
-                                      Click="OrganizeSelect_Click"
-                                      ToolTip="{Binding SelectionNote}"
-                                      AutomationProperties.Name="{Binding SelectionNote}">
-                              <CheckBox.Style>
-                                <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
-                                  <Setter Property="Visibility" Value="Visible"/>
-                                  <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsSelectionProtected}" Value="True">
-                                      <Setter Property="Visibility" Value="Collapsed"/>
-                                    </DataTrigger>
-                                  </Style.Triggers>
-                                </Style>
-                              </CheckBox.Style>
-                            </CheckBox>
-                            <Path Data="{StaticResource IconLockOutline}" Width="12" Height="12" Stretch="Uniform"
-                                  VerticalAlignment="Center" HorizontalAlignment="Center"
-                                  Fill="{DynamicResource BorderStrong}">
-                              <Path.Style>
-                                <Style TargetType="Path">
-                                  <Setter Property="Visibility" Value="Collapsed"/>
-                                  <Style.Triggers>
-                                    <MultiDataTrigger>
-                                      <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding IsSelectionProtected}" Value="True"/>
-                                        <Condition Binding="{Binding IsClassifyGroupHeader}" Value="False"/>
-                                      </MultiDataTrigger.Conditions>
-                                      <Setter Property="Visibility" Value="Visible"/>
-                                    </MultiDataTrigger>
-                                  </Style.Triggers>
-                                </Style>
-                              </Path.Style>
-                            </Path>
-                            <Ellipse Width="8" Height="8" Fill="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"
-                                     VerticalAlignment="Center" HorizontalAlignment="Center"
-                                     Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}"/>
-                          </Grid>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
+                    <DataGridTemplateColumn Width="42" IsReadOnly="True" CanUserResize="False">
+                      <DataGridTemplateColumn.Header><CheckBox x:Name="SelectListed" ToolTip="选择当前列表可清理的项目" Click="SelectListed_Click" Margin="3,0,0,0"/></DataGridTemplateColumn.Header>
+                      <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <CheckBox HorizontalAlignment="Center" IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Click="OrganizeSelect_Click" ToolTip="{Binding SelectionNote}" AutomationProperties.Name="{Binding DisplayName}">
+                          <CheckBox.Style><Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}"><Style.Triggers>
+                            <DataTrigger Binding="{Binding IsSelectionProtected}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                            <DataTrigger Binding="{Binding ContainsProtectedItem}" Value="True"><Setter Property="IsEnabled" Value="False"/><Setter Property="ToolTip" Value="包含受保护的项目，请展开后单独选择"/></DataTrigger>
+                            <DataTrigger Binding="{Binding IsKeptByUser}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                            <DataTrigger Binding="{Binding ColorToneKey}" Value="Red"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+                          </Style.Triggers></Style></CheckBox.Style>
+                        </CheckBox>
+                      </DataTemplate></DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-
-                    <!-- 名称：原图极简风格（分组头仅显示轻盈小标题 + 目标文件夹提示） -->
-                    <DataGridTemplateColumn x:Name="ColOrgName" Header="名称" Width="1.45*" MinWidth="120"
-                                            CanUserResize="True" CanUserSort="False" IsReadOnly="True">
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <Grid VerticalAlignment="Stretch" Margin="0,6,6,6">
-                            <Grid.ColumnDefinitions>
-                              <ColumnDefinition Width="Auto"/>
-                              <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" Width="3" CornerRadius="1.5" Margin="0,2,5,2">
-                              <Border.Style>
-                                <Style TargetType="Border">
-                                  <Setter Property="Background" Value="Transparent"/>
-                                  <Style.Triggers>
-                                    <MultiDataTrigger>
-                                      <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding IsClassifySortedItem}" Value="True"/>
-                                        <Condition Binding="{Binding IsClassifyGroupHeader}" Value="False"/>
-                                      </MultiDataTrigger.Conditions>
-                                      <Setter Property="Background" Value="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
-                                    </MultiDataTrigger>
-                                    <DataTrigger Binding="{Binding IsFilterBranchRoot}" Value="True">
-                                      <Setter Property="Background" Value="{DynamicResource BrandAccent}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding IsJumpHighlighted}" Value="True">
-                                      <Setter Property="Background" Value="{DynamicResource BrandAccent}"/>
-                                      <DataTrigger.EnterActions>
-                                        <BeginStoryboard x:Name="jumpPulse">
-                                          <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                                                             From="1" To="0.32" Duration="0:0:0.42"
-                                                             AutoReverse="True" RepeatBehavior="3x"/>
-                                          </Storyboard>
-                                        </BeginStoryboard>
-                                      </DataTrigger.EnterActions>
-                                      <DataTrigger.ExitActions>
-                                        <StopStoryboard BeginStoryboardName="jumpPulse"/>
-                                      </DataTrigger.ExitActions>
-                                    </DataTrigger>
-                                  </Style.Triggers>
-                                </Style>
-                              </Border.Style>
-                            </Border>
-
-                            <!-- 极简轻量可折叠分组小标题（点击整行可折叠/展开该色组） -->
-                            <ContentControl Grid.Column="1" Focusable="False" IsTabStop="False">
-                              <ContentControl.Style>
-                                <Style TargetType="ContentControl">
-                                  <Setter Property="Visibility" Value="Collapsed"/>
-                                  <Setter Property="Template" Value="{x:Null}"/>
-                                  <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsClassifyGroupHeader}" Value="True">
-                                      <Setter Property="Visibility" Value="Visible"/>
-                                      <Setter Property="Template">
-                                        <Setter.Value>
-                                          <ControlTemplate TargetType="ContentControl">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
-                                                        Background="Transparent" Cursor="Hand">
-                                              <Path Data="{Binding ClassifyGroupCollapseGlyphKey, Converter={StaticResource IconKey}}"
-                                                    Width="9" Height="9" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
-                                                    Fill="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
-                                              <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold"
-                                                         Foreground="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}" VerticalAlignment="Center"/>
-                                              <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                              <TextBlock Text="{Binding ClassifyGroupCountText}" FontSize="11.5"
-                                                         Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                              <TextBlock Text="{Binding ClassifyGroupTarget}" FontSize="11" Margin="8,0,0,0"
-                                                         FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextDim}"
-                                                         VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                          </ControlTemplate>
-                                        </Setter.Value>
-                                      </Setter>
-                                    </DataTrigger>
-                                  </Style.Triggers>
-                                </Style>
-                              </ContentControl.Style>
-                            </ContentControl>
-
-                            <!-- 普通目录行标题（树缩进 + 图标 + 名称 + 路径线索） -->
-                            <Grid Grid.Column="1" VerticalAlignment="Center"
-                                  Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}">
-                              <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                              </Grid.ColumnDefinitions>
-                              <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Border Width="{Binding IndentWidth}" Height="1"/>
-                                <Border Width="2" Height="16" CornerRadius="1" Margin="0,0,6,0"
-                                        Background="{DynamicResource BorderStrong}" VerticalAlignment="Center"
-                                        Visibility="{Binding IsFilterBranchChild, Converter={StaticResource BoolToVisible}}"/>
-                                <Grid Width="24" Height="24" Margin="0,0,4,0" VerticalAlignment="Center">
-                                  <Button Style="{StaticResource IconButton}" Width="24" Height="24" Padding="0"
-                                          VerticalAlignment="Center"
-                                          Visibility="{Binding CanExpand, Converter={StaticResource BoolToVisible}}"
-                                          Click="OrganizeExpand_Click" ToolTip="{Binding ExpandTip}"
-                                          AutomationProperties.Name="{Binding ExpandTip}">
-                                    <Path Data="{Binding ExpandGlyphKey, Converter={StaticResource IconKey}}"
-                                          Width="9" Height="9" Stretch="Uniform"
-                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                  </Button>
-                                  <Button Style="{StaticResource IconButton}" Width="24" Height="24" Padding="0"
-                                          VerticalAlignment="Center"
-                                          Visibility="{Binding CanViewFiles, Converter={StaticResource BoolToVisible}}"
-                                          Click="OrganizeFiles_Click" ToolTip="{Binding FilesToggleText}"
-                                          AutomationProperties.Name="{Binding FilesToggleText}">
-                                    <Path Data="{StaticResource IconFileLines}" Width="11" Height="11" Stretch="Uniform"
-                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                  </Button>
-                                </Grid>
-                                <!-- Windows 11 经典双色暖黄实心文件夹图标（非目录项自动切为文件图标） -->
+                    <DataGridTemplateColumn x:Name="ColOrgName" Width="1.1*" MinWidth="114" IsReadOnly="True">
+                      <DataGridTemplateColumn.Header><Button x:Name="SortTreeName" Style="{StaticResource WorkButton}" Click="SortTree_Click" Tag="name" Padding="4,0" Content="名称 ↕"/></DataGridTemplateColumn.Header>
+                      <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <DockPanel VerticalAlignment="Center" Margin="0,5,0,5">
+                          <Border Width="{Binding IndentWidth}"/>
+                          <Grid Width="22" Height="24" VerticalAlignment="Center">
+                            <Button Style="{StaticResource IconButton}" Width="22" Height="22" Padding="0" Visibility="{Binding CanExpand, Converter={StaticResource BoolToVisible}}" Click="OrganizeExpand_Click" ToolTip="{Binding ExpandTip}">
+                              <Path Data="{Binding ExpandGlyphKey, Converter={StaticResource IconKey}}" Width="9" Height="9" Stretch="Uniform" Fill="{DynamicResource TextDim}"/>
+                            </Button>
+                            <Button Style="{StaticResource IconButton}" Width="22" Height="22" Padding="0" Visibility="{Binding CanViewFiles, Converter={StaticResource BoolToVisible}}" Click="OrganizeFiles_Click" ToolTip="{Binding FilesToggleText}">
+                              <Path Data="{StaticResource IconFileLines}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextDim}"/>
+                            </Button>
+                          </Grid>
+                          <StackPanel VerticalAlignment="Center">
+                            <DockPanel>
                                 <Grid Width="17" Height="15" Margin="0,0,10,0" VerticalAlignment="Center">
                                   <Grid Visibility="{Binding IsDirectoryNode, Converter={StaticResource BoolToVisible}}">
                                     <!-- 后层折耳 -->
@@ -2629,133 +1730,27 @@
                                     </Path.Style>
                                   </Path>
                                 </Grid>
-                              </StackPanel>
-                              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <Grid>
-                                  <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                  </Grid.ColumnDefinitions>
-                                  <TextBlock x:Name="OrgNameText" Grid.Column="0" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"
-                                             ToolTip="{Binding FullPath}" VerticalAlignment="Center">
-                                    <TextBlock.Style>
-                                      <Style TargetType="TextBlock">
-                                        <Setter Property="FontSize" Value="14"/>
-                                        <Setter Property="FontWeight" Value="Medium"/>
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding IsDirectoryNode}" Value="False">
-                                            <Setter Property="FontSize" Value="12.5"/>
-                                            <Setter Property="FontWeight" Value="Normal"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
-                                      </Style>
-                                    </TextBlock.Style>
-                                    <Run Text="{Binding DisplayName, Mode=OneWay}"/><Run Text="{Binding ChainSuffixInline, Mode=OneWay}" Foreground="{DynamicResource TextMuted}" FontWeight="Normal" FontSize="12"/>
-                                  </TextBlock>
-                                  <Border Grid.Column="1" Margin="6,0,0,0" Padding="5,1" CornerRadius="4"
-                                          Background="{DynamicResource BrandAccentSoft}" VerticalAlignment="Center"
-                                          Visibility="{Binding IsKeptByUser, Converter={StaticResource BoolToVisible}}">
-                                    <TextBlock Text="白名单" FontSize="9.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource BrandAccent}"/>
-                                  </Border>
-                                </Grid>
-                                <Border MaxWidth="0" MaxHeight="0" Opacity="0" IsHitTestVisible="False"
-                                        Visibility="{Binding IsSystemEntry, Converter={StaticResource BoolToVisible}}">
-                                  <TextBlock Text="{Binding SystemEntryTag}" FontSize="10"/>
-                                </Border>
-                                <Border MaxWidth="0" MaxHeight="0" Opacity="0" IsHitTestVisible="False"
-                                        Visibility="{Binding IsPlatformContainer, Converter={StaticResource BoolToVisible}}">
-                                  <TextBlock Text="{Binding PlatformTag}" FontSize="10"/>
-                                </Border>
-                                <Border MaxWidth="0" MaxHeight="0" Opacity="0" IsHitTestVisible="False"
-                                        Visibility="{Binding IsCoveredByAncestor, Converter={StaticResource BoolToVisible}}">
-                                  <TextBlock Text="{Binding CoveredTag}" FontSize="10"/>
-                                </Border>
-                                <TextBlock Text="{Binding RelativePath}" FontSize="10.5"
-                                           FontFamily="{DynamicResource MonoFont}"
-                                           Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding FullPath}"
-                                           Visibility="{Binding ShowPathHint, Converter={StaticResource BoolToVisible}}"/>
-                              </StackPanel>
-                            </Grid>
-                          </Grid>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
+                              <TextBlock x:Name="OrgNameText" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis" ToolTip="{Binding FullPath}">
+                                <Run Text="{Binding DisplayName, Mode=OneWay}"/><Run Text="{Binding ChainSuffixInline, Mode=OneWay}" FontWeight="Normal" Foreground="{DynamicResource TextDim}"/>
+                              </TextBlock>
+                            </DockPanel>
+                          </StackPanel>
+                        </DockPanel>
+                      </DataTemplate></DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-
-                    <!-- 用途：保留极净单一文字+同色比例横条，绝不塞小胶囊按钮 -->
-                    <DataGridTemplateColumn x:Name="ColOrgPurpose" Header="用途" Width="1.35*" MinWidth="120"
-                                            CanUserResize="True" CanUserSort="False" IsReadOnly="True">
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <Grid VerticalAlignment="Center" Margin="4,6,6,6">
-                            <!-- 分组分割小行右侧淡彩细分割线 -->
-                            <Border Height="1" VerticalAlignment="Center"
-                                    Background="{Binding ClassifyPillBgHex, Converter={StaticResource HexBrush}}"
-                                    Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}"/>
-
-                            <!-- 普通目录行用途与比例条 -->
-                            <StackPanel Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}">
-                              <Grid VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                  <ColumnDefinition Width="*"/>
-                                  <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Margin="0,0,8,0" Cursor="Hand"
-                                        HorizontalAlignment="Left" VerticalAlignment="Center"
-                                        ToolTip="{Binding DisplayPurposeTip}" Click="OrganizePurpose_Click"
-                                        AutomationProperties.Name="{Binding DisplayName}">
-                                  <Button.Template>
-                                    <ControlTemplate TargetType="Button">
-                                      <TextBlock x:Name="PurposeLink" Text="{Binding DisplayOrClassifyReasonLine}"
-                                                 FontSize="12" Foreground="{DynamicResource TextDim}"
-                                                 TextTrimming="CharacterEllipsis" Padding="0,3"/>
-                                      <ControlTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding DisplayOrClassifyReasonLine}" Value="">
-                                          <Setter TargetName="PurposeLink" Property="Text" Value="查看详情"/>
-                                          <Setter TargetName="PurposeLink" Property="Foreground" Value="{DynamicResource TextMuted}"/>
-                                        </DataTrigger>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                          <Setter TargetName="PurposeLink" Property="Foreground" Value="{DynamicResource BrandAccent}"/>
-                                          <Setter TargetName="PurposeLink" Property="TextDecorations" Value="Underline"/>
-                                        </Trigger>
-                                        <Trigger Property="IsKeyboardFocused" Value="True">
-                                          <Setter TargetName="PurposeLink" Property="TextDecorations" Value="Underline"/>
-                                        </Trigger>
-                                      </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                  </Button.Template>
-                                </Button>
-                                <Border Grid.Column="1" Height="5" Width="68" HorizontalAlignment="Right"
-                                        VerticalAlignment="Center" CornerRadius="2.5"
-                                        Background="{DynamicResource BarTrack}">
-                                  <Border HorizontalAlignment="Left" Height="5" CornerRadius="2.5"
-                                          Width="{Binding SizeBarWidth}">
-                                    <Border.Style>
-                                      <Style TargetType="Border">
-                                        <Setter Property="Background" Value="{DynamicResource RingMidGray}"/>
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding ColorToneKey}" Value="Green">
-                                            <Setter Property="Background" Value="{DynamicResource BrandAccent}"/>
-                                          </DataTrigger>
-                                          <DataTrigger Binding="{Binding ColorToneKey}" Value="Yellow">
-                                            <Setter Property="Background" Value="{DynamicResource RingCharcoal}"/>
-                                          </DataTrigger>
-                                          <DataTrigger Binding="{Binding ColorToneKey}" Value="Red">
-                                            <Setter Property="Background" Value="{DynamicResource RingMidGray}"/>
-                                          </DataTrigger>
-                                          <DataTrigger Binding="{Binding IsClassifySortedItem}" Value="True">
-                                            <Setter Property="Background" Value="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
-                                      </Style>
-                                    </Border.Style>
-                                  </Border>
-                                </Border>
-                              </Grid>
-                              <TextBlock Text="{Binding PurposeDetail}" Visibility="Collapsed"/>
-                              <TextBlock Text="{Binding AiSummaryText}" Visibility="Collapsed"/>
+                    <DataGridTemplateColumn x:Name="ColOrgPurpose" Width="1.22*" MinWidth="100" IsReadOnly="True">
+                      <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <StackPanel VerticalAlignment="Center" Margin="0,5,3,5">
+                          <Button Cursor="Hand" ToolTip="{Binding DisplayPurposeTip}" Click="OrganizePurpose_Click" AutomationProperties.Name="{Binding DisplayName}">
+                            <Button.Template><ControlTemplate TargetType="Button">
+                              <TextBlock x:Name="PurposeLink" Text="{Binding DisplayOrClassifyReasonLine}" FontSize="13" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"/>
+                              <ControlTemplate.Triggers>
+                                <DataTrigger Binding="{Binding DisplayOrClassifyReasonLine}" Value=""><Setter TargetName="PurposeLink" Property="Text" Value="查看详情"/><Setter TargetName="PurposeLink" Property="Foreground" Value="{DynamicResource TextDim}"/></DataTrigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PurposeLink" Property="Foreground" Value="{DynamicResource BrandAccent}"/><Setter TargetName="PurposeLink" Property="TextDecorations" Value="Underline"/></Trigger>
+                              </ControlTemplate.Triggers>
+                            </ControlTemplate></Button.Template>
+                          </Button>
+                          <TextBlock Style="{StaticResource SubLine}" Text="{Binding ColorBadgeTip}" ToolTip="{Binding ColorBadgeTip}"/>
                               <ContentControl Focusable="False" IsTabStop="False">
                                 <ContentControl.Style>
                                   <Style TargetType="ContentControl">
@@ -2830,38 +1825,37 @@
                                   </Style>
                                 </ContentControl.Style>
                               </ContentControl>
-                            </StackPanel>
-                          </Grid>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
+                        </StackPanel>
+                      </DataTemplate></DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-
-                    <!-- 容量：彻底恢复图 3 简洁右对齐数字，绝不被多余按钮挤切 -->
-                    <DataGridTemplateColumn x:Name="ColOrgSize" Header="容量" SortMemberPath="Size"
-                                            Width="82" MinWidth="76" CanUserResize="False" IsReadOnly="True"
-                                            HeaderStyle="{StaticResource OrganizeSizeHeader}"
-                                            CellStyle="{StaticResource OrganizeSizeCell}">
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <Grid VerticalAlignment="Center" Margin="0,4,4,4">
-                            <TextBlock Text="{Binding ClassifyHeaderSizeText}" FontSize="12" FontWeight="SemiBold"
-                                       TextAlignment="Right" Foreground="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"
-                                       Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}"/>
-                            <StackPanel VerticalAlignment="Center"
-                                        Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}">
-                              <TextBlock Text="{Binding SizeText}" FontSize="12.5" FontWeight="Medium"
-                                         TextAlignment="Right" Foreground="{DynamicResource Text}"
-                                         ToolTip="{Binding ContentStateTip}"/>
-                              <TextBlock Text="{Binding ContentStateText}" FontSize="10" Margin="0,2,0,0"
-                                         TextAlignment="Right" TextTrimming="CharacterEllipsis"
-                                         Foreground="{DynamicResource TextMuted}"
-                                         ToolTip="{Binding ContentStateTip}"
-                                         Visibility="{Binding HasContentState,
-                                                      Converter={StaticResource BoolToVisible}}"/>
-                            </StackPanel>
-                          </Grid>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
+                    <DataGridTemplateColumn x:Name="ColOrgAdvice" Header="清理建议" Width="96" IsReadOnly="True">
+                      <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <TextBlock VerticalAlignment="Center" FontSize="12.5" ToolTip="{Binding ColorBadgeTip}">
+                          <TextBlock.Style><Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{DynamicResource TextDim}"/><Setter Property="Text" Value="待看"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding ColorToneKey}" Value="Green"><Setter Property="Text" Value="可清理"/><Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/></DataTrigger>
+                              <DataTrigger Binding="{Binding ColorToneKey}" Value="Red"><Setter Property="Text" Value="保护"/></DataTrigger>
+                              <DataTrigger Binding="{Binding IsSelectionProtected}" Value="True"><Setter Property="Text" Value="保护"/><Setter Property="Foreground" Value="{DynamicResource TextDim}"/></DataTrigger>
+                              <DataTrigger Binding="{Binding ContainsProtectedItem}" Value="True"><Setter Property="Text" Value="含保护项"/><Setter Property="Foreground" Value="{DynamicResource TextDim}"/></DataTrigger>
+                              <DataTrigger Binding="{Binding IsKeptByUser}" Value="True"><Setter Property="Text" Value="白名单"/><Setter Property="Foreground" Value="{DynamicResource TextDim}"/></DataTrigger>
+                            </Style.Triggers>
+                          </Style></TextBlock.Style>
+                        </TextBlock>
+                      </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn x:Name="ColOrgDate" Header="最近修改" Width="115" IsReadOnly="True">
+                      <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Dir.ModifiedText}" ToolTip="{Binding Dir.ModifiedText}" Style="{StaticResource ToolLabel}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn x:Name="ColOrgSize" Width="179" MinWidth="110" IsReadOnly="True" HeaderStyle="{StaticResource OrganizeSizeHeader}">
+                      <DataGridTemplateColumn.Header><Button x:Name="SortTreeSize" Style="{StaticResource WorkButton}" Click="SortTree_Click" Tag="size" Padding="3,0" Content="大小 ↓"/></DataGridTemplateColumn.Header>
+                      <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                        <DockPanel VerticalAlignment="Center">
+                          <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Margin="6,0,0,0" Padding="0" Width="23" Height="24" ToolTip="更多操作" Click="RowMenu_Click"><Path Data="{StaticResource IconMore}" Width="15" Height="15" Fill="{DynamicResource TextDim}" Stretch="Uniform"/></Button>
+                          <TextBlock DockPanel.Dock="Right" Text="{Binding SizeText}" MinWidth="65" FontSize="13" FontWeight="SemiBold" TextAlignment="Right" Foreground="{DynamicResource Text}"/>
+                          <Border Background="{DynamicResource BarTrack}" Height="4" MaxWidth="68" Margin="0,0,6,0" CornerRadius="2" ClipToBounds="True"><Border Background="{DynamicResource BrandAccent}" Width="{Binding SizeBarWidth}" CornerRadius="2" HorizontalAlignment="Left"/></Border>
+                        </DockPanel>
+                      </DataTemplate></DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
 
                   </DataGrid.Columns>
@@ -2869,137 +1863,6 @@
                   </DockPanel>
                 </Grid>
               </Border>
-
-              <GridSplitter x:Name="OrganizeDetailSplitter" Grid.Column="3" Width="5"
-                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                            ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                            Background="{DynamicResource Border}" Opacity="0.35"
-                            Cursor="SizeWE" Visibility="Collapsed"/>
-
-              <!-- 右侧可折叠、可拖拽宽度的结构化项目详情卡片 -->
-              <Border x:Name="OrganizeItemDetailPanel" Grid.Column="4" Visibility="Collapsed"
-                      Background="{DynamicResource PanelLeft}" BorderBrush="{DynamicResource Border}"
-                      BorderThickness="1,0,0,0">
-                <DockPanel>
-                  <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1"
-                          Padding="14,12,12,12">
-                    <StackPanel>
-                      <Grid Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="*"/>
-                          <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="DetailTitleText" Grid.Column="0" FontSize="15" FontWeight="Bold"
-                                   Foreground="{DynamicResource Text}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <Button x:Name="OrganizeDetailCloseBtn" Grid.Column="1" Style="{StaticResource IconButton}"
-                                Width="26" Height="26" VerticalAlignment="Top" Click="CloseOrganizeDetail_Click"
-                                ToolTip="关闭详情面板">
-                          <Path Data="{StaticResource IconClose}" Width="9.5" Height="9.5" Stretch="Uniform"
-                                Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                        </Button>
-                      </Grid>
-
-                      <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <Border Background="{DynamicResource BrandAccentSoft}" CornerRadius="4" Padding="6,2" Margin="0,0,5,0">
-                          <TextBlock x:Name="DetailRiskTextBadge" FontSize="10.5" FontWeight="SemiBold"
-                                     Foreground="{DynamicResource BrandAccent}"/>
-                        </Border>
-                        <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
-                                BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="0,0,5,0">
-                          <TextBlock x:Name="DetailSourceTextBadge" FontSize="10.5" Foreground="{DynamicResource TextMuted}"/>
-                        </Border>
-                        <Border x:Name="DetailKeptBadge" Visibility="Collapsed"
-                                Background="{DynamicResource BrandAccentSoft}" CornerRadius="4" Padding="6,2">
-                          <TextBlock Text="已加入白名单" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource BrandAccent}"/>
-                        </Border>
-                      </WrapPanel>
-
-                      <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
-                              BorderThickness="1" CornerRadius="8" Padding="11,9">
-                        <StackPanel>
-                          <DockPanel Margin="0,0,0,4">
-                            <TextBlock x:Name="DetailTotalSizeText" DockPanel.Dock="Right" FontSize="12.5" FontWeight="Bold"
-                                       Foreground="{DynamicResource Text}"/>
-                            <TextBlock Text="总占用" FontSize="11.5" Foreground="{DynamicResource TextDim}"/>
-                          </DockPanel>
-                          <DockPanel>
-                            <TextBlock x:Name="DetailCountMetricText" DockPanel.Dock="Right" FontSize="12.5" FontWeight="Bold"
-                                       Foreground="{DynamicResource BrandAccent}"/>
-                            <TextBlock Text="包含子项" FontSize="11.5" Foreground="{DynamicResource TextDim}"/>
-                          </DockPanel>
-                        </StackPanel>
-                      </Border>
-
-                      <TextBlock x:Name="DetailSummaryText" Margin="0,8,0,0" FontSize="11.5"
-                                 Foreground="{DynamicResource TextDim}" TextWrapping="Wrap" LineHeight="18"/>
-                    </StackPanel>
-                  </Border>
-
-                  <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0"
-                          Background="{DynamicResource CardSurface}" Padding="12,10">
-                    <Grid>
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="6"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="6"/>
-                        <ColumnDefinition Width="*"/>
-                      </Grid.ColumnDefinitions>
-                      <Button x:Name="DetailLocateBtn" Grid.Column="0" Style="{StaticResource GhostButton}"
-                              Padding="9,6" FontSize="11.5" Content="目录树定位" Click="DetailLocate_Click"/>
-                      <Button x:Name="DetailKeepBtn" Grid.Column="2" Style="{StaticResource GhostButton}"
-                              Padding="9,6" FontSize="11.5" Content="加入白名单" Click="DetailKeep_Click">
-                        <Button.ContentTemplate>
-                          <DataTemplate>
-                            <TextBlock Text="{Binding}" MaxWidth="62" TextWrapping="Wrap" TextAlignment="Center"/>
-                          </DataTemplate>
-                        </Button.ContentTemplate>
-                      </Button>
-                      <Button x:Name="DetailCheckBtn" Grid.Column="4" Style="{StaticResource OrangePillButton}"
-                              Height="32" Padding="10,0" FontSize="11.5" Content="勾选此项" Click="DetailToggleCheck_Click"/>
-                    </Grid>
-                  </Border>
-
-                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="12,10">
-                    <ItemsControl x:Name="DetailEntriesList">
-                      <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                          <Border Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
-                                  BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,0,5">
-                            <Grid>
-                              <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                              </Grid.ColumnDefinitions>
-                              <TextBlock Grid.Column="0" Text="{Binding DisplayPath}" FontSize="11"
-                                         FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource Text}"
-                                         TextTrimming="CharacterEllipsis" ToolTip="{Binding FullPath}"
-                                         VerticalAlignment="Center" Margin="0,0,6,0"/>
-                              <TextBlock Grid.Column="1" Text="{Binding SizeText}" FontSize="10.5"
-                                         Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                              <Button Grid.Column="2" Style="{StaticResource IconButton}" Width="24" Height="24"
-                                      Margin="0,0,2,0" Click="OrgDetailOpenPath_Click" Tag="{Binding FullPath}"
-                                      ToolTip="在资源管理器中打开">
-                                <Path Data="{StaticResource IconFolderOpen}" Width="12" Height="12" Stretch="Uniform"
-                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                              </Button>
-                              <Button Grid.Column="3" Style="{StaticResource IconButton}" Width="24" Height="24"
-                                      Click="OrgDetailCopyPath_Click" Tag="{Binding FullPath}"
-                                      ToolTip="复制完整路径">
-                                <Path Data="{StaticResource IconCopy}" Width="11.5" Height="11.5" Stretch="Uniform"
-                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                              </Button>
-                            </Grid>
-                          </Border>
-                        </DataTemplate>
-                      </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                  </ScrollViewer>
-                </DockPanel>
-              </Border>
-            </Grid>
           </DockPanel>
           <DockPanel x:Name="CleanPane" Visibility="Collapsed">
             <StackPanel x:Name="CleanProgressPanel" DockPanel.Dock="Top" Margin="20,12,20,10" Visibility="Collapsed">
@@ -3544,11 +2407,122 @@
     </Grid>
   </DockPanel>
 
-  <!-- 弹层 = 遮罩 + 内容**两层**，不是父子套在一起。
-       以前 DialogCard 是 Overlay 的子元素，而淡入淡出动画改的是 Overlay.Opacity，
-       WPF 的 Opacity 会**乘到子元素上**，于是动画期间弹层内容自己也是半透明的，
-       后面的列表直接从弹层里透出来（截图里那个重叠现象）。
-       现在遮罩单独动画，卡片始终保持不透明，只做轻微的缩放。 -->
+  <Grid x:Name="OrganizeItemDetailPanel" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle"
+        KeyboardNavigation.ControlTabNavigation="Cycle" PreviewKeyDown="ItemDetail_KeyDown">
+    <Border Background="{DynamicResource Overlay}" MouseLeftButtonDown="ItemDetailBackdrop_Click"/>
+    <Border x:Name="ItemDetailCard" Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
+            BorderThickness="1" CornerRadius="8" Width="480" MaxHeight="690" Margin="16,20"
+            HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="True" AutomationProperties.Name="项目详情">
+      <Border.Resources>
+        <Style x:Key="DetailHeading" TargetType="TextBlock">
+          <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+          <Setter Property="FontSize" Value="13.5"/><Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="DetailBodyText" TargetType="TextBlock">
+          <Setter Property="Foreground" Value="{DynamicResource TextDim}"/><Setter Property="FontSize" Value="13"/>
+          <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="LineHeight" Value="21"/>
+          <Setter Property="Margin" Value="0,6,0,0"/>
+        </Style>
+        <Style x:Key="DetailAction" TargetType="Button" BasedOn="{StaticResource WorkButton}">
+          <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+          <Setter Property="Foreground" Value="{DynamicResource Text}"/><Setter Property="Height" Value="35"/>
+          <Setter Property="Margin" Value="0,0,7,0"/><Setter Property="Padding" Value="10,4"/>
+          <Setter Property="FontSize" Value="13"/>
+        </Style>
+      </Border.Resources>
+      <DockPanel>
+        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="18,9,15,9">
+          <DockPanel>
+            <Button x:Name="OrganizeDetailCloseBtn" DockPanel.Dock="Right" Style="{StaticResource WorkButton}" Width="34" Height="34"
+                    Click="CloseOrganizeDetail_Click" ToolTip="关闭" AutomationProperties.Name="关闭项目详情">
+              <Path Data="{StaticResource IconClose}" Stretch="Uniform" Fill="{DynamicResource TextDim}" Width="12" Height="12"/>
+            </Button>
+            <TextBlock Text="项目详情" VerticalAlignment="Center" Style="{StaticResource DetailHeading}" FontSize="15"/>
+          </DockPanel>
+        </Border>
+        <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="12,13,18,13">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="DetailLocateBtn" Style="{StaticResource DetailAction}" Click="DetailLocate_Click">
+              <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconSearch}" Stretch="Uniform" Fill="{DynamicResource TextDim}" Width="14" Height="14" Margin="0,0,6,0"/><TextBlock Text="目录树定位"/></StackPanel>
+            </Button>
+            <Button x:Name="DetailKeepBtn" Style="{StaticResource DetailAction}" Click="DetailKeep_Click">
+              <Button.ContentTemplate><DataTemplate>
+                <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconShieldOutline}" Stretch="Uniform" Fill="{DynamicResource TextDim}" Width="14" Height="14" Margin="0,0,6,0"/><TextBlock Text="{Binding}"/></StackPanel>
+              </DataTemplate></Button.ContentTemplate>
+            </Button>
+            <Button x:Name="DetailCheckBtn" Style="{StaticResource PrimaryButton}" Height="35" Padding="11,4" FontSize="13" Click="DetailToggleCheck_Click" ToolTipService.ShowOnDisabled="True">
+              <Button.ContentTemplate><DataTemplate>
+                <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconCheckmark}" Stretch="Uniform" StrokeThickness="1.7" StrokeLineJoin="Round" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Width="13" Height="13" Margin="0,0,6,0"/><TextBlock Text="{Binding}"/></StackPanel>
+              </DataTemplate></Button.ContentTemplate>
+            </Button>
+          </StackPanel>
+        </Border>
+        <ScrollViewer x:Name="ItemDetailScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+          <StackPanel Margin="22,22,22,22">
+            <DockPanel Height="27">
+              <Border DockPanel.Dock="Right" Padding="8,3" CornerRadius="4" Background="{DynamicResource HoverBg}">
+                <StackPanel Orientation="Horizontal">
+                  <Path x:Name="DetailRiskIcon" Stretch="Uniform" Width="14" Height="14" Fill="{DynamicResource TextDim}" Margin="0,0,5,0"/>
+                  <TextBlock x:Name="DetailRiskTextBadge" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Text}"/>
+                </StackPanel>
+              </Border>
+              <Path x:Name="DetailItemIcon" Stretch="Uniform" Width="28" Height="25" Data="{StaticResource IconFolder}" Fill="#FFCA66" Stroke="#BE7C1E" StrokeThickness="1.1"/>
+              <Button x:Name="DetailBackBtn" HorizontalAlignment="Left" Margin="10,0,0,0" Padding="5,2" Style="{StaticResource WorkButton}" Click="DetailBack_Click">
+                <StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconBack}" Stretch="Uniform" Width="13" Height="13" Fill="{DynamicResource TextDim}" Margin="0,0,5,0"/><TextBlock Text="上一级"/></StackPanel>
+              </Button>
+            </DockPanel>
+            <TextBlock x:Name="DetailTitleText" Margin="0,12,0,2" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource Text}" TextWrapping="Wrap"/>
+            <DockPanel MinHeight="32">
+              <Button DockPanel.Dock="Right" x:Name="DetailCopyBtn" Style="{StaticResource WorkButton}" Padding="8,5" ToolTip="复制完整路径" AutomationProperties.Name="复制完整路径" Click="OrgDetailCopyPath_Click">
+                <Path Data="{StaticResource IconCopy}" Stretch="Uniform" Width="15" Height="15" Fill="{DynamicResource TextDim}"/>
+              </Button>
+              <Button DockPanel.Dock="Right" x:Name="DetailOpenBtn" Style="{StaticResource WorkButton}" Padding="8,5" ToolTip="在资源管理器中打开" AutomationProperties.Name="在资源管理器中打开" Click="OrgDetailOpenPath_Click">
+                <Path Data="{StaticResource IconFolderOpen}" Stretch="Uniform" Width="16" Height="16" Fill="{DynamicResource TextDim}"/>
+              </Button>
+              <TextBlock x:Name="DetailPathText" Margin="0,0,8,0" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource TextDim}"/>
+            </DockPanel>
+            <Grid Margin="0,20,0,10">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <StackPanel><TextBlock Style="{StaticResource ToolLabel}" Text="占用空间"/><TextBlock x:Name="DetailTotalSizeText" Margin="0,6,0,0" Style="{StaticResource DetailHeading}" FontSize="15"/></StackPanel>
+              <StackPanel Grid.Column="1" HorizontalAlignment="Right"><TextBlock Style="{StaticResource ToolLabel}" Text="最近修改" HorizontalAlignment="Right"/><TextBlock x:Name="DetailModifiedText" Style="{StaticResource DetailHeading}" Margin="0,6,0,0" FontSize="15"/></StackPanel>
+            </Grid>
+            <ProgressBar x:Name="DetailUsageBar" Maximum="100" Height="5" Foreground="{DynamicResource BrandAccent}" Background="{DynamicResource BarTrack}" BorderThickness="0"/>
+            <TextBlock x:Name="DetailUsageText" Margin="0,7,0,0" Style="{StaticResource ToolLabel}"/>
+            <Border Background="{DynamicResource Border}" Height="1" Margin="0,20,0,18"/>
+            <DockPanel>
+              <TextBlock x:Name="DetailSourceTextBadge" DockPanel.Dock="Right" Style="{StaticResource ToolLabel}"/>
+              <Path Data="{StaticResource IconClassifyOutline}" Width="15" Height="15" Stretch="Uniform" Fill="{DynamicResource BrandAccent}" Margin="0,0,7,0"/>
+              <TextBlock x:Name="DetailCategoryText" Style="{StaticResource DetailHeading}" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+            <TextBlock x:Name="DetailPurposeText" Style="{StaticResource DetailBodyText}"/>
+            <TextBlock Text="处理建议" Style="{StaticResource DetailHeading}" Margin="0,18,0,0"/>
+            <TextBlock x:Name="DetailSummaryText" Style="{StaticResource DetailBodyText}"/>
+            <TextBlock x:Name="DetailCountMetricText" Style="{StaticResource DetailHeading}" Margin="0,17,0,5"/>
+            <ItemsControl x:Name="DetailEntriesList">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Button Style="{StaticResource WorkButton}" Padding="1,4" Height="32" Click="DetailChild_Click" ToolTip="{Binding FullPath}" AutomationProperties.Name="{Binding Name}">
+                  <DockPanel>
+                    <Path DockPanel.Dock="Right" Data="{StaticResource IconChevronRight}" Fill="{DynamicResource TextDim}" Width="8" Height="10" Stretch="Uniform" Margin="10,0,4,0"/>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding SizeText}" Foreground="{DynamicResource Text}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Path Width="14" Height="14" Margin="0,0,8,0" Stretch="Uniform">
+                      <Path.Style><Style TargetType="Path">
+                        <Setter Property="Data" Value="{StaticResource IconFileLines}"/><Setter Property="Fill" Value="{DynamicResource TextDim}"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding IsDirectory}" Value="True">
+                          <Setter Property="Data" Value="{StaticResource IconFolder}"/><Setter Property="Fill" Value="#FFCA66"/><Setter Property="Stroke" Value="#BE7C1E"/><Setter Property="StrokeThickness" Value="0.65"/>
+                        </DataTrigger></Style.Triggers>
+                      </Style></Path.Style>
+                    </Path>
+                    <TextBlock Text="{Binding Name}" Margin="0,0,10,0" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
+                  </DockPanel>
+                </Button>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+  </Grid>
+
   <Grid x:Name="OverlayRoot" Visibility="Collapsed">
     <Border x:Name="Overlay" Background="{DynamicResource Overlay}" Opacity="0"
             MouseLeftButtonDown="Overlay_Click"/>
@@ -4045,7 +3019,7 @@
                            Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
                 <Border Margin="8,0,0,0" Padding="7,1.5" CornerRadius="5"
                         Background="{DynamicResource BrandAccentSoft}" VerticalAlignment="Center">
-                  <TextBlock x:Name="AboutVersionBadge" Text="v4.1.0" FontSize="10.5"
+                  <TextBlock x:Name="AboutVersionBadge" Text="v4.2.0" FontSize="10.5"
                              FontWeight="SemiBold" Foreground="{DynamicResource BrandAccent}"/>
                 </Border>
               </StackPanel>
@@ -4083,6 +3057,78 @@
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel x:Name="ScanDetailsContent"/>
         </ScrollViewer>
+        <Grid x:Name="FolderPreviewBody" Visibility="Collapsed" MaxHeight="330">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,12">
+            <TextBlock x:Name="PreviewCapacity" DockPanel.Dock="Right" FontSize="20" Foreground="{DynamicResource BrandAccent}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <StackPanel>
+              <TextBlock x:Name="PreviewCount" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource Text}"/>
+              <TextBlock x:Name="PreviewBreakdown" FontSize="12" Margin="0,5,8,0" Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
+            </StackPanel>
+          </DockPanel>
+          <Border Grid.Row="1" Background="{DynamicResource PanelLeft}" Padding="12,7" BorderThickness="1,1,1,0" BorderBrush="{DynamicResource Border}" CornerRadius="6,6,0,0">
+            <DockPanel>
+              <TextBlock Text="大小" Style="{StaticResource ToolLabel}" DockPanel.Dock="Right" Width="82" TextAlignment="Right" Margin="0,0,9,0"/>
+              <TextBlock Text="处理方式" Style="{StaticResource ToolLabel}" DockPanel.Dock="Right" Width="92" TextAlignment="Center"/>
+              <TextBlock Text="项目与位置" Style="{StaticResource ToolLabel}"/>
+            </DockPanel>
+          </Border>
+          <ListBox x:Name="FolderPreviewList" Grid.Row="2" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                   Background="{DynamicResource CardSurface}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True"
+                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                  <Border x:Name="ItemSurface" Padding="11,9" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Background="Transparent">
+                    <ContentPresenter HorizontalAlignment="Stretch"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource HoverBg}"/></Trigger>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource SelectBg}"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value></Setter>
+              </Style>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate><DataTemplate>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="92"/><ColumnDefinition Width="82"/></Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,8,0">
+                  <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Text}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                  <TextBlock Text="{Binding Path}" Foreground="{DynamicResource TextDim}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap" ToolTip="{Binding Path}"/>
+                  <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0">
+                    <TextBlock.Style><Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding State}" Value="NeedsConfirm"><Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/></DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Ready"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                        <DataTrigger Binding="{Binding Reason}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style></TextBlock.Style>
+                  </TextBlock>
+                </StackPanel>
+                <TextBlock Grid.Column="1" FontSize="12" TextAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding StateText}">
+                  <TextBlock.Style><Style TargetType="TextBlock">
+                    <Setter Property="Text" Value="跳过"/><Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding State}" Value="Ready"><Setter Property="Text" Value="移入回收站"/></DataTrigger>
+                      <DataTrigger Binding="{Binding State}" Value="NeedsConfirm"><Setter Property="Text" Value="敏感位置"/><Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/><Setter Property="FontWeight" Value="SemiBold"/></DataTrigger>
+                    </Style.Triggers>
+                  </Style></TextBlock.Style>
+                </TextBlock>
+                <TextBlock Grid.Column="2" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource Text}"/>
+              </Grid>
+            </DataTemplate></ListBox.ItemTemplate>
+          </ListBox>
+          <DockPanel Grid.Row="3" Margin="0,12,0,0">
+            <Path Width="14" Height="14" Stretch="Uniform" Fill="{DynamicResource TextDim}" Data="{StaticResource IconInfo}" Margin="0,1,7,0"/>
+            <TextBlock Text="仅移入回收站，回收站不可用时跳过。清空回收站后才会释放空间。" TextWrapping="Wrap" Foreground="{DynamicResource TextDim}" FontSize="12"/>
+          </DockPanel>
+        </Grid>
         <ScrollViewer x:Name="AlertBody" MaxHeight="360" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
           <TextBlock x:Name="AlertText" Foreground="{DynamicResource Text}" TextWrapping="Wrap" Margin="0,0,0,8"/>
         </ScrollViewer>
@@ -4244,22 +3290,14 @@
           </DataGrid>
         </Grid>
 
-        <!-- ===== AI 清理报告：可交互建议卡 =====
-             AI 只写「建议」和「依据」；加入清理只是勾选候选项，跳到清理页只是换范围。
-             真正的删除仍然要用户在清理页显式确认，走预检 + 回收站。 -->
-        <ScrollViewer x:Name="ReportBody" MaxHeight="560" Visibility="Collapsed"
-                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel x:Name="ReportContent"/>
-        </ScrollViewer>
-
         <Border x:Name="ConfirmReminderBanner" Visibility="Collapsed" Margin="0,12,0,0"
                 Padding="12,10" CornerRadius="8" Background="#1AE05555" BorderBrush="#66E05555" BorderThickness="1">
-          <StackPanel>
+          <ScrollViewer MaxHeight="70" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
             <TextBlock Text="删除前提醒（不阻止清理）" FontSize="11.5" FontWeight="SemiBold"
                        Foreground="#C93B3B" Margin="0,0,0,4"/>
             <TextBlock x:Name="ConfirmReminderText" FontSize="11.5" Foreground="#C93B3B"
                        TextWrapping="Wrap" LineHeight="17"/>
-          </StackPanel>
+          </StackPanel></ScrollViewer>
         </Border>
 
         <StackPanel x:Name="ConfirmButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0" Visibility="Collapsed">

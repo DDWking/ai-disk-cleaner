@@ -70,6 +70,8 @@ public partial class MainWindow
         public required IReadOnlyList<string> EntryPoints { get; init; }
         public int Unlisted { get; init; }
         public string Note { get; init; } = "";
+        public int Skipped { get; init; }
+        public AnalysisUsage? Usage { get; init; }
         public Dictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)> Annotations { get; init; }
             = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<OrganizeNode> DirectFiles { get; init; } = new();
@@ -81,14 +83,8 @@ public partial class MainWindow
         public HashSet<OrganizeNode>? FilterSet { get; init; }
         public ClassifyView Classification { get; init; } = new();
         public bool HasPlan { get; init; }
-        public bool Sorted { get; init; }
-        public bool KeepHeader { get; init; }
-        public DateTime? RestoredUtc { get; init; }
-        public string Warning { get; init; } = "";
-        public bool ReportShown { get; init; }
         public double Offset { get; init; }
         public OrganizeNode? Selected { get; init; }
-        public StorageTotals? Storage { get; init; }
     }
 
     private CancellationTokenSource? _driveSwitchCts;
@@ -150,16 +146,14 @@ public partial class MainWindow
         {
             Rows = _organizeRows, All = _organizeAll, Roots = _organizeRoots, ByDir = _organizeByDir,
             EntryPoints = _organizeEntryPoints, Unlisted = _organizeUnlistedTotal, Note = _organizeNote,
+            Skipped = _organizeSkipped, Usage = _analysisUsage,
             Annotations = _aiReportAnnotations, DirectFiles = _directFilesMaterialized,
             FilterExpanded = _filterExpandedNodes, DrillChildren = _filterDrillChildren,
             DrillOnly = _filterDrillOnlyNodes, Filter = _organizeColorFilter,
             PendingOnly = _organizePendingOnly, FilterSet = _organizeFilterSet,
             Classification = _classifyView, HasPlan = _classifyHasAiPlan && _classifyBuiltForScan == _scanGeneration,
-            Sorted = _classifySortActive, KeepHeader = _classifyKeepHeaderVisible,
-            RestoredUtc = _classifyRestoredFromDiskAtUtc, Warning = _classifyAiWarning,
-            ReportShown = OrganizeReportPanel?.Visibility == Visibility.Visible,
             Offset = FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0,
-            Selected = OrganizeGrid?.SelectedItem as OrganizeNode, Storage = _storageTotals,
+            Selected = OrganizeGrid?.SelectedItem as OrganizeNode,
         };
     }
 
@@ -195,8 +189,7 @@ public partial class MainWindow
         {
             Rows = rows, All = tree.All, Roots = tree.Roots, ByDir = tree.ByDir,
             EntryPoints = tree.EntryPoints, Unlisted = tree.UnlistedTotal,
-            Note = tree.Skipped > 0 ? Loc.OrganizeSkippedNoAccess(tree.Skipped) : "",
-            Storage = CalculateStorageTotals(SnapshotStorage(tree.All)),
+            Skipped = tree.Skipped,
         };
     }
 
@@ -211,6 +204,8 @@ public partial class MainWindow
         _organizeEntryPoints = view.EntryPoints;
         _organizeUnlistedTotal = view.Unlisted;
         _organizeNote = view.Note;
+        _organizeSkipped = view.Skipped;
+        _analysisUsage = view.Usage;
         _aiReportAnnotations = view.Annotations;
         _directFilesMaterialized = view.DirectFiles;
         _filterExpandedNodes = view.FilterExpanded;
@@ -221,18 +216,11 @@ public partial class MainWindow
         _organizeFilterSet = view.FilterSet;
         _organizeMenuNode = _lastJumpNode = null;
         _classifyView = view.Classification;
+        SyncKeepStateToOrganizeNodes();
+        UpdateProtectedParents();
         _classifyHasAiPlan = view.HasPlan;
         _classifyBuiltForScan = view.HasPlan ? _scanGeneration : -1;
-        _classifyBuiltForDrive = view.HasPlan ? _activeDriveKey : "";
-        _classifySortActive = view.Sorted;
-        _classifyKeepHeaderVisible = view.KeepHeader;
-        _classifyRestoredFromDiskAtUtc = view.RestoredUtc;
-        _classifyAiWarning = view.Warning;
-        _classifyAnimInFlight = false;
-        _activeFlightEndTick.Clear();
-        _storageRevision++;
-        _storageTotals = view.Storage;
-        if (_storageTotals == null && view.All.Count > 0) UpdateStorageBreakdownBar();
+        RestoreTreeControls();
         OrganizeGrid.ShowRows(view.Rows);
         if (view.Selected != null) OrganizeGrid.SelectedItem = view.Selected;
         if (view.Offset > 0) RestoreOrganizeViewport(null, view.Offset);
@@ -253,7 +241,6 @@ public partial class MainWindow
         _dupIncomplete = entry.DupIncomplete;
         _agentSession = entry.AgentSession;
         _lastAgentReport = entry.AgentReport;
-        _lastAgentError = _agentProgressText = "";
         _loadingDrive = false;
         SetTopScanBeam(false);
         AttachDriveView(view);
@@ -263,12 +250,8 @@ public partial class MainWindow
         RefreshFolderDeleteBar(animate: false);
         ShowScanQuality();
         if (CleanPane?.Visibility == Visibility.Visible) RefreshCleanUi();
-        else RefreshOrganizeClassifyShortcutBar();
         UpdateAiReportButton();
         UpdateStopButton();
-        bool showReport = view.ReportShown && entry.AgentReport != null;
-        if (showReport) ShowDockedAgentReport(entry.AgentReport!, animate: false);
-        else SetDockedReportVisible(false, animate: false);
         SetStatus($"{entry.Drive} 已就绪");
         if (entry.CleanReport == null && CleanPane?.Visibility == Visibility.Visible)
             _ = RunCleanPipelineAsync(entry.Root);
@@ -299,8 +282,6 @@ public partial class MainWindow
         ScanProgressBar.IsIndeterminate = false;
         HideCleanProgress();
         CloseOrganizeItemDetail();
-        if (_scanRingActive) CompleteRadialScanGrowthImmediate();
-        if (_agentBusy) SetRadialAiRotating(false);
         bool Current() => !ct.IsCancellationRequested && generation == _scanGeneration && target == _activeDriveKey;
         try
         {
@@ -319,10 +300,8 @@ public partial class MainWindow
                 _allFiles = new();
                 ClearCleanLayers();
                 AttachDriveView(new DriveView { Rows = new(), All = new(), Roots = new(), ByDir = new(), EntryPoints = [] });
-                SetDockedReportVisible(false, animate: false);
                 UpdateVolumeInfo();
                 UpdateOrganizeHeader();
-                RefreshOrganizeClassifyShortcutBar();
                 RefreshFolderDeleteBar(animate: false);
                 UpdateAiReportButton();
                 UpdateStopButton();
@@ -419,8 +398,6 @@ public partial class MainWindow
         }
         bool wasHidden = BgPreloadBanner.Visibility != Visibility.Visible;
         BgPreloadBanner.Visibility = Visibility.Visible;
-        if (wasHidden)
-            AnimateSlideFadeIn(BgPreloadBanner, offsetY: -6, durationMs: 200, fromOpacity: 0.0);
         RefreshDriveCards();
     }
 
@@ -559,8 +536,6 @@ public partial class MainWindow
     private void DriveCardRescan_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (sender is System.Windows.Controls.Button { Content: UIElement icon })
-            AnimateSpinIconOnce(icon, 480);
         if ((sender as FrameworkElement)?.DataContext is not DriveCardItem card || DriveBox == null)
             return;
         if (_rightTab != RightTab.Clean && _rightTab != RightTab.Organize)
@@ -792,7 +767,6 @@ public partial class MainWindow
     {
         CancelQuietly(_driveSwitchCts);
         _scanGeneration++;
-        _storageRevision++;
         CancelQuietly(_scanCts);
         CancelQuietly(_analyzeCts);
         CancelQuietly(_dupCts);

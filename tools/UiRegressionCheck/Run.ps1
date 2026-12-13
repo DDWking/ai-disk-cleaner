@@ -91,8 +91,9 @@ Assert-True 'tab switching uses RightTab without Uninstall' `
     ($cs -match 'private enum RightTab \{ Organize, Clean \}' -and
      $cs -notmatch 'RightTab\.Uninstall' -and
      -not ([regex]::Match($cs, 'ShowRightTab\([0-9]\)').Success))
-Assert-True 'unified virtual-classify bar exists and physical move modal/buttons are removed' `
-    ($xaml -match '(?s)x:Name="OrganizeStageGrid".*?x:Name="OrganizeClassifyBar"' -and
+Assert-True 'category filters are in the left rail, with no alternate grouping or move actions' `
+    ($xaml -match '(?s)x:Name="NavRailPanel".*?x:Name="OrganizeFilterBar".*?x:Name="CategoryFilters".*?x:Name="OrganizeStageGrid"' -and
+     $xaml -notmatch 'x:Name="OrganizeClassifyBar"' -and
      $xaml -notmatch 'x:Name="ClassifyModalBody"' -and
      $xaml -notmatch 'x:Name="ClassifyActionBtn"' -and
      $xaml -notmatch 'x:Name="ClassifyReportActionBtn"')
@@ -104,16 +105,19 @@ Assert-True 'legacy CleanPane stays collapsed in merged cleanup mode' `
     ($xaml -match '(?s)x:Name="CleanPane"[^>]*Visibility="Collapsed"')
 
 # --- 3. tidy-up workspace structure -----------------------------------------
-Assert-True 'tidy-up columns are name / what-it-is / size (the actions column is gone)' `
-    ($xaml -match '(?s)x:Name="ColOrgName".*?x:Name="ColOrgPurpose".*?x:Name="ColOrgSize"' -and
+Assert-True 'tree columns keep folder, purpose, advice, modified date and size in order' `
+    ($xaml -match '(?s)x:Name="ColOrgName".*?x:Name="ColOrgPurpose".*?x:Name="ColOrgAdvice".*?x:Name="ColOrgDate".*?x:Name="ColOrgSize"' -and
      $xaml -notmatch 'ColOrgAction')
-Assert-True 'real path sits on a second line in the row' `
-    ($xaml -match '(?s)x:Name="ColOrgName".*?Binding RelativePath')
+Assert-True 'tree keeps full paths in name tooltips and the detail dialog, not in a duplicate line' `
+    ($xaml -match 'x:Name="OrgNameText"[^>]*ToolTip="\{Binding FullPath\}"' -and
+     $xaml -notmatch 'Style="\{StaticResource SubLine\}" Text="\{Binding FullPath\}"' -and
+     $xaml -match 'x:Name="DetailPathText"')
 Assert-True 'tidy-up does not copy the clean candidate space or clean buttons' `
     ($orgPane.Length -gt 0 -and $orgPane -notmatch 'CheckAndCleanBtn' -and
      $orgPane -notmatch 'CleanSelectionSummary' -and $orgPane -notmatch 'CleanActionBar')
-Assert-True 'rows can grow when a detail block is open' `
-    ($xaml -match 'RowHeight="NaN"' -and $xaml -match 'MinRowHeight="46"')
+Assert-True 'tree rows support normal and compact density and use recycled containers' `
+    ($xaml -match 'RowHeight="NaN"' -and $xaml -match 'MinRowHeight="56"' -and
+     $xaml -match 'Click="Density_Click"' -and $orgPane -match 'VirtualizingPanel.VirtualizationMode="Recycling"')
 Assert-True 'purpose text opens the detail pane without a separate action column' `
     ($xaml -match '(?s)x:Name="ColOrgPurpose".*?Click="OrganizePurpose_Click".*?Binding DisplayOrClassifyReasonLine' -and
      $xaml -notmatch 'OrganizeRowDetailBtn_Click' -and
@@ -246,34 +250,25 @@ Assert-True 'the lamp result survives a restart (health is persisted, key is not
 $iOrgPane = $xaml.IndexOf('x:Name="OrganizePane"', [StringComparison]::Ordinal)
 $iReportBtn = $xaml.IndexOf('x:Name="AiReportBtn"', [StringComparison]::Ordinal)
 $iCleanPane = $xaml.IndexOf('x:Name="CleanPane"', [StringComparison]::Ordinal)
-Assert-True 'the folder-delete page (not the clean page) has the AI analysis button' `
-    ($xaml -match 'x:Name="AiReportBtn"' -and $xaml -match 'Click="AiReport_Click"' -and
-     $loc -match 'AiReportBtn' -and
-     $iOrgPane -gt 0 -and $iReportBtn -gt $iOrgPane -and $iCleanPane -gt $iReportBtn)
-Assert-True 'the report renders inside the dialog card' `
-    ($xaml -match 'x:Name="ReportBody"' -and $xaml -match 'x:Name="ReportContent"' -and
-     $agent -match 'ReportBody\.Visibility = Visibility\.Visible' -and
-     $agent -match 'DialogCard\.Width = 940')
-Assert-True 'the folder page also provides a right-side docked report split panel' `
-    ($xaml -match 'x:Name="OrganizeReportPanel"' -and
-     $xaml -match 'x:Name="OrganizeReportContent"' -and
-     $xaml -match 'x:Name="AiReportToggleBtn"' -and
-     $agent -match 'ShowDockedAgentReport' -and
-     $agent -match 'SetDockedReportVisible' -and
-     $agent -match 'RefreshDockedReportPlaceholder')
-Assert-True 'the report only locates the folder (never checks it, never deletes)' `
-    ($agent -match 'RevealReportFolder' -and $agent -match 'ShowRightTab\(RightTab\.Organize\)' -and
-     $agent -match 'RevealOrganizeFolder' -and
-     $agent -notmatch 'AddReportItemToCleanup' -and $agent -notmatch 'JumpToReportFolder' -and
-     $agent -notmatch '\.Selected = true' -and $agent -notmatch 'IsChecked' -and
-     $orgsrc -match 'RevealOrganizeFolder' -and $orgsrc -match 'ScrollIntoView' -and
-     $loc -match 'AiReportJump')
-Assert-True 'the report is built from groups and evidence, not free text' `
-    ($agent -match 'BuildReportItem' -and $agent -match 'MakeBadge' -and
-     $loc -match 'AiReportEvidence' -and $loc -match 'AiReportRisk')
+Assert-True 'AI analysis is next to scan in the shared toolbar' `
+    ($xaml -match '(?s)x:Name="ScanButton".*?x:Name="AiReportBtn".*?Click="AiReport_Click"' -and
+     $iReportBtn -gt 0 -and $iReportBtn -lt $iOrgPane -and $iOrgPane -lt $iCleanPane)
+Assert-True 'no report dialog or report toggle remains after analysis' `
+    ($xaml -notmatch 'x:Name="(ReportBody|ReportContent|AiReportToggleBtn)"' -and
+     $agent -notmatch 'ShowDockedAgentReport|SetDockedReportVisible|PopulateReportPanel')
+Assert-True 'single-item detail is a centered dialog outside the table, with no report or side splitter' `
+    ($xaml -match '(?s)x:Name="OrganizeItemDetailPanel".*?x:Name="ItemDetailCard".*?HorizontalAlignment="Center" VerticalAlignment="Center".*?x:Name="DetailTitleText"' -and
+     $xaml -notmatch 'x:Name="(OrganizeDetailSplitter|DetailPanelColumn|OrganizeReportPanel|OrganizeReportContent)"')
+Assert-True 'AI annotates original nodes without selecting or deleting them' `
+    ($agent -match 'ApplyReportToOrganizeTree' -and $agent -match 'node\.ApplyAiAnnotation' -and
+     $agent -notmatch 'AddReportItemToCleanup|JumpToReportFolder|\.Selected\s*=\s*true|\.IsChecked\s*=' -and
+     $orgsrc -match 'RevealOrganizeFolder' -and $orgsrc -match 'ScrollIntoView')
+Assert-True 'analysis maps structured verdicts and risk to folder annotations' `
+    ($agent -match 'ResolveReportFolder' -and $agent -match 'ReportVerdict\.Recommend' -and
+     $agent -match 'ReportVerdict\.Keep' -and $agent -match 'Loc\.AiReportRisk')
 Assert-True 'the report never deletes or moves anything itself' `
     ($agent -notmatch 'SendToRecycle|File\.Delete|Directory\.Delete|DeletionExecutor|RecycleService')
-Assert-True 'closing the report restores the normal dialog width' `
+Assert-True 'ordinary dialogs use the standard width and analysis controls refresh' `
     ($cs -match 'DialogCard\.Width = 520' -and
      $agent -match 'UpdateAiReportButton' -and $cs -match 'UpdateAiReportButton')
 Assert-True 'the AI button only enables after a scan, and not while busy' `

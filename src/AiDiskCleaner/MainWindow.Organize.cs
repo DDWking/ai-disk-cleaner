@@ -60,6 +60,7 @@ public partial class MainWindow
 
     /// <summary>一次性的短提示（打开失败、纠正完成之类），跟着统计行显示。</summary>
     private string _organizeNote = "";
+    private int _organizeSkipped;
 
     /// <summary>右键目标。</summary>
     private OrganizeNode? _organizeMenuNode;
@@ -104,21 +105,13 @@ public partial class MainWindow
         if (OrganizeGrid == null) return;
         if (TabOrganizeBtn != null) TabOrganizeBtn.Content = Loc.TabOrganize;
         OrganizeGrid.ItemsSource = _organizeRows;
-        ColOrgName.Header = Loc.OrganizeColName;
         ColOrgPurpose.Header = Loc.OrganizeColPurpose;
-        ColOrgSize.Header = Loc.OrganizeColSize;
-        // 「操作」列已整体移除：每行两个图标在两千多行的列表里只是噪音。
-        // 「在资源管理器中打开」右键菜单里本来就有。
-        // 页头**没有标题**：Tab 上写的就是「按文件夹删除」，这里不再重复一遍。
-        // 右键菜单只剩两个只读动作：打开目录 / 复制路径。
-        // 「纠正用途」与「展开子文件夹」已移除 —— 展开箭头就在行里，纠正不再是这一页的能力。
         OrgCtxOpen.Header = Loc.OrganizeOpen;
         OrgCtxCopy.Header = Loc.OrganizeCopyPath;
-        if (OrganizeGridHost != null)
-            OrganizeGridHost.SizeChanged += (_, _) => ApplyOrganizeColumnPriority(OrganizeContentWidth());
+        OrganizeGridHost.SizeChanged -= TreeHost_SizeChanged;
+        OrganizeGridHost.SizeChanged += TreeHost_SizeChanged;
         ApplyOrganizeColumnPriority(OrganizeContentWidth());
         UpdateOrganizeHeader();
-        UpdateColorFilterButtons();
         // 后端 FolderDelete 合同（MainWindow.FolderDelete.cs）在这里刷新底部执行栏
         RefreshFolderDeleteBar();
     }
@@ -138,10 +131,24 @@ public partial class MainWindow
     /// </summary>
     private void ApplyOrganizeColumnPriority(double width)
     {
-        if (OrganizeGrid == null || ColOrgSize == null) return;
-        if (ColOrgPurpose != null)
-            ColOrgPurpose.Visibility = width > 0 && width < 360 ? Visibility.Collapsed : Visibility.Visible;
-        ColOrgSize.Visibility = width > 0 && width < 290 ? Visibility.Collapsed : Visibility.Visible;
+        if (OrganizeGrid == null || ColOrgSize == null || width < 1) return;
+        ColOrgDate.Visibility = width >= 825 ? Visibility.Visible : Visibility.Collapsed;
+        ColOrgPurpose.Visibility = width >= 520 ? Visibility.Visible : Visibility.Collapsed;
+        ColOrgAdvice.Visibility = width >= 400 ? Visibility.Visible : Visibility.Collapsed;
+        double sizeWidth = width >= 760 ? 179 : 115;
+        ColOrgSize.Width = new DataGridLength(sizeWidth);
+        double remaining = width - 42 - sizeWidth - (width >= 825 ? 115 : 0) - (width >= 400 ? 96 : 0);
+        double nameWidth = width >= 520 ? Math.Floor(remaining * 0.52) : remaining;
+        ColOrgName.Width = new DataGridLength(Math.Max(114, nameWidth));
+        ColOrgPurpose.Width = new DataGridLength(Math.Max(100, remaining - nameWidth));
+        TreeSearchBox.Width = width >= 650 ? 172 : width >= 470 ? 130 : 82;
+        TreeStats.Visibility = width >= 500 ? Visibility.Visible : Visibility.Collapsed;
+        TreeTitle.Visibility = width >= 300 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void TreeHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) ApplyOrganizeColumnPriority(OrganizeContentWidth());
     }
 
     // ==================== 重建对象列表 ====================
@@ -316,9 +323,6 @@ public partial class MainWindow
     }
 
     private CancellationTokenSource? _startupChoreographyCts;
-    private bool _scanRowStreamActive;
-    private List<OrganizeNode>? _scanStreamPendingFlush;
-
     private void CancelStartupChoreographyAndFlush()
     {
         var cts = _startupChoreographyCts;
@@ -328,220 +332,13 @@ public partial class MainWindow
             try { cts.Cancel(); } catch { }
             try { cts.Dispose(); } catch { }
         }
-
-        _scanRowStreamActive = false;
-        RestoreMechaAssemblyVisualsImmediate();
-
-        var pending = _scanStreamPendingFlush;
-        _scanStreamPendingFlush = null;
-        if (pending != null && pending.Count > 0)
-        {
-            var existing = new HashSet<OrganizeNode>(_organizeRows, ReferenceEqualityComparer.Instance);
-            foreach (var row in pending)
-            {
-                if (existing.Add(row))
-                    _organizeRows.Add(row);
-            }
-            MarkCoveredRows();
-            UpdateRowSizeShares();
-            UpdateOrganizeHeader();
-            RefreshFolderDeleteBar();
-        }
-
-        if (_scanRingActive && !_scanning)
-            CompleteRadialScanGrowthImmediate();
     }
 
-    private async Task RebuildOrganizeWithScanChoreographyAsync(
-        FileEntry root,
-        int expectedScanGen,
-        System.Diagnostics.Stopwatch choreoWatch,
-        int ringGrowMs,
-        bool alreadyChoreographedRing,
-        bool playMechaOutroButtons,
-        CancellationToken outerCt)
-    {
-        if (OrganizeGrid == null || root == null) return;
-        // 重要：当 alreadyChoreographedRing 为 true 时，本方法正是开机机甲动画本身，绝不能提前调 CancelStartupChoreographyAndFlush 掐断圆环！
-        if (!alreadyChoreographedRing)
-            _scanRowStreamActive = false;
-        ResetPurposeForNewScan();
-
-        int nodeGen = expectedScanGen;
-        string aiSig = AiConfigSignature();
-        var snap = await Task.Run(() =>
-        {
-            var prevPrio = Thread.CurrentThread.Priority;
-            try
-            {
-                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                outerCt.ThrowIfCancellationRequested();
-                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, null, null, outerCt);
-            }
-            finally
-            {
-                Thread.CurrentThread.Priority = prevPrio;
-            }
-        }, outerCt);
-
-        if (outerCt.IsCancellationRequested || expectedScanGen != _scanGeneration || !ReferenceEquals(_root, root))
-            return;
-
-        if (!CanAnimate)
-        {
-            RestoreMechaAssemblyVisualsImmediate();
-            CommitOrganizeSnapshot(snap, expectedScanGen, resetFilter: true, animateReveal: false);
-            CompleteRadialScanGrowthImmediate();
-            return;
-        }
-
-        var localCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
-        var prevCts = _startupChoreographyCts;
-        _startupChoreographyCts = localCts;
-        var ct = localCts.Token;
-
-        // 1) 提交树状态与容量统计（暂不一次性倒进 _organizeRows，留给逐行机甲锁入流式释放）
-        _organizeGeneration++;
-        _organizeBuiltForScan = expectedScanGen;
-        _organizeRows.Clear();
-        _organizeAll.Clear();
-        _organizeAll.AddRange(snap.All);
-        _organizeByDir.Clear();
-        foreach (var kv in snap.ByDir) _organizeByDir[kv.Key] = kv.Value;
-        _organizeRoots.Clear();
-        _organizeRoots.AddRange(snap.Roots);
-        _organizeEntryPoints = snap.EntryPoints;
-        _organizeUnlistedTotal = snap.UnlistedTotal;
-        _directFilesMaterialized.Clear();
-        _filterDrillChildren.Clear();
-        _filterDrillOnlyNodes.Clear();
-        _filterExpandedNodes.Clear();
-        _organizeColorFilter = null;
-        _organizePendingOnly = false;
-        _lastJumpNode = null;
-        _organizeNote = snap.Skipped > 0 ? Loc.OrganizeSkippedNoAccess(snap.Skipped) : "";
-
-        if (_organizeRoots.Count == 0)
-        {
-            ShowOrganizeState(OrganizeStateKind.Empty);
-            UpdateOrganizeHeader();
-            RefreshDockedReportPlaceholder();
-            CompleteRadialScanGrowth();
-            if (playMechaOutroButtons) PlayMechaAssemblyOutroButtons();
-            return;
-        }
-
-        var plannedRows = new List<OrganizeNode>(_organizeRoots.Count);
-        long maxSize = 0;
-        int budget = 0;
-        foreach (var r in _organizeRoots)
-        {
-            if (FolderOrganize.RowBudgetReached(budget)) break;
-            plannedRows.Add(r);
-            if (r.Size > maxSize) maxSize = r.Size;
-            budget++;
-        }
-        foreach (var r in plannedRows)
-            r.SetSizeShare(maxSize > 0 && r.Size > 0 ? (double)r.Size / maxSize : 0.0);
-
-        _scanStreamPendingFlush = plannedRows;
-        ShowOrganizeState(OrganizeStateKind.None);
-        UpdateOrganizeHeader();
-        UpdateStorageBreakdownBar();
-        RefreshDockedReportPlaceholder();
-
-        int elapsedAlready = (int)choreoWatch.ElapsedMilliseconds;
-        int remainGrowMs = alreadyChoreographedRing
-            ? Math.Max(900, ringGrowMs - elapsedAlready)
-            : Math.Clamp(ringGrowMs - elapsedAlready, 1800, 4200);
-
-        if (!alreadyChoreographedRing)
-            AnimateScanDashTo(1.0, durationMs: remainGrowMs);
-
-        int streamVisibleCap = Math.Min(16, plannedRows.Count);
-        long totalFiles = Math.Max(1, root.FileCount);
-        double startPct = alreadyChoreographedRing
-            ? Math.Clamp((double)elapsedAlready / Math.Max(1, ringGrowMs), 0.0, 0.20)
-            : Math.Clamp(_scanRingFraction, 0.12, 0.70);
-
-        int streamStartMs = Math.Min(220, remainGrowMs / 8);
-        int streamEndMs = Math.Max(streamStartMs + 600, remainGrowMs - 320);
-        int nextRowIdx = 0;
-        var phaseWatch = System.Diagnostics.Stopwatch.StartNew();
-
-        _scanRowStreamActive = true;
-        try
-        {
-            while (phaseWatch.ElapsedMilliseconds < remainGrowMs)
-            {
-                ct.ThrowIfCancellationRequested();
-                long nowMs = phaseWatch.ElapsedMilliseconds;
-                double t = Math.Clamp((double)nowMs / Math.Max(1, remainGrowMs), 0.0, 1.0);
-                double eased = t < 0.5 ? 2.0 * t * t : 1.0 - Math.Pow(-2.0 * t + 2.0, 2.0) / 2.0;
-                double pctFrac = startPct + (1.0 - startPct) * eased;
-                int shownPct = Math.Clamp((int)Math.Round(pctFrac * 100.0), 1, 99);
-                long shownFiles = (long)Math.Round(totalFiles * pctFrac);
-                SetChoreographedScanCounterText(shownPct, shownFiles);
-
-                if (nowMs >= streamStartMs && nextRowIdx < streamVisibleCap)
-                {
-                    double rowT = Math.Clamp((double)(nowMs - streamStartMs) / Math.Max(1, streamEndMs - streamStartMs), 0.0, 1.0);
-                    int targetCount = Math.Min(streamVisibleCap, 1 + (int)Math.Floor(rowT * streamVisibleCap));
-                    while (nextRowIdx < targetCount)
-                    {
-                        _organizeRows.Add(plannedRows[nextRowIdx]);
-                        nextRowIdx++;
-                    }
-                }
-
-                await Task.Delay(32, ct);
-            }
-
-            while (nextRowIdx < streamVisibleCap)
-            {
-                _organizeRows.Add(plannedRows[nextRowIdx]);
-                nextRowIdx++;
-            }
-            _scanRowStreamActive = false;
-            while (nextRowIdx < plannedRows.Count)
-            {
-                _organizeRows.Add(plannedRows[nextRowIdx]);
-                nextRowIdx++;
-            }
-            _scanStreamPendingFlush = null;
-
-            MarkCoveredRows();
-            UpdateRowSizeShares();
-            UpdateOrganizeHeader();
-            RefreshFolderDeleteBar();
-
-            SetChoreographedScanCounterText(100, totalFiles);
-            CompleteRadialScanGrowth();
-
-            if (playMechaOutroButtons)
-            {
-                PlayMechaAssemblyOutroButtons();
-                await Task.Delay(520, ct);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _scanRowStreamActive = false;
-            RestoreMechaAssemblyVisualsImmediate();
-        }
-        finally
-        {
-            _scanRowStreamActive = false;
-            if (ReferenceEquals(_startupChoreographyCts, localCts))
-                _startupChoreographyCts = prevCts;
-            localCts.Dispose();
-        }
-    }
-
-    private void CommitOrganizeSnapshot(BuiltOrganizeSnapshot snap, int scanGen, bool resetFilter = true, bool animateReveal = true)
+    private void CommitOrganizeSnapshot(BuiltOrganizeSnapshot snap, int scanGen, bool resetFilter = true)
     {
         _organizeGeneration++;
         _organizeBuiltForScan = scanGen;
+        _classifyView.LocalCategories.Clear();
         _organizeRows.Clear();
         _organizeAll.Clear();
         _organizeAll.AddRange(snap.All);
@@ -565,25 +362,18 @@ public partial class MainWindow
         {
             _filterExpandedNodes.Clear();
         }
-        _organizeNote = snap.Skipped > 0 ? Loc.OrganizeSkippedNoAccess(snap.Skipped) : "";
+        _organizeSkipped = snap.Skipped;
+        if (resetFilter) _organizeNote = "";
 
         if (_organizeRoots.Count == 0)
         {
             ShowOrganizeState(OrganizeStateKind.Empty);
             UpdateOrganizeHeader();
-            RefreshDockedReportPlaceholder();
             return;
         }
 
         ShowOrganizeState(OrganizeStateKind.None);
         RefreshOrganizeRows();
-        RefreshDockedReportPlaceholder();
-        if (animateReveal)
-        {
-            AnimateSlideFadeIn(OrganizeGridHost, offsetY: 8, durationMs: 200, fromOpacity: 0.6);
-            AnimateSpringPop(RadialRingCanvas, fromScale: 0.94, offsetY: 0, durationMs: 240);
-            StaggerRevealVisibleRows(OrganizeGrid);
-        }
     }
 
     private void ResetPurposeForNewScan()
@@ -615,7 +405,7 @@ public partial class MainWindow
             foreach (var n in _organizeAll)
             {
                 if (n.IsChecked) prevChecked.Add(n.FullPath);
-                if (n.IsExpanded && !_organizeColorFilter.HasValue) prevExpanded.Add(n.FullPath);
+                if (n.IsExpanded && !HasTreeFilter) prevExpanded.Add(n.FullPath);
                 if (n.IsFilesOpen) prevFilesOpen.Add(n.FullPath);
                 if (n.IsDetailOpen) prevDetailOpen.Add(n.FullPath);
             }
@@ -648,7 +438,7 @@ public partial class MainWindow
             return;
 
         if (replaceRoot) _root = root;
-        CommitOrganizeSnapshot(snap, expectedScanGen, resetFilter: !preserveChecks, animateReveal: !preserveChecks);
+        CommitOrganizeSnapshot(snap, expectedScanGen, resetFilter: !preserveChecks);
         if (preserveChecks)
         {
             RestoreOrganizeViewStateAfterSilentRefresh(
@@ -666,7 +456,7 @@ public partial class MainWindow
     {
         bool changed = false;
 
-        if (_organizeColorFilter.HasValue && filterExpandedPaths is { Count: > 0 })
+        if (HasTreeFilter && filterExpandedPaths is { Count: > 0 })
         {
             // 先按路径长度从短到长展开，保证祖先展开出子项后再继续展开孙辈
             foreach (var path in filterExpandedPaths.OrderBy(p => p.Length))
@@ -682,7 +472,7 @@ public partial class MainWindow
                 }
             }
         }
-        else if (!_organizeColorFilter.HasValue && expandedPaths is { Count: > 0 })
+        else if (!HasTreeFilter && expandedPaths is { Count: > 0 })
         {
             foreach (var path in expandedPaths.OrderBy(p => p.Length))
             {
@@ -792,6 +582,7 @@ public partial class MainWindow
         _organizeByDir.Clear();
         _organizeRoots.Clear();
         _organizeNote = "";
+        _organizeSkipped = 0;
         _organizePendingOnly = false;
         _organizeColorFilter = null;
         _lastJumpNode = null;
@@ -806,15 +597,13 @@ public partial class MainWindow
         {
             ShowOrganizeState(OrganizeStateKind.NoScan);
             UpdateOrganizeHeader();
-            RefreshDockedReportPlaceholder();
-            UpdateRadialRing(0, 0, 0, Math.Max(0, _volumeTotal - _volumeUsed));
             return;
         }
 
         try
         {
             var snap = BuildOrganizeSnapshotCore(_root, NodeGeneration, AiConfigSignature(), null, _aiReportAnnotations);
-            CommitOrganizeSnapshot(snap, _scanGeneration, resetFilter: true, animateReveal: true);
+            CommitOrganizeSnapshot(snap, _scanGeneration);
             AppLog.Info("Organize", $"op=build roots={_organizeRoots.Count} objects={_organizeAll.Count} "
                 + $"rows={_organizeRows.Count} entries={_organizeEntryPoints.Count} skipped={snap.Skipped} "
                 + $"levels=1-{OrganizeLevelPolicy.AutoChildLevel}");
@@ -1123,86 +912,14 @@ public partial class MainWindow
     private void RefreshOrganizeRowsCore(OrganizeNode? anchorNode, double? restoreScrollOffset, bool skipViewportRestore)
     {
         if (OrganizeGrid == null) return;
-        CancelStartupChoreographyAndFlush();
-        OnBeforeStandardOrganizeRefresh();
         _organizeFilterSet = null;
+        UpdateProtectedParents();
         double scrollOffset = restoreScrollOffset ?? (FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0);
 
-        if (_organizeColorFilter is { } filterTone)
+        if (HasTreeFilter)
         {
             foreach (var n in _organizeAll) n.SetFlatFilterMode(null);
-
-            var distinctDirs = new List<OrganizeNode>();
-            var seenNodes = new HashSet<OrganizeNode>();
-            foreach (var n in _organizeAll)
-            {
-                if (!n.Dir.IsDirectory || n.ColorTone != filterTone) continue;
-                if (_filterDrillOnlyNodes.Contains(n)) continue;
-                if (!seenNodes.Add(n)) continue;
-                if (filterTone == FolderColorTone.Yellow && !n.IsAiAnnotated && IsSystemContainerPath(n.FullPath))
-                {
-                    bool hasChildInTree = _organizeAll.Any(other =>
-                        !ReferenceEquals(other, n) && other.Dir.IsDirectory
-                        && OrganizePathIsUnder(other.FullPath, n.FullPath));
-                    if (hasChildInTree) continue;
-                }
-                distinctDirs.Add(n);
-            }
-
-            // 筛选视图下对父子重叠项去重，避免同一份空间顺着层级反复出现。
-            //
-            // 规则：嵌套对默认保留**上层**那一项 —— 平铺列表是「大文件夹」视图，
-            // 上层项覆盖的容量更大，展开它就能看到子项（AddFilterExpandedChildren 嵌套渲染），
-            // 子项不会被弄丢。旧逻辑在「子项 < 父项 85%」时删的是父项，
-            // 结果点开一个文件夹的瞬间它自己被挤出列表、只剩子目录
-            // （真机日志 op=anchor idx=-1 row=none），正是用户报的 bug。
-            //
-            // 例外：子项处于展开状态（_filterExpandedNodes）而父项没有时，
-            // 展开项必须留在列表里 —— 折叠的父项不会嵌套渲染出它，此时父项让位。
-            var toRemove = new HashSet<OrganizeNode>();
-            var droppedBy = new Dictionary<OrganizeNode, OrganizeNode>();
-            foreach (var anc in distinctDirs)
-            {
-                if (toRemove.Contains(anc)) continue;
-                foreach (var desc in distinctDirs)
-                {
-                    if (ReferenceEquals(anc, desc) || toRemove.Contains(desc)) continue;
-                    if (!OrganizePathIsUnder(desc.FullPath, anc.FullPath)) continue;
-                    if (_filterExpandedNodes.Contains(desc) && !_filterExpandedNodes.Contains(anc))
-                    {
-                        toRemove.Add(anc);
-                        droppedBy[anc] = desc;
-                    }
-                    else
-                    {
-                        toRemove.Add(desc);
-                        droppedBy[desc] = anc;
-                    }
-                }
-            }
-
-            // 上面的去重以「保留者还在列表里」为前提；若保留者自己也被去掉了，
-            // 被去掉的项就得放回来，否则它会凭空消失（例如兄弟节点全靠被删的父项撑着）。
-            bool released = true;
-            while (released)
-            {
-                released = false;
-                foreach (var pair in droppedBy)
-                {
-                    if (toRemove.Contains(pair.Key) && toRemove.Contains(pair.Value))
-                    {
-                        toRemove.Remove(pair.Key);
-                        released = true;
-                    }
-                }
-            }
-
-            var filtered = distinctDirs
-                .Where(n => !toRemove.Contains(n))
-                .OrderByDescending(n => n.Size)
-                .ThenBy(n => n.FullPath, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
+            var filtered = SortSiblings(TopLevelMatches(_organizeAll.Where(MatchesTreeFilter))).ToList();
             var filterRootSet = new HashSet<OrganizeNode>(filtered);
             var branchVisited = new HashSet<OrganizeNode>();
 
@@ -1252,7 +969,7 @@ public partial class MainWindow
 
         _organizeRows.Clear();
         int n2 = 0;
-        foreach (var r in _organizeRoots)
+        foreach (var r in SortSiblings(_organizeRoots))
         {
             AddVisibleRows(r, ref n2);
             if (FolderOrganize.RowBudgetReached(n2)) break;
@@ -1292,112 +1009,7 @@ public partial class MainWindow
             if (n.Size > maxSize) maxSize = n.Size;
         foreach (var n in _organizeRows)
             n.SetSizeShare(maxSize > 0 && n.Size > 0 ? (double)n.Size / maxSize : 0.0);
-        UpdateStorageBreakdownBar();
     }
-
-    private readonly record struct StorageItem(string FullPath, long Size, FolderColorTone Tone, bool Annotated);
-    private readonly record struct StorageTotals(long Green, long Yellow);
-    private StorageTotals? _storageTotals;
-    private int _storageRevision;
-
-    // 后台只读值快照，不枚举 UI 正在修改的目录集合。
-    private static StorageItem[] SnapshotStorage(List<OrganizeNode> nodes)
-    {
-        var result = new StorageItem[nodes.Count];
-        for (int i = 0; i < result.Length; i++)
-        {
-            var node = nodes[i];
-            result[i] = new(node.FullPath, node.Size, node.ColorTone, node.IsAiAnnotated);
-        }
-        return result;
-    }
-
-    private static List<StorageItem> DedupTopLevelByAncestor(IEnumerable<StorageItem> source)
-    {
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var candidates = new List<StorageItem>();
-        foreach (var n in source)
-        {
-            if (paths.Add(n.FullPath))
-                candidates.Add(n);
-        }
-        var top = new List<StorageItem>(candidates.Count);
-        foreach (var n in candidates)
-        {
-            if (!OrganizeBucket.HasAncestorIn(n.FullPath, paths))
-                top.Add(n);
-        }
-        return top;
-    }
-
-    private static StorageTotals CalculateStorageTotals(StorageItem[] items)
-    {
-        var greenNodes = DedupTopLevelByAncestor(
-            items.Where(n => n.Tone == FolderColorTone.Green && n.Size > 0));
-        long greenBytes = greenNodes.Sum(n => n.Size);
-
-        var yellowNodes = DedupTopLevelByAncestor(
-            items.Where(n => n.Tone == FolderColorTone.Yellow && n.Size > 0
-                && (n.Annotated || !IsSystemContainerPath(n.FullPath))));
-
-        var yellowByPath = new Dictionary<string, long>(yellowNodes.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var y in yellowNodes) yellowByPath[y.FullPath] = Math.Max(0L, y.Size);
-
-        foreach (var g in greenNodes)
-        {
-            string? cur = g.FullPath;
-            while (!string.IsNullOrEmpty(cur))
-            {
-                string? parent = System.IO.Path.GetDirectoryName(cur);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, cur, StringComparison.OrdinalIgnoreCase))
-                    break;
-                if (yellowByPath.TryGetValue(parent, out long yRem))
-                {
-                    yellowByPath[parent] = Math.Max(0L, yRem - Math.Max(0L, g.Size));
-                    break;
-                }
-                cur = parent;
-            }
-        }
-
-        long yellowBytes = 0;
-        foreach (var rem in yellowByPath.Values) yellowBytes += rem;
-        return new(greenBytes, yellowBytes);
-    }
-
-    private void UpdateStorageBreakdownBar()
-    {
-        _storageTotals = null;
-        _ = RefreshStorageAsync(++_storageRevision);
-    }
-
-    private async Task RefreshStorageAsync(int revision)
-    {
-        try
-        {
-            // 同一轮展开、刷新或校准只提交最后一次统计。
-            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
-            if (revision != _storageRevision) return;
-            var snapshot = SnapshotStorage(_organizeAll);
-            var totals = await Task.Run(() => CalculateStorageTotals(snapshot));
-            if (revision != _storageRevision) return;
-            _storageTotals = totals;
-            RenderStorageBreakdown();
-        }
-        catch (Exception ex) { AppLog.Record("UI", ex, "storage breakdown"); }
-    }
-
-    private void RenderStorageBreakdown()
-    {
-        long used = _volumeUsed > 0 ? _volumeUsed : (_root?.Size ?? 0);
-        long green = Math.Min(used, _storageTotals?.Green ?? 0);
-        long yellow = Math.Min(used - green, _storageTotals?.Yellow ?? 0);
-        UpdateRadialRing(green, yellow, used - green - yellow, Math.Max(0L, _volumeTotal - used));
-    }
-
-    private void StorageSegGreen_Click(object sender, MouseButtonEventArgs e) => SetColorFilter(FolderColorTone.Green);
-    private void StorageSegYellow_Click(object sender, MouseButtonEventArgs e) => SetColorFilter(FolderColorTone.Yellow);
-    private void StorageSegRed_Click(object sender, MouseButtonEventArgs e) => SetColorFilter(FolderColorTone.Red);
 
     private void AddFilterExpandedChildren(
         OrganizeNode parent,
@@ -1407,7 +1019,7 @@ public partial class MainWindow
         ref int count)
     {
         var kids = EnsureFilterDrillChildren(parent, branchVisited);
-        foreach (var c in kids)
+        foreach (var c in SortSiblings(kids))
         {
             if (FolderOrganize.RowBudgetReached(count)) return;
             if (filterRootSet.Contains(c) || !branchVisited.Add(c)) continue;
@@ -1625,13 +1237,13 @@ public partial class MainWindow
             if (!_organizeFilterSet.Contains(node)) return;
             _organizeRows.Add(node);
             count++;
-            foreach (var c in node.Children) AddVisibleRows(c, ref count);
+            foreach (var c in SortSiblings(node.Children)) AddVisibleRows(c, ref count);
             return;
         }
         _organizeRows.Add(node);
         count++;
         if (!node.IsExpanded) return;
-        foreach (var c in node.Children) AddVisibleRows(c, ref count);
+        foreach (var c in SortSiblings(node.Children)) AddVisibleRows(c, ref count);
     }
 
     /// <summary>页头统计：对象数 / 容量 / 已认出 / 待确认 / 失败，外加一次性短提示与三色筛选。</summary>
@@ -1662,14 +1274,14 @@ public partial class MainWindow
         string line = Loc.OrganizeCountsLine(local, unknown, failed);
         if (_organizeUnlistedTotal > 0) line += " · " + Loc.OrganizeUnlistedTotal(_organizeUnlistedTotal);
         if (_organizePendingOnly) line += " · " + Loc.OrganizeFilterActive(_organizeRows.Count, dirTotal);
-        if (_organizeColorFilter.HasValue && _organizeRows.Count == 0) line += " · " + Loc.ColorFilterEmpty;
+        if (HasTreeFilter && _organizeRows.Count == 0) line += " · " + Loc.ColorFilterEmpty;
         if (_organizeNote.Length > 0) line += " · " + _organizeNote;
         OrganizeCounts.Text = line;
         if (OrganizeNoteText != null)
         {
             string shortNote = _organizeNote;
-            if (shortNote.Length == 0 && _organizeColorFilter.HasValue && _organizeRows.Count == 0)
-                shortNote = Loc.ColorFilterEmpty;
+            if (shortNote.Length == 0 && HasTreeFilter && _organizeRows.Count == 0)
+                shortNote = Loc.IsEn ? "No matches" : "没有匹配的项目";
             OrganizeNoteText.Text = shortNote;
             if (OrganizeNoteBanner != null && OrganizeNoteBannerText != null)
             {
@@ -1682,77 +1294,10 @@ public partial class MainWindow
         UpdateColorFilterButtons();
     }
 
-    private void ColorFilterAll_Click(object sender, RoutedEventArgs e) => SetColorFilter(null);
-    private void ColorFilterGreen_Click(object sender, RoutedEventArgs e) => SetColorFilter(FolderColorTone.Green);
-    private void ColorFilterYellow_Click(object sender, RoutedEventArgs e) => SetColorFilter(FolderColorTone.Yellow);
-    private void ColorFilterRed_Click(object sender, RoutedEventArgs e) => SetColorFilter(FolderColorTone.Red);
-
     private void SetColorFilter(FolderColorTone? tone)
     {
-        bool flatWasVisible = FlatModeBadge?.Visibility == Visibility.Visible;
-        _organizeColorFilter = _organizeColorFilter == tone && tone != null ? null : tone;
-        foreach (var n in _filterExpandedNodes)
-            if (n.IsExpanded) n.Collapse();
-        _filterExpandedNodes.Clear();
-        if (_organizeColorFilter.HasValue)
-        {
-            foreach (var n in _organizeAll)
-                if (n.IsExpanded) n.Collapse();
-        }
-        RefreshOrganizeRows();
-        AnimateSlideFadeIn(OrganizeGridHost, offsetY: 6, durationMs: 165, fromOpacity: 0.65);
-        if (!flatWasVisible && FlatModeBadge?.Visibility == Visibility.Visible)
-            AnimateSpringPop(FlatModeBadge, fromScale: 0.86, offsetY: 0, durationMs: 220);
-    }
-
-    private void UpdateColorFilterButtons()
-    {
-        if (ColorFilterAllBtn == null) return;
-        int total = _organizeAll.Count(x => x.Dir.IsDirectory);
-        int green = _organizeAll.Count(x => x.Dir.IsDirectory && x.ColorTone == FolderColorTone.Green);
-        int yellow = _organizeAll.Count(x => x.Dir.IsDirectory && x.ColorTone == FolderColorTone.Yellow);
-        int red = _organizeAll.Count(x => x.Dir.IsDirectory && x.ColorTone == FolderColorTone.Red);
-
-        string greenShort = Loc.IsEn ? "Clean" : "可清";
-        string yellowShort = Loc.IsEn ? "Large" : "大文件";
-        string redShort = Loc.IsEn ? "Keep" : "系统";
-
-        ColorFilterAllBtn.Content = Loc.ColorFilterAll;
-        ColorFilterAllBtn.ToolTip = total > 0 ? $"{Loc.ColorFilterAll} ({total})" : Loc.ColorFilterAll;
-
-        if (ColorFilterGreenText != null) ColorFilterGreenText.Text = greenShort;
-        if (ColorFilterGreenBtn != null) ColorFilterGreenBtn.ToolTip = $"{Loc.ColorFilterGreen} ({green})";
-
-        if (ColorFilterYellowText != null) ColorFilterYellowText.Text = yellowShort;
-        if (ColorFilterYellowBtn != null)
-            ColorFilterYellowBtn.ToolTip = Loc.IsEn ? $"Large files ({yellow})" : $"大文件 ({yellow})";
-
-        if (ColorFilterRedText != null) ColorFilterRedText.Text = redShort;
-        if (ColorFilterRedBtn != null) ColorFilterRedBtn.ToolTip = $"{Loc.ColorFilterRed} ({red})";
-
-        ApplyFilterPillStyle(ColorFilterAllBtn, _organizeColorFilter == null, "BrandAccentSoft", "BrandAccent", "BrandAccent");
-        ApplyFilterPillStyle(ColorFilterGreenBtn, _organizeColorFilter == FolderColorTone.Green,
-            "ToneGreenBg", "ToneGreenAccent", "ToneGreenAccent");
-        ApplyFilterPillStyle(ColorFilterYellowBtn, _organizeColorFilter == FolderColorTone.Yellow,
-            "ToneYellowBg", "ToneYellowAccent", "ToneYellowAccent");
-        ApplyFilterPillStyle(ColorFilterRedBtn, _organizeColorFilter == FolderColorTone.Red,
-            "ToneRedBg", "ToneRedAccent", "ToneRedAccent");
-
-        if (FlatModeBadge != null)
-        {
-            FlatModeBadge.Visibility = _organizeColorFilter.HasValue ? Visibility.Visible : Visibility.Collapsed;
-            if (FlatModeBadgeText != null)
-                FlatModeBadgeText.Text = Loc.IsEn ? "Flat large-file view" : "平铺大文件视图";
-        }
-    }
-
-    private static void ApplyFilterPillStyle(Button? btn, bool active, string bgKey, string borderKey, string fgKey)
-    {
-        if (btn == null) return;
-        btn.Background = active ? ThemeService.Brush(bgKey) : System.Windows.Media.Brushes.Transparent;
-        btn.BorderBrush = active ? ThemeService.Brush(borderKey) : System.Windows.Media.Brushes.Transparent;
-        btn.Foreground = ThemeService.Brush(active ? fgKey : "TextDim");
-        btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        _organizeColorFilter = _organizeColorFilter == tone ? null : tone;
+        ApplyTreeFilter();
     }
 
     private void SetOrganizeNote(string text)
@@ -1773,7 +1318,6 @@ public partial class MainWindow
         {
             OrganizeStateBox.Visibility = Visibility.Collapsed;
             _organizeStateAction = null;
-            if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
             return;
         }
         OrganizeStateBox.Visibility = Visibility.Visible;
@@ -1817,7 +1361,6 @@ public partial class MainWindow
                 _organizeStateAction = null;
                 break;
         }
-        if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
     }
 
     private void OrganizeStateAction_Click(object sender, RoutedEventArgs e)
@@ -1830,17 +1373,6 @@ public partial class MainWindow
     }
 
     // ==================== 展开 / 收起 ====================
-
-    private void OrganizeGrid_LoadingRow(object? sender, DataGridRowEventArgs e)
-    {
-        if (_scanRowStreamActive && CanAnimate)
-        {
-            AnimateStreamedScanRowIn(e.Row);
-            return;
-        }
-        if (!_classifyAnimInFlight)
-            ResetRowMotionTransform(e.Row);
-    }
 
     private void OrganizeExpand_Click(object sender, RoutedEventArgs e)
     {
@@ -1875,7 +1407,7 @@ public partial class MainWindow
         // 这条日志是真机上判断这次展开到底有没有踩到 bug 的唯一凭据。
         var offsetBefore = OrganizeScrollOffset();
 
-        if (_organizeColorFilter.HasValue)
+        if (HasTreeFilter)
         {
             if (_filterExpandedNodes.Contains(node))
             {
@@ -1961,15 +1493,7 @@ public partial class MainWindow
                 }
             }
         }
-        if (_classifySortActive)
-        {
-            SyncClassifyGroupedRowsInPlace();
-            RefreshFolderDeleteBar();
-        }
-        else
-        {
-            RefreshOrganizeRows(anchorNode: node);
-        }
+        RefreshOrganizeRows(anchorNode: node);
         KeepExpandedRowInView(node, offsetBefore);
         AppLog.Info("Organize", $"op=toggle dir={node.Name} level={node.Level} "
             + $"expanded={node.IsExpanded} loaded={node.ChildrenLoaded} kids={node.Children.Count} "
@@ -2057,10 +1581,6 @@ public partial class MainWindow
         if (folder == null || _organizeRoots.Count == 0 || OrganizeGrid == null)
             return new OrganizeRevealResult(OrganizeRevealKind.NotFound, null);
 
-        // 若当前正处于按色分组视图且该目录就在分组清单里（含已被折叠的色组），直接展开对应色组并原地聚焦高亮！
-        if (TryRevealFolderInGroupedView(folder, out var groupedNode) && groupedNode != null)
-            return SelectOrganizeRow(groupedNode, alreadyInCurrentView: true);
-
         // 对象已经建过：直接找回它在树里的链，不需要再材料化一遍
         if (_organizeByDir.TryGetValue(folder, out var known))
         {
@@ -2089,6 +1609,7 @@ public partial class MainWindow
         for (int guard = 0; guard < 64 && !OrganizePathIsSame(current.FullPath, folder.FullPath); guard++)
         {
             Materialize(current, FolderOrganize.MaxMaterializePerNode, null, autoExpand: false);
+            if (!folder.IsDirectory) EnsureDirectFilesMaterialized(current);
             OrganizeNode? next = null;
             foreach (var c in current.Children)
             {
@@ -2147,23 +1668,15 @@ public partial class MainWindow
     {
         if (!alreadyInCurrentView)
         {
-            if (_organizeColorFilter.HasValue)
-            {
-                if (node.ColorTone != _organizeColorFilter.Value)
-                {
-                    _organizeColorFilter = null;
-                    _filterExpandedNodes.Clear();
-                }
-                else if (node.CanExpand)
-                {
-                    _filterExpandedNodes.Add(node);
-                }
-            }
+            if (HasTreeFilter && node.CanExpand) _filterExpandedNodes.Add(node);
             // 关键：跳过 RestoreOrganizeViewport，彻底根除「跳转完瞬间被旧滚动条位置拉回画面外」的 Bug！
             RefreshOrganizeRowsCore(null, null, skipViewportRestore: true);
-            if (_organizeColorFilter.HasValue && !_organizeRows.Contains(node))
+            if (HasTreeFilter && !_organizeRows.Contains(node))
             {
                 _organizeColorFilter = null;
+                _classifyView.Category = null;
+                _classifyView.Search = "";
+                RestoreTreeControls();
                 _filterExpandedNodes.Clear();
                 RefreshOrganizeRowsCore(null, null, skipViewportRestore: true);
             }
@@ -2208,7 +1721,6 @@ public partial class MainWindow
                         OrganizeGrid.UpdateLayout();
                     }
                 }
-                AnimateJumpSpotlight(row);
             }
         }));
     }
@@ -2220,12 +1732,6 @@ public partial class MainWindow
         {
             _lastJumpNode.IsJumpHighlighted = false;
             _lastJumpNode = null;
-        }
-        if (OrganizeItemDetailPanel?.Visibility == Visibility.Visible
-            && OrganizeGrid.SelectedItem is OrganizeNode sel
-            && !sel.IsClassifyGroupHeader)
-        {
-            ShowOrganizeItemDetail(sel);
         }
     }
 
@@ -2283,6 +1789,8 @@ public partial class MainWindow
     private void OrganizeGrid_PreviewRightDown(object sender, MouseButtonEventArgs e)
     {
         _organizeMenuNode = null;
+        OrganizeGrid.ContextMenu.ClearValue(ContextMenu.PlacementTargetProperty);
+        OrganizeGrid.ContextMenu.ClearValue(ContextMenu.PlacementProperty);
         if (e.OriginalSource is not DependencyObject src) return;
         var row = Ancestor<DataGridRow>(src);
         if (row?.Item is OrganizeNode n) _organizeMenuNode = n;

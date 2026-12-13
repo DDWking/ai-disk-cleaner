@@ -23,9 +23,6 @@ public partial class MainWindow
     private readonly FolderDeleteService _folderDeleteService = new();
     private CancellationTokenSource? _folderDeleteCts;
     private int _folderDeleteDone;
-    private bool _hadFolderSelection;
-    private int _folderCheckedCount;
-    private long _folderCheckedBytes;
 
     /// <summary>「文件夹整理」底部操作栏的视图模型（XAML 绑定它，不直接碰服务）。</summary>
     public FolderDeleteBar FolderDelete { get; } = new();
@@ -49,7 +46,8 @@ public partial class MainWindow
     {
         var picks = new List<FolderPick>();
         foreach (var n in nodes)
-            if (n.IsChecked) picks.Add(new FolderPick(n.IsChecked, n.FullPath, n.Name, n.Size, n.Dir.IsDirectory));
+            if (n.IsChecked && AdviceFor(n) != FolderColorTone.Red)
+                picks.Add(new FolderPick(true, n.FullPath, n.Name, n.Size, n.Dir.IsDirectory));
         return picks;
     }
 
@@ -64,6 +62,8 @@ public partial class MainWindow
             return;
         }
 
+        SyncKeepStateToOrganizeNodes();
+        UpdateProtectedParents();
         var selection = FolderSelectionService.Build(PicksOf(_organizeAll));
         FolderDelete.Refresh(selection.SelectedCount, selection.KeptCount, selection.NestedCount, selection.TotalBytes);
         if (selection.IsEmpty)
@@ -84,22 +84,40 @@ public partial class MainWindow
             return;
         }
 
-        if (!preview.HasAnything)
-        {
-            FolderDelete.SetNote(FolderDeleteText.NothingDeletable);
-            return;
-        }
+        ShowFolderPreview(preview);
+    }
 
-        // 用户点「确定」之前，一个删除调用都不会发；点取消等于丢弃这次预览。
-        AskConfirm(FolderDeleteText.ConfirmTitle, FolderDeleteText.ConfirmBody(preview),
-            () => RunFolderDeleteConfirmed(preview),
+    private void ShowFolderPreview(FolderDeletePreview preview)
+    {
+        // The list and the confirmed operation use the very same preflight results.
+        AskConfirm("清理预览", "", () => RunFolderDeleteConfirmed(preview),
             preview.Items.Where(x => x.CanDelete).Select(x => x.Path));
+        AlertBody.Visibility = Visibility.Collapsed;
+        DialogCard.Width = 630;
+        FolderPreviewBody.Visibility = Visibility.Visible;
+        PreviewCapacity.Text = FileEntry.FormatSize(preview.DeletableBytes);
+        PreviewCount.Text = preview.HasAnything ? $"将移入回收站 {preview.DeletableCount:N0} 项" : "没有可移入回收站的项目";
+        var parts = new List<string> { $"已选 {preview.SelectedCount:N0} 项" };
+        if (preview.SensitiveCount > 0) parts.Add($"其中 {preview.SensitiveCount:N0} 项为敏感位置，请核对");
+        if (preview.NestedCount > 0) parts.Add($"合并 {preview.NestedCount:N0} 个子项");
+        int skipped = preview.Items.Count - preview.DeletableCount;
+        if (skipped > 0) parts.Add($"跳过 {skipped:N0} 项");
+        PreviewBreakdown.Text = string.Join("  ·  ", parts);
+        var items = preview.Items.OrderBy(x => x.State == FolderDeleteItemState.NeedsConfirm ? 0 : x.CanDelete ? 1 : 2)
+            .ThenByDescending(x => x.Size).ToList();
+        FolderPreviewList.ItemsSource = items;
+        if (items.Count > 0) FolderPreviewList.ScrollIntoView(items[0]);
+        ConfirmYesBtn.Content = preview.HasAnything ? $"移入回收站（{preview.DeletableCount:N0}）" : "移入回收站";
+        ConfirmYesBtn.IsEnabled = preview.HasAnything;
+        if (!preview.HasAnything) _confirmYes = null;
+        ConfirmNoBtn.Content = preview.HasAnything ? "取消" : "关闭";
+        ConfirmNoBtn.Focus();
     }
 
     private void DetailToggleCheck_Click(object sender, RoutedEventArgs e)
     {
         if (_folderDeleteService.IsBusy || _detailTargetNode == null) return;
-        if (_detailTargetNode.IsSelectionProtected) return;
+        if (AdviceFor(_detailTargetNode) == FolderColorTone.Red) return;
         _detailTargetNode.IsChecked = !_detailTargetNode.IsChecked;
         RefreshFolderDeleteBar();
         SaveActiveDriveToCache();
@@ -193,14 +211,19 @@ public partial class MainWindow
     {
         if (OrganizeGrid == null) return;
         var selection = FolderSelectionService.Build(PicksOf(_organizeAll));
-        _folderCheckedCount = selection.KeptCount;
-        _folderCheckedBytes = selection.TotalBytes;
         FolderDelete.Refresh(selection.SelectedCount, selection.KeptCount, selection.NestedCount, selection.TotalBytes);
-        UpdateRadialCenterText();
-        bool hasSel = selection.SelectedCount > 0;
-        if (animate && !_hadFolderSelection && hasSel)
-            AnimateSpringPop(FolderDeleteBarCard, fromScale: 0.96, offsetY: 4, durationMs: 220);
-        _hadFolderSelection = hasSel;
+        SelectionTotal.Text = Loc.IsEn ? $"{selection.KeptCount} selected" : $"已选 {selection.KeptCount} 项";
+        SelectionBytes.Text = FileEntry.FormatSize(selection.TotalBytes);
+        FolderDeleteClearBtn.Visibility = selection.SelectedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        int total = 0, picked = 0;
+        foreach (var n in _organizeRows)
+        {
+            if (AdviceFor(n) != FolderColorTone.Green) continue;
+            total++;
+            if (n.IsChecked) picked++;
+        }
+        SelectListed.IsEnabled = total > 0 && !_folderDeleteService.IsBusy;
+        SelectListed.IsChecked = picked == 0 ? false : picked == total ? true : null;
     }
 
     /// <summary>在不阻塞「停止」的前提下让消息队列跑一轮（执行仍在 UI 线程，COM 需要 STA）。</summary>

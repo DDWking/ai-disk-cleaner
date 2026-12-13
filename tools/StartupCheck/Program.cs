@@ -131,7 +131,8 @@ public static class Program
                          // AiChip（顶栏 AI 胶囊）随聊天通道一起移除，不在这份清单里了
                          // ColOrgAction（「操作」列）已整体移除，不在这份清单里了
                          "TabCleanBtn", "TabOrganizeBtn",
-                         "OrganizeStageGrid", "OrganizeClassifyBar", "RadialRingRotate",
+                         "OrganizeStageGrid", "OrganizeFilterBar", "CategoryFilters", "TreeSearch",
+                         "ScanProgressPanel", "SelectListed", "TreePreview", "WhitelistButton",
                      })
                 Check($"x:Name={n} 已赋值", NamedField(win, n) != null);
 
@@ -210,9 +211,14 @@ public static class Program
         Console.WriteLine("== 6. 崩溃处理器：重入闸、半初始化、第一现场、日志失败 ==");
         CrashRecordTests(cfg);
 
-        Console.WriteLine("== 7. 详情展开 / 不裁切：真实控件树布局断言 ==");
-        if (win != null) DetailLayoutTests(win);
-        if (win != null) ReportFoldTests(win);
+        if (win != null)
+        {
+            DetailLayoutTests(win);
+            CleanupPreviewTests(win);
+        }
+        if (win != null) Check("主界面仅保留目录树和单项详情，移除报告、分组与圆环",
+            new[] { "OrganizeReportPanel", "ReportBody", "OrganizeClassifyBar", "RadialRingRotate" }
+                .All(name => NamedField(win, name) == null));
 
         Console.WriteLine("== 8. 整理页交互行为：首击展开 / 上限反馈 / 一级优先 / 筛选只读 / 代次生命周期 ==");
         if (win != null) OrganizeInteractionTests(win);
@@ -384,70 +390,33 @@ public static class Program
     /// 详情 Border，走真实的 Measure/Arrange/UpdateLayout，量行高与元素边界。
     /// 这比字符串断言强，也比截图更能回答"有没有被裁掉"。
     /// </summary>
-    static void ReportFoldTests(MainWindow win)
+    static void CleanupPreviewTests(MainWindow win)
     {
-        var panel = new StackPanel();
-        var report = new AgentReport { Groups = [new ReportGroup { Items = [
-            new() { FolderId = "v1", RelPath = @"Apps\Demo\v1", Title = "Demo", SizeBytes = 10 },
-            new() { FolderId = "v2", RelPath = @"Apps\Demo\v2", Title = "Demo", SizeBytes = 20 },
-            new() { FolderId = "unknown", RelPath = @"Apps\Demo\other", Verdict = ReportVerdict.Unknown },
-            new() { FolderId = "cache1", RelPath = @"Visual Studio\Cache\a", SizeBytes = 1, Verdict = ReportVerdict.Consider },
-            new() { FolderId = "cache2", RelPath = @"Visual Studio\Cache\b", SizeBytes = 1, Verdict = ReportVerdict.Consider },
-            new() { FolderId = "steam", RelPath = "SteamLibrary", Title = "Steam", SizeBytes = 10, Verdict = ReportVerdict.Consider },
-            new() { FolderId = "riot", RelPath = "Riot Games", Title = "Riot", SizeBytes = 34, Verdict = ReportVerdict.Consider },
-            new() { FolderId = "docs", RelPath = "Archive", CategoryId = "dev", Title = "Tools", SizeBytes = 5, Verdict = ReportVerdict.Consider },
-            new() { FolderId = "keep", RelPath = @"Apps\Demo\data", Verdict = ReportVerdict.Keep },
-        ] }] };
-        Expander[] Render(AgentReport current)
-        {
-            Call(win, "PopulateReportPanel", panel, current, true, false);
-            panel.Measure(new Size(300, double.PositiveInfinity));
-            panel.Arrange(new Rect(0, 0, 300, panel.DesiredSize.Height));
-            return panel.Children.OfType<Expander>().ToArray();
-        }
-
-        static Border[] Sections(Expander group) => ((StackPanel)group.Content).Children.OfType<Border>().ToArray();
-        static Expander[] Rows(Border section) => ((StackPanel)section.Child).Children.OfType<Expander>().ToArray();
-        var groups = Render(report);
-        Check("报告三组初始收起，未知项归入待看", groups.Length == 3 && groups.All(x => x.IsEnabled && !x.IsExpanded && x.Content == null));
-        if (groups.Length != 3) return;
-        var toggle = groups[0].Template.FindName("FoldToggle", groups[0]) as System.Windows.Controls.Primitives.ToggleButton;
-        Check("分组标题存在展开入口", toggle != null);
-        if (toggle == null) return;
-        toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
-        var branch = Rows(Sections(groups[0]).Single()).SingleOrDefault();
-        Check("展开分类只显示父目录，子卡片尚未创建", branch is { IsExpanded: false, Content: null });
-        if (branch == null) return;
-        branch.IsExpanded = true;
-        Check("展开后只显示本组的两个同名版本", (branch.Content as StackPanel)?.Children.OfType<Border>().Count() == 2);
-        branch.IsExpanded = false;
-        groups = Render(report);
-        Check("收起子目录不影响父分类，重绘保留状态", groups[0].IsExpanded &&
-            Rows(Sections(groups[0]).Single()).SingleOrDefault() is { IsExpanded: false });
-        groups[1].IsExpanded = true;
-        groups = Render(report);
-        var sections = Sections(groups[1]);
-        Check("真实目录与用途分类各有分区，目录排在散项分类之前", sections.Length == 2 &&
-            sections.All(s => s.BorderThickness.Left > 0) && Rows(sections[0]).Length == 1);
-        if (sections.Length != 2) return;
-        var folder = Rows(sections[0]).Single();
-        var categories = Rows(sections[1]);
-        Check("待看散项按用途收起，含未归类单项", categories.Length == 3 &&
-            categories.All(c => !c.IsExpanded && c.Content == null));
-        if (categories.Length != 3) return;
-        double Left(FrameworkElement element) => element.TransformToAncestor(panel).Transform(new Point()).X;
-        Check("目录与分类同行高、同缩进，明显从属于一级标题", Left(folder) > Left(groups[1]) + 10 &&
-            Math.Abs(Left(folder) - Left(categories[0])) < 1 && Math.Abs(folder.ActualHeight - categories[0].ActualHeight) < 1);
-        static TextBlock SizeLabel(Expander e) => ((Grid)e.Header).Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 3);
-        Check("目录与分类的容量列对齐", Math.Abs(Left(SizeLabel(folder)) - Left(SizeLabel(categories[0]))) < 1);
-        Check("游戏同组，已有报告分类优先于名称匹配", System.Windows.Automation.AutomationProperties.GetName(categories[0]).StartsWith("游戏娱乐 · 2") &&
-            System.Windows.Automation.AutomationProperties.GetName(categories[1]).StartsWith("开发与工具 · 1"));
-        categories[0].IsExpanded = true;
-        groups = Render(report);
-        var restored = Rows(Sections(groups[1])[1]).First();
-        Check("重绘保留展开状态，原始建议各显示一次", restored.IsExpanded &&
-            (restored.Content as StackPanel)?.Children.OfType<Border>().Count() == 2);
-        Check("新报告默认收起", Render(new AgentReport { Groups = report.Groups }).All(g => !g.IsExpanded));
+        var preview = new FolderDeletePreview { SelectedCount = 4, NestedCount = 1 };
+        preview.Items.Add(new() { Name = "Cache", Size = 200_000_000, Path = @"Z:\Apps\Cache" });
+        preview.Items.Add(new() { Name = "Settings", Size = 100_000_000, Path = @"Z:\Apps\Settings",
+            State = FolderDeleteItemState.NeedsConfirm, Reason = "软件目录，移除后可能影响程序运行。" });
+        preview.Items.Add(new() { Name = "Documents", Size = 500_000_000, Path = @"Z:\Documents",
+            State = FolderDeleteItemState.Blocked, Reason = "受保护的目录" });
+        preview.Recompute();
+        Call(win, "ShowFolderPreview", preview);
+        var layout = (FrameworkElement)win.Content;
+        layout.Measure(new Size(1240, 740));
+        layout.Arrange(new Rect(0, 0, 1240, 740));
+        layout.UpdateLayout();
+        var list = Fld<ListBox>(win, "FolderPreviewList");
+        var accept = Fld<Button>(win, "ConfirmYesBtn");
+        Check("清理预览：展示每个目标，敏感项优先，容量和确认数排除跳过项", list.Items.Count == 3 &&
+            ReferenceEquals(list.Items[0], preview.Items[1]) && list.ActualHeight > 40 &&
+            Fld<TextBlock>(win, "PreviewCapacity").Text == FileEntry.FormatSize(300_000_000) &&
+            accept.IsEnabled && accept.Content.ToString()!.Contains('2'));
+        Call(win, "ConfirmNo_Click", win, new RoutedEventArgs());
+        Check("清理预览：取消立即释放确认操作和列表", NamedField(win, "_confirmYes") == null && list.ItemsSource == null);
+        preview.Items.RemoveAll(i => i.CanDelete);
+        preview.Recompute();
+        Call(win, "ShowFolderPreview", preview);
+        Check("清理预览：全部跳过时仍可核对原因，不能确认执行", !accept.IsEnabled && list.Items.Count == 1 && NamedField(win, "_confirmYes") == null);
+        Call(win, "HideOverlay");
     }
 
     static void DetailLayoutTests(MainWindow win)
@@ -468,8 +437,13 @@ public static class Program
             Name = "big.dat", FullPath = @"D:\Workbench\DemoFolder\big.dat", Kind = EntryKind.File,
             Size = 8_000_000, Parent = dir,
         });
+        dir.Modified = DateTime.Today.AddHours(14).AddMinutes(32);
+        var subfolder = MakeDir("Downloads", @"D:\Workbench\DemoFolder\Downloads", 3_000_000, dir, 0);
+        MakeDir("Documents", @"D:\Workbench\DemoFolder\Documents", 1_000_000, dir, 0);
         var node = new OrganizeNode(dir, new FolderId(dir.FullPath, 1), 0, "DemoFolder");
         node.SetLevel(1);
+        Fld<List<OrganizeNode>>(win, "_organizeAll").Add(node);
+        Fld<List<OrganizeNode>>(win, "_organizeRoots").Add(node);
         node.SetChildDirCount(2);
         node.SetEvidence(FolderPurposeRules.Summarize(dir, node.Id, 0, "DemoFolder"));
         node.Apply(new FolderPurposeResult(node.Id, "演示目录", "应用", "本地认出这是：DemoFolder",
@@ -509,22 +483,18 @@ public static class Program
         Check("折叠时行高 >= MinRowHeight(46)", before >= 46, before.ToString("0.#"));
         var nameColumn = (DataGridTemplateColumn)NamedField(win, "ColOrgName")!;
         var nameText = (TextBlock)nameColumn.CellTemplate.FindName("OrgNameText", nameColumn.GetCellContent(container));
-        var oldSort = NamedField(win, "_classifySortActive");
         var oldMenu = NamedField(win, "_organizeMenuNode");
         try
         {
-            SetFld(win, "_classifySortActive", true);
+            grid.SelectedItem = node;
             var runs = nameText.Inlines.OfType<System.Windows.Documents.Run>().ToList();
             Check("名称及路径后缀来自实际列表的文本节点", runs.Count == 2);
             foreach (var run in runs)
             {
                 MouseButtonEventArgs Click(MouseButton button, RoutedEvent routedEvent) =>
                     new(Mouse.PrimaryDevice, 0, button) { RoutedEvent = routedEvent, Source = run };
-                var left = Click(MouseButton.Left, UIElement.PreviewMouseLeftButtonUpEvent);
-                Call(win, "OrganizeGrid_PreviewLeftButtonUp", grid, left);
                 Call(win, "OrganizeGrid_PreviewRightDown", grid, Click(MouseButton.Right, UIElement.PreviewMouseRightButtonDownEvent));
-                Call(win, "OrganizeGrid_MouseDoubleClick", grid, Click(MouseButton.Left, Control.MouseDoubleClickEvent));
-                Check("点击名称或路径后缀能定位当前行，无误勾选", !left.Handled && !node.IsChecked &&
+                Check("右键或双击名称和路径能定位当前行，无误勾选", !node.IsChecked &&
                     ReferenceEquals(NamedField(win, "_organizeMenuNode"), node));
             }
         }
@@ -534,17 +504,44 @@ public static class Program
         }
         finally
         {
-            SetFld(win, "_classifySortActive", oldSort);
             SetFld(win, "_organizeMenuNode", oldMenu);
         }
         var link = FindByBinding(container, "DisplayOrClassifyReasonLine")?.TemplatedParent as Button;
         Check("用途文本提供详情入口，容量为最后一列", link != null && grid.Columns.Last() == NamedField(win, "ColOrgSize"));
         if (link != null)
         {
+            Call(win, "HideOverlay");
+            var gridWidth = grid.ActualWidth;
+            var previousUsed = Fld<long>(win, "_volumeUsed");
+            SetFld(win, "_volumeUsed", 48_000_000L);
             link.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, link));
-            Check("点击用途打开当前项的侧栏，不展开行或勾选",
-                (NamedField(win, "OrganizeItemDetailPanel") as UIElement)?.Visibility == Visibility.Visible &&
+            Check("点击用途打开当前项目详情弹窗，不展开行或勾选",
+                Fld<FrameworkElement>(win, "OrganizeItemDetailPanel").Visibility == Visibility.Visible &&
                 NamedField(win, "_detailTargetNode") == node && !node.IsDetailOpen && !node.IsChecked);
+            var detailCard = Fld<FrameworkElement>(win, "ItemDetailCard");
+            Check("占比以当前磁盘已用容量为分母，时间来自扫描条目", Fld<ProgressBar>(win, "DetailUsageBar").Value == 25 &&
+                Fld<TextBlock>(win, "DetailModifiedText").Text.Contains("14:32"));
+            var layout = (FrameworkElement)win.Content;
+            layout.Measure(new Size(1400, 880));
+            layout.Arrange(new Rect(0, 0, 1400, 880));
+            layout.UpdateLayout();
+            var rect = detailCard.TransformToAncestor(layout).TransformBounds(new Rect(detailCard.RenderSize));
+            Check("项目详情居中，不改变表格宽度和行高",
+                rect.Width >= 440 && rect.Height > 200 && Math.Abs(rect.Left * 2 + rect.Width - layout.ActualWidth) <= 2 &&
+                Math.Abs(rect.Top * 2 + rect.Height - layout.ActualHeight) <= 2 && Math.Abs(gridWidth - grid.ActualWidth) <= 1 &&
+                Math.Abs(container.ActualHeight - before) < 1.5, $"panel={rect} row={container.ActualHeight}");
+            Check("完整路径放在名称提示与弹窗内", Equals(nameText.ToolTip, dir.FullPath) &&
+                Fld<TextBlock>(win, "DetailPathText").Text == dir.FullPath);
+            var contents = Fld<ItemsControl>(win, "DetailEntriesList");
+            Check("弹窗按大小展示直接子项，不重复父目录", contents.Items.Count == 3 && ReferenceEquals(contents.Items[0], dir.Children[0]));
+            var childButton = new Button { DataContext = dir.Children[0] };
+            Call(win, "DetailChild_Click", childButton, new RoutedEventArgs());
+            Check("进入子项切换详情，不产生勾选", Fld<TextBlock>(win, "DetailTitleText").Text == "big.dat" &&
+                Fld<Button>(win, "DetailBackBtn").Visibility == Visibility.Visible && !Fld<OrganizeNode>(win, "_detailTargetNode").IsChecked);
+            var back = Fld<Button>(win, "DetailBackBtn");
+            back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, back));
+            Check("返回上一级恢复原始节点", ReferenceEquals(node, NamedField(win, "_detailTargetNode")) && back.Visibility == Visibility.Collapsed);
+            Check("详情显示对应目录名", Fld<TextBlock>(win, "DetailTitleText").Text == node.DisplayName);
             var keep = (Button)NamedField(win, "DetailKeepBtn")!;
             var store = Fld<PersistentKeepStore>(win, "_keepStore");
             Check("详情提供加入白名单入口", keep.Content as string == "加入白名单");
@@ -558,48 +555,38 @@ public static class Program
                 keep.ToolTip?.ToString()?.Contains(@"D:\Workbench") == true);
             keep.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, keep));
             Check("移除上级白名单不会勾选清理", !store.IsKept(dir.FullPath) && !node.IsChecked);
-            Call(win, "CloseOrganizeItemDetail");
+            node.IsChecked = true;
+            Call(win, "ToggleKeepForPath", dir.Children[0].FullPath);
+            Check("未展开的子项加入白名单后，父目录退出选择且详情禁选",
+                !node.IsChecked && node.ContainsProtectedItem && !Fld<Button>(win, "DetailCheckBtn").IsEnabled
+                && !Fld<Button>(win, "TreePreview").IsEnabled);
+            Call(win, "ToggleKeepForPath", dir.Children[0].FullPath);
+            Check("移除子项白名单恢复手动选择，绝不自动勾选", !node.ContainsProtectedItem && !node.IsChecked
+                && Fld<Button>(win, "DetailCheckBtn").IsEnabled);
+            Call(win, "DetailChild_Click", new Button { DataContext = subfolder }, new RoutedEventArgs());
+            var locate = Fld<Button>(win, "DetailLocateBtn");
+            locate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, locate));
+            Check("在详情中进入未展开的子目录，再定位回树中的同一目录", grid.SelectedItem is OrganizeNode located &&
+                ReferenceEquals(located.Dir, subfolder) && rows.Contains(located) && !located.IsChecked);
+            SetFld(win, "_volumeUsed", previousUsed);
         }
-        var detailClosed = FindByBinding(container, "DetailText");
-        Check("详情块默认不可见（折叠）",
-            detailClosed == null || detailClosed.ActualHeight < 1 || !detailClosed.IsVisible,
-            detailClosed == null ? "not found" : detailClosed.ActualHeight.ToString("0.#"));
-
-        node.ToggleDetail();
-        win.UpdateLayout();
-        container.UpdateLayout();
-        if (win.Content is FrameworkElement c2) { c2.UpdateLayout(); }
-
-        double after = container.ActualHeight;
-        var detailOpen = FindByBinding(container, "DetailText");
-        Check("展开后行确实变高了（RowHeight=NaN 生效）", after > before + 5,
-            $"{before:0.#} -> {after:0.#}");
-        Check("详情块被渲染出来且有高度",
-            detailOpen != null && detailOpen.ActualHeight > 10,
-            detailOpen == null ? "not found" : detailOpen.ActualHeight.ToString("0.#"));
-
-        if (detailOpen != null)
+        Check("关闭后详情不再占用表格空间", Fld<FrameworkElement>(win, "OrganizeItemDetailPanel").Visibility == Visibility.Collapsed);
+        grid.SelectedItem = node;
+        var dbl = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            { RoutedEvent = Control.MouseDoubleClickEvent, Source = nameText };
+        Call(win, "OrganizeGrid_MouseDoubleClick", grid, dbl);
+        Check("双击当前行不会勾选", !node.IsChecked);
+        Call(win, "CloseOrganizeItemDetail");
+        foreach (var child in dir.Children)
         {
-            var rowRect = container.TransformToAncestor(grid)
-                .TransformBounds(new Rect(0, 0, container.ActualWidth, container.ActualHeight));
-            var detRect = detailOpen.TransformToAncestor(grid)
-                .TransformBounds(new Rect(0, 0, detailOpen.ActualWidth, detailOpen.ActualHeight));
-            // 不裁切 = 详情块完全落在行内（行的可视区域没有切掉它）
-            bool inside = detRect.Bottom <= rowRect.Bottom + 1.5 && detRect.Top >= rowRect.Top - 1.5;
-            Check("详情块完全落在行内（没有被裁切）", inside,
-                $"detailBottom={detRect.Bottom:0.#} rowBottom={rowRect.Bottom:0.#}");
-            Check("详情文本确实有内容（这是什么 / 为什么）",
-                node.DetailText.Contains(Loc.OrganizeDetailWhat, StringComparison.Ordinal)
-                && node.DetailText.Contains(Loc.OrganizeDetailWhy, StringComparison.Ordinal));
+            if (Fld<Dictionary<FileEntry, OrganizeNode>>(win, "_organizeByDir").Remove(child, out var created))
+            {
+                Fld<List<OrganizeNode>>(win, "_organizeAll").Remove(created);
+                rows.Remove(created);
+            }
         }
-
-        // 收起来应该回到原来的高度
-        node.ToggleDetail();
-        win.UpdateLayout();
-        container.UpdateLayout();
-        Check("再点一下收起，行高回到折叠状态", Math.Abs(container.ActualHeight - before) < 1.5,
-            $"{before:0.#} vs {container.ActualHeight:0.#}");
-
+        Fld<List<OrganizeNode>>(win, "_organizeAll").Remove(node);
+        Fld<List<OrganizeNode>>(win, "_organizeRoots").Remove(node);
         rows.Remove(node);
     }
 
@@ -899,6 +886,19 @@ public static class Program
         chosen.ToggleSelect();
         grid.SelectedItem = chosen;
         var classification = NamedField(win, "_classifyView");
+        var usageType = typeof(MainWindow).GetNestedType("AnalysisUsage", BindingFlags.NonPublic)!;
+        var usage = Activator.CreateInstance(usageType, 123L, 45L, 2)!;
+        SetFld(win, "_analysisUsage", usage);
+        SetFld(win, "_organizeSkipped", 3);
+        Call(win, "SetOrganizeNote", "168 Token");
+        Call(win, "OrganizeNoteDismiss_Click", win, new RoutedEventArgs());
+        Call(win, "PopulateScanDetailsPanel");
+        var info = Fld<StackPanel>(win, "ScanDetailsContent");
+        var summary = info.Children.OfType<StackPanel>().FirstOrDefault();
+        string text = summary == null ? "" : string.Join(" ", summary.Children.OfType<Grid>()
+            .SelectMany(g => g.Children.OfType<TextBlock>()).Select(b => b.Text));
+        Check("扫描信息：关闭提示后仍能查到跳过数和输入、输出及总 Token", text.Contains("168 Token") &&
+            text.Contains("123 / 45 Token") && text.Contains('3') && Fld<Border>(win, "OrganizeNoteBanner").Visibility == Visibility.Collapsed);
         int changes = 0;
         rows.CollectionChanged += (_, _) => changes++;
         drives.SelectedItem = second;
@@ -906,12 +906,13 @@ public static class Program
         var other = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
         Check("切盘：第二盘无跨盘勾选或分组", other.Count > 0 && other.All(n => !n.IsChecked && n.FullPath.StartsWith(second))
             && !ReferenceEquals(classification, NamedField(win, "_classifyView")));
-
+        Check("切盘：另一盘没有上一盘的 Token", NamedField(win, "_analysisUsage") == null);
         drives.SelectedItem = third;
         drives.SelectedItem = first;
         WaitForView();
         Check("切盘：未完成的第三盘不能覆盖第一盘", ReferenceEquals(grid.ItemsSource, rows)
             && Fld<FileEntry>(win, "_root").FullPath == first && ReferenceEquals(grid.SelectedItem, chosen));
+        Check("切盘：返回恢复本盘 Token 消耗和跳过数", ReferenceEquals(usage, NamedField(win, "_analysisUsage")) && Fld<int>(win, "_organizeSkipped") == 3);
         var timings = new List<double>();
         var commits = new List<double>();
         int loaded = 0;
@@ -1371,13 +1372,10 @@ public static class Program
         // v3.1 把出站口整个删掉了，这些路径**在类型层面**就不可能发请求。
         Check("整理页路径没有模型出站口可接（扫描/展开/筛选/切页不可能发请求）",
             typeof(MainWindow).Assembly.GetType("AiDiskCleaner.Services.AiGateway") == null);
-        // 父子同时上榜（Users / Users\32098 容量一样）时，界面要解释一句：
-        // 它们是父子、**勾了两个不会算两遍**（FolderSelectionService 会去重），
-        // 但不解释用户会以为自己选了两份空间。
-        Check("父子同时上榜会被标出来（免得用户以为重复）",
+        Check("父子重叠项保留去重标记，名称列不重复提示",
             org.Contains("MarkCoveredRows", StringComparison.Ordinal)
             && org.Contains("OrganizeBucket.HasAncestorIn", StringComparison.Ordinal)
-            && xaml.Contains("IsCoveredByAncestor", StringComparison.Ordinal));
+            && !xaml.Contains("Binding CoveredTag", StringComparison.Ordinal));
         Check("整理页仍然没有任何删除实现（删除只在 FolderDelete 合同里）",
             !org.Contains("SHFileOperation", StringComparison.Ordinal)
             && !org.Contains("Directory.Delete", StringComparison.Ordinal));
@@ -1762,12 +1760,13 @@ public static class Program
         Check("已移除 Uninstall 同级 Tab（主工作台聚焦 Clean / Organize）",
             !Enum.GetNames(tabType).Contains("Classify") && !Enum.GetNames(tabType).Contains("Uninstall"));
         Call(win, "ShowRightTab", Enum.Parse(tabType, "Clean"));
-        Check("清理中心默认展现极净双栏目录表格（OrganizeStageGrid 可见，排序条折叠待命，无搬家弹窗）",
+        Check("清理中心保留目录树和侧栏分类，无分组条及搬家弹窗",
             (NamedField(win, "OrganizeStageGrid") as UIElement)?.Visibility == Visibility.Visible
-            && (NamedField(win, "OrganizeClassifyBar") as UIElement)?.Visibility == Visibility.Collapsed
+            && NamedField(win, "OrganizeClassifyBar") == null
+            && (NamedField(win, "CategoryFilters") as StackPanel)?.Children.Count > 0
             && NamedField(win, "ClassifyModalBody") == null);
 
-        // 构造真实临时目录与内存 MFT 树，离线端到端测透纯软件内虚拟分类、AI 脱敏、彩色组头折叠、本地持久化，以及零文件移动
+        // 用离线目录树验证分类筛选、脱敏、持久化和只读操作。
         string tempDrive = Path.Combine(Path.GetTempPath(), "dsh-classify-" + Guid.NewGuid().ToString("N")[..8]);
         string cacheDir = Path.Combine(tempDrive, "_cache");
         Directory.CreateDirectory(tempDrive);
@@ -1898,48 +1897,42 @@ public static class Program
             Check("路径出站默认经 %USER% 脱敏",
                 FolderClassificationService.RedactUser(@"C:\Users\SecretName\Downloads\Demo") == @"C:\Users\%USER%\Downloads\Demo");
 
-            // 验证左环扫描生长动画状态机 + AI 分析后同表原位彩色虚拟分组 + 折叠/展开
-            Call(win, "BeginRadialScanGrowth");
-            Call(win, "UpdateRadialScanGrowth", 55, 1234L);
-            Check("圆环本体扫盘生长时中心文本实时报进度",
-                (NamedField(win, "RadialHeroValue") as TextBlock)?.Text == "55%");
-            Call(win, "CompleteRadialScanGrowth");
-
-            var outcome = new MainWindow.UnifiedClassifyOutcome(
-                aiRes!.Ok, true, aiRes.ClassifiedCount, aiRes.Error, items, customCats);
-            ((Task)Call(win, "PresentClassifySortPreviewAsync", outcome, false, System.Threading.CancellationToken.None)!)
-                .GetAwaiter().GetResult();
+            Call(win, "ShowScanProgress", 55, 1234, tempDrive);
+            Check("扫描进度来自真实计数和当前路径",
+                Fld<ProgressBar>(win, "ScanProgressBar").Value == 55 &&
+                Fld<TextBlock>(win, "ScanProgressText").Text.Contains(tempDrive) &&
+                Fld<TextBlock>(win, "TaskCounters").Text.Contains("55%"));
+            Call(win, "SetTopScanBeam", false, -1);
+            SetFld(win, "_root", rootEntry);
+            Call(win, "ResetClassifyStageOnScanChange");
+            Call(win, "RebuildOrganize");
             var stageRows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
-            var hdrs = stageRows.Where(r => r.IsClassifyGroupHeader).ToList();
-            var sortedChildren = stageRows.Where(r => r.IsClassifySortedItem && !r.IsClassifyGroupHeader).ToList();
-            var aiRow = sortedChildren.FirstOrDefault(r => r.ClassifyItemId == loraItem?.Id);
-            Check("分类描述直接展示用途，不重复标记 AI", aiRow != null && loraItem != null &&
-                aiRow.DisplayOrClassifyReasonLine == loraItem.AiReason && loraItem.ContentDigestDisplay == loraItem.AiReason);
+            var initial = stageRows.ToList();
+            Call(win, "ApplyCategories", items, customCats, true);
+            Check("分析保留原目录节点及顺序，无组头、报告和自动勾选",
+                initial.Count > 1 && initial.SequenceEqual(stageRows) &&
+                stageRows.All(r => !r.IsClassifyGroupHeader && !r.HasClassifyTint && !r.IsChecked) &&
+                NamedField(win, "OrganizeReportPanel") == null);
+            var weights = Fld<StackPanel>(win, "CategoryFilters").Children.OfType<Button>()
+                .Single(b => Equals(b.Tag, "cat:ai_weights"));
+            weights.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, weights));
+            var aiRow = stageRows.FirstOrDefault(r => r.Name == "LoraModels");
+            Check("点击左侧自定义分类只筛选对应目录", weights.IsEnabled && aiRow != null && stageRows.Count < initial.Count &&
+                stageRows.All(r => items.Any(i => i.SourcePath == r.FullPath && i.CategoryId == "ai_weights")));
             if (aiRow != null)
             {
                 Call(win, "ShowOrganizeItemDetail", aiRow);
                 Check("分类详情仍标明 AI 来源", (NamedField(win, "DetailSourceTextBadge") as TextBlock)?.Text == "AI 研判");
                 Call(win, "CloseOrganizeItemDetail");
             }
-            int firstKeepIdx = stageRows.ToList().FindIndex(r => r.IsClassifyGroupHeader && r.ClassifyGroupId == ClassifyCategoryRule.KeepId);
-            int lastMovableIdx = stageRows.ToList().FindLastIndex(r => r.IsClassifySortedItem && !r.IsClassifyGroupHeader && r.ClassifyGroupId != ClassifyCategoryRule.KeepId);
-            Check("AI 分类完成后就在原 OrganizeGrid 内聚拢生成纯虚拟彩色分组（无搬家箭头、无物理移动按钮）",
-                (NamedField(win, "OrganizeGrid") as UIElement)?.Visibility == Visibility.Visible
-                && (NamedField(win, "OrganizeReportPanel") as UIElement)?.Visibility == Visibility.Collapsed
-                && NamedField(win, "ClassifyActionBtn") == null
-                && hdrs.Count >= 2
-                && hdrs.All(h => !string.IsNullOrWhiteSpace(h.ClassifyAccentHex) && h.ClassifyAccentHex.StartsWith("#") && string.IsNullOrEmpty(h.ClassifyGroupTarget))
-                && sortedChildren.Any(c => c.HasClassifyTint && c.Name == "LoraModels")
-                && firstKeepIdx > lastMovableIdx && lastMovableIdx >= 0,
-                $"headers={hdrs.Count} sorted={sortedChildren.Count} firstKeep={firstKeepIdx} lastMov={lastMovableIdx}");
-
-            // 验证分组折叠/展开
-            int rowsBeforeCollapse = stageRows.Count;
-            Call(win, "ToggleClassifyGroupCollapsed", "games");
-            int rowsAfterCollapse = stageRows.Count;
-            Check("点击彩色分组标题可折叠对应分组行",
-                rowsAfterCollapse < rowsBeforeCollapse,
-                $"before={rowsBeforeCollapse} after={rowsAfterCollapse}");
+            var search = Fld<TextBox>(win, "TreeSearch");
+            search.Text = "no matching directory";
+            Call(win, "CommitTreeSearch");
+            Check("名称搜索与用途筛选叠加", stageRows.Count == 0);
+            search.Clear();
+            Check("清除搜索保留当前分类", aiRow != null && stageRows.Contains(aiRow) && stageRows.Count < initial.Count);
+            weights.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, weights));
+            Check("再次点击分类回到原目录树", initial.SequenceEqual(stageRows));
 
             // 验证本地持久化缓存往返（保存分类与折叠状态 -> 重新加载完全一致），且磁盘真实文件纹丝不动
             VirtualClassifyCache.Save("Z:\\", items, customCats, new[] { "games" }, hasAiResults: true, directoryOverride: cacheDir);
@@ -1962,10 +1955,6 @@ public static class Program
                 && !Directory.Exists(Path.Combine(tempDrive, "AIModels"))
                 && !Directory.Exists(Path.Combine(tempDrive, "Media")));
 
-            Call(win, "ExitClassifySortMode", false);
-            Call(win, "RefreshOrganizeRows", null, null);
-            Check("清除分类状态可干净恢复常规目录列表",
-                !stageRows.Any(r => r.IsClassifyGroupHeader || r.HasClassifyTint));
             Call(win, "ResetClassifyStageOnScanChange");
         }
         finally

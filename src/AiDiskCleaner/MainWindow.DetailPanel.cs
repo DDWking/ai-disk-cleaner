@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.IO;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows;
 using System.Windows.Controls;
 using AiDiskCleaner.Models;
@@ -7,51 +9,111 @@ using AiDiskCleaner.Services;
 
 namespace AiDiskCleaner;
 
-public sealed record DetailEntryRow(string DisplayPath, string FullPath, string SizeText, bool IsDirectory);
-
-/// <summary>
-/// 「按文件夹删除」页右侧可折叠、可拖拽的项目详情卡片面板。
-/// 支持打开资源管理器、复制路径、定位和管理白名单；
-/// 复选框勾选由 MainWindow.FolderDelete.cs 单独接管，确保职责边界清晰。
-/// </summary>
+/// <summary>项目详情始终使用当前扫描树的节点，和列表共享勾选、白名单及清理保护状态。</summary>
 public partial class MainWindow
 {
     private OrganizeNode? _detailTargetNode;
+    private readonly Stack<OrganizeNode> _detailHistory = new();
+    private IInputElement? _detailReturnFocus;
 
     private void ShowOrganizeItemDetail(OrganizeNode node)
     {
-        if (OrganizeItemDetailPanel == null || OrganizeDetailSplitter == null) return;
         if (node.IsClassifyGroupHeader) return;
-
-        HookDetailNode(node);
-        PopulateDetailPanel(node);
-
-        if (OrganizeReportSplitterCol != null)
-            OrganizeReportSplitterCol.Width = new GridLength(5);
-        if (OrganizeReportCol != null)
-        {
-            OrganizeReportCol.MinWidth = 280;
-            if (OrganizeReportCol.Width.Value < 280)
-                OrganizeReportCol.Width = new GridLength(320);
-        }
-
-        OrganizeDetailSplitter.Visibility = Visibility.Visible;
+        if (_detailTargetNode == null) _detailReturnFocus = Keyboard.FocusedElement;
+        _detailHistory.Clear();
+        DisplayDetailNode(node);
         OrganizeItemDetailPanel.Visibility = Visibility.Visible;
-        Dispatcher.BeginInvoke(() => ApplyOrganizeColumnPriority(OrganizeContentWidth()));
+        ItemDetailCard.Focus();
+    }
+
+    private void DisplayDetailNode(OrganizeNode node)
+    {
+        HookDetailNode(node);
+        DetailBackBtn.Visibility = _detailHistory.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DetailTitleText.Text = node.DisplayName;
+        DetailPathText.Text = node.FullPath;
+        DetailCopyBtn.Tag = DetailOpenBtn.Tag = node.FullPath;
+        DetailItemIcon.Data = (Geometry)FindResource(node.IsDirectoryNode ? "IconFolder" : "IconFileLines");
+        DetailItemIcon.StrokeThickness = node.IsDirectoryNode ? 1.1 : 0;
+        if (node.IsDirectoryNode) DetailItemIcon.Fill = new SolidColorBrush(Color.FromRgb(255, 202, 102));
+        else DetailItemIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TextDim");
+        DetailTotalSizeText.Text = node.Dir.SizeText;
+        var modified = node.Dir.Modified;
+        DetailModifiedText.Text = modified == DateTime.MinValue ? "—" : modified.Date == DateTime.Today
+            ? $"今天 {modified:HH:mm}" : modified.Date == DateTime.Today.AddDays(-1) ? $"昨天 {modified:HH:mm}" : node.Dir.ModifiedText;
+        double share = _volumeUsed > 0 ? 100d * node.Size / _volumeUsed : 0;
+        var drive = Path.GetPathRoot(node.FullPath)?.TrimEnd('\\', ':');
+        DetailUsageBar.Value = Math.Clamp(share, 0, 100);
+        DetailUsageBar.Visibility = DetailUsageText.Visibility = _volumeUsed > 0 && !string.IsNullOrWhiteSpace(drive)
+            ? Visibility.Visible : Visibility.Collapsed;
+        string ratio = share is > 0 and < 0.1 ? "不足 0.1%" : $"{share:0.0}%";
+        DetailUsageText.Text = $"占 {drive} 盘已用空间的 {ratio}";
+
+        const int limit = 24;
+        var children = node.ExpandDir.ChildList.Where(c => !c.IsFilesGroup && !c.IsReparsePoint && !string.IsNullOrWhiteSpace(c.FullPath));
+        int count = children.Count();
+        DetailEntriesList.ItemsSource = children.OrderByDescending(c => c.Size).ThenBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).Take(limit).ToArray();
+        DetailCountMetricText.Text = count > limit ? $"包含 {count:N0} 项 · 按大小显示前 {limit} 项" : $"包含 {count:N0} 项";
+        DetailCountMetricText.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        PopulateDetailPanel(node);
+        ItemDetailScroll.ScrollToTop();
+    }
+
+    private void DetailChild_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detailTargetNode is not { } parent || sender is not FrameworkElement { DataContext: FileEntry child }) return;
+        // 通过树的正常展开逻辑建立父子关系，避免预览过的子目录被当成独立入口跳过。
+        if (!_organizeByDir.TryGetValue(child, out var target))
+        {
+            if (child.IsDirectory)
+            {
+                Materialize(parent, FolderOrganize.MaxMaterializePerNode);
+                if (!_organizeByDir.TryGetValue(child, out target))
+                {
+                    // 已达到目录树上限时仍允许查看扫描结果，但不创建超出上限的清理目标。
+                    DetailSummaryText.Text = "目录树已达显示上限，可在资源管理器中查看此目录。";
+                    return;
+                }
+            }
+            else target = CreateOrganizeFileNode(child, parent.Depth + 1, parent.Level + 1);
+            UpdateProtectedParents();
+            RefreshFolderDeleteBar();
+        }
+        if (ReferenceEquals(parent, target)) return;
+        _detailHistory.Push(parent);
+        DisplayDetailNode(target);
+        ItemDetailCard.Focus();
+    }
+
+    private void DetailBack_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detailHistory.TryPop(out var previous)) DisplayDetailNode(previous);
+        ItemDetailCard.Focus();
+    }
+
+    private void ItemDetail_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+        CloseOrganizeItemDetail();
+    }
+
+    private void ItemDetailBackdrop_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        CloseOrganizeItemDetail();
     }
 
     private void CloseOrganizeItemDetail()
     {
+        if (_detailTargetNode == null) return;
         HookDetailNode(null);
-        if (OrganizeItemDetailPanel != null) OrganizeItemDetailPanel.Visibility = Visibility.Collapsed;
-        if (OrganizeDetailSplitter != null) OrganizeDetailSplitter.Visibility = Visibility.Collapsed;
-        if (OrganizeReportSplitterCol != null) OrganizeReportSplitterCol.Width = new GridLength(0);
-        if (OrganizeReportCol != null)
-        {
-            OrganizeReportCol.MinWidth = 0;
-            OrganizeReportCol.Width = new GridLength(0);
-        }
-        Dispatcher.BeginInvoke(() => ApplyOrganizeColumnPriority(OrganizeContentWidth()));
+        _detailHistory.Clear();
+        DetailEntriesList.ItemsSource = null;
+        OrganizeItemDetailPanel.Visibility = Visibility.Collapsed;
+        if (_detailReturnFocus is UIElement { IsVisible: true, IsEnabled: true } previous) previous.Focus();
+        else OrganizeGrid.Focus();
+        _detailReturnFocus = null;
     }
 
     private void HookDetailNode(OrganizeNode? node)
@@ -66,7 +128,8 @@ public partial class MainWindow
 
     private void OnDetailNodePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(OrganizeNode.IsChecked) or nameof(OrganizeNode.IsKeptByUser))
+        if (e.PropertyName is nameof(OrganizeNode.IsChecked) or nameof(OrganizeNode.IsKeptByUser)
+            or nameof(OrganizeNode.ContainsProtectedItem) or nameof(OrganizeNode.ColorTone))
         {
             if (Dispatcher.CheckAccess())
                 RefreshOrganizeItemDetail();
@@ -83,104 +146,41 @@ public partial class MainWindow
 
     private void PopulateDetailPanel(OrganizeNode node)
     {
-        if (DetailTitleText != null)
-            DetailTitleText.Text = node.DisplayName;
-
-        if (DetailRiskTextBadge != null)
-        {
-            DetailRiskTextBadge.Text = node.IsAiAnnotated && !string.IsNullOrWhiteSpace(node.ColorBadgeText)
-                ? node.ColorBadgeText
-                : node.IsClassifySortedItem && !string.IsNullOrWhiteSpace(node.ClassifyBadgeText)
-                    ? node.ClassifyBadgeText
-                    : node.ColorToneKey switch
-                    {
-                        "Green" => Loc.AiReportRecommend,
-                        "Yellow" => Loc.AiReportConsider,
-                        "Red" => Loc.AiReportKeep,
-                        _ => "常规目录",
-                    };
-        }
-
-        if (DetailSourceTextBadge != null)
-        {
-            bool classifiedByAi = node.IsClassifySortedItem &&
-                _classifyItemsById.TryGetValue(node.ClassifyItemId, out var item) && item.FromAi;
-            string src = node.IsAiAnnotated || classifiedByAi
-                ? "AI 研判"
-                : (!string.IsNullOrWhiteSpace(node.SourceText) ? node.SourceText : "本地扫描");
-            DetailSourceTextBadge.Text = src;
-        }
-
         var action = GetWhitelistAction(node.FullPath);
-
-        if (DetailKeptBadge != null)
-            DetailKeptBadge.Visibility = (action.IsListed || node.IsKeptByUser) ? Visibility.Visible : Visibility.Collapsed;
-
-        if (DetailTotalSizeText != null)
-            DetailTotalSizeText.Text = FileEntry.FormatSize(node.Dir.Size);
-
-        if (DetailCountMetricText != null)
+        var tone = AdviceFor(node);
+        var kept = action.IsListed || node.IsKeptByUser;
+        var protectedItem = tone == FolderColorTone.Red || kept;
+        DetailRiskTextBadge.Text = kept ? "白名单" : node.ContainsProtectedItem ? "含保护项" : tone switch
         {
-            int childDirs = node.ExpandDir.ChildList.Count(c => c.IsDirectory && !c.IsFilesGroup);
-            int childFiles = node.Dir.FileCount;
-            DetailCountMetricText.Text = childDirs > 0
-                ? $"{childDirs} 子目录 · {childFiles:N0} 文件"
-                : $"{childFiles:N0} 文件";
-        }
-
-        if (DetailSummaryText != null)
-        {
-            string summary = !string.IsNullOrWhiteSpace(node.AiSummaryText)
-                ? node.AiSummaryText
-                : (!string.IsNullOrWhiteSpace(node.DetailText)
-                    ? node.DetailText
-                    : node.DisplayOrClassifyReasonLine);
-            DetailSummaryText.Text = summary ?? "";
-            DetailSummaryText.Visibility = string.IsNullOrWhiteSpace(summary)
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-        }
-
-        if (DetailKeepBtn != null)
-        {
-            DetailKeepBtn.Content = action.Label;
-            DetailKeepBtn.ToolTip = action.Tip;
-        }
-
-        if (DetailCheckBtn != null)
-        {
-            DetailCheckBtn.Content = node.IsChecked ? "取消勾选" : "勾选此项";
-            DetailCheckBtn.IsEnabled = !node.IsSelectionProtected;
-            DetailCheckBtn.ToolTip = node.IsSelectionProtected ? node.SelectionNote : null;
-        }
-
-        if (DetailEntriesList != null)
-        {
-            var rows = new List<DetailEntryRow>(25);
-            if (!string.IsNullOrWhiteSpace(node.FullPath))
-            {
-                rows.Add(new DetailEntryRow(
-                    node.FullPath,
-                    node.FullPath,
-                    FileEntry.FormatSize(node.Dir.Size),
-                    node.IsDirectoryNode));
-            }
-
-            foreach (var child in node.ExpandDir.ChildList
-                .Where(c => !c.IsFilesGroup && !string.IsNullOrWhiteSpace(c.FullPath))
-                .OrderByDescending(c => c.Size)
-                .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-                .Take(24))
-            {
-                rows.Add(new DetailEntryRow(
-                    child.FullPath,
-                    child.FullPath,
-                    FileEntry.FormatSize(child.Size),
-                    child.IsDirectory));
-            }
-
-            DetailEntriesList.ItemsSource = rows;
-        }
+            FolderColorTone.Green => "可清理",
+            FolderColorTone.Red => "保护",
+            _ => "待看"
+        };
+        bool canClean = !protectedItem && tone == FolderColorTone.Green;
+        DetailRiskIcon.Data = (Geometry)FindResource(protectedItem ? "IconShieldOutline" : canClean ? "IconCheckmark" : "IconInfo");
+        DetailRiskIcon.Fill = canClean ? null : (Brush)FindResource("TextDim");
+        DetailRiskIcon.Stroke = canClean ? (Brush)FindResource("BrandAccent") : null;
+        DetailRiskIcon.StrokeThickness = canClean ? 1.7 : 0;
+        _classifyView.ByPath.TryGetValue(CleanListSnapshot.NormPath(node.FullPath), out var item);
+        DetailSourceTextBadge.Text = node.IsAiAnnotated || item?.FromAi == true ? "AI 研判" : "本地扫描";
+        var category = CategoryFor(node);
+        DetailCategoryText.Text = _classifyCachedCats.FirstOrDefault(c => c.Id.Equals(category, StringComparison.OrdinalIgnoreCase))?.Name
+            ?? (string.IsNullOrWhiteSpace(node.PurposeCategory) ? node.Dir.KindText : node.PurposeCategory);
+        DetailPurposeText.Text = node.DisplayOrClassifyReasonLine;
+        if (string.IsNullOrWhiteSpace(DetailPurposeText.Text)) DetailPurposeText.Text = item?.AiReason ?? "";
+        DetailPurposeText.Visibility = string.IsNullOrWhiteSpace(DetailPurposeText.Text) ? Visibility.Collapsed : Visibility.Visible;
+        string advice = kept ? "此项已加入白名单，不参与清理。"
+            : node.ContainsProtectedItem ? "包含受保护的子项，请展开目录后单独检查。"
+            : node.IsSelectionProtected ? node.SelectionNote
+            : node.HasAiSummary ? node.AiSummaryText : node.ColorBadgeTip;
+        if (string.IsNullOrWhiteSpace(advice) || advice == DetailPurposeText.Text)
+            advice = protectedItem ? "建议保留此项。" : "请核对用途及内容，确认不再需要后再清理。";
+        DetailSummaryText.Text = advice;
+        DetailKeepBtn.Content = action.Label;
+        DetailKeepBtn.ToolTip = action.Tip;
+        DetailCheckBtn.Content = node.IsChecked ? "取消勾选" : "勾选此项";
+        DetailCheckBtn.IsEnabled = !protectedItem && !_folderDeleteService.IsBusy;
+        DetailCheckBtn.ToolTip = protectedItem ? advice : null;
     }
 
     private (string Label, string Tip, bool IsListed) GetWhitelistAction(string? path)
@@ -224,16 +224,9 @@ public partial class MainWindow
     {
         SyncKeepStateToOrganizeNodes();
         RefreshKeptPathsUi();
+        RefreshOrganizeRows();
         RefreshOrganizeItemDetail();
-        _dockedReportRenderedFor = null;
-        if (_lastAgentReport == null) return;
-        if (ReportBody?.IsVisible == true)
-            PopulateReportPanel(ReportContent, _lastAgentReport, isDocked: false, animate: false);
-        if (OrganizeReportContent != null && OrganizeReportPanel?.Visibility == Visibility.Visible)
-        {
-            PopulateReportPanel(OrganizeReportContent, _lastAgentReport, isDocked: true, animate: false);
-            _dockedReportRenderedFor = _lastAgentReport;
-        }
+        SaveActiveDriveToCache();
     }
 
     private void CloseOrganizeDetail_Click(object sender, RoutedEventArgs e)
@@ -263,8 +256,16 @@ public partial class MainWindow
 
     private void DetailLocate_Click(object sender, RoutedEventArgs e)
     {
-        if (_detailTargetNode != null)
-            RevealOrganizeFolder(_detailTargetNode.Dir);
+        if (_detailTargetNode is not { } target) return;
+        CloseOrganizeItemDetail();
+        if (_organizeRows.Contains(target))
+            SelectOrganizeRow(target, alreadyInCurrentView: true);
+        else
+        {
+            var result = RevealOrganizeFolder(target.Dir);
+            if (result.Kind != OrganizeRevealKind.Located)
+                SetOrganizeNote(result.Kind == OrganizeRevealKind.Partial ? "已定位到最近的上级目录" : "目录树中未找到此项");
+        }
     }
 
     private void DetailKeep_Click(object sender, RoutedEventArgs e)

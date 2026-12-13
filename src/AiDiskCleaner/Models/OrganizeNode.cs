@@ -568,6 +568,18 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     /// </summary>
     public bool IsSelectionProtected => _isClassifyGroupHeader || SelectionGuard.Guard == PathGuard.Blocked;
 
+    private bool _containsProtectedItem;
+    public bool ContainsProtectedItem
+    {
+        get => _containsProtectedItem;
+        set
+        {
+            if (_containsProtectedItem == value) return;
+            _containsProtectedItem = value;
+            Raise(nameof(ContainsProtectedItem));
+        }
+    }
+
     /// <summary>
     /// 硬拦时解释为何灰掉；需确认时说明删除还会再问一次。允许勾选的普通目录为空。
     /// </summary>
@@ -1242,10 +1254,18 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     public bool ShowNormalPurposeLine => !_isClassifyGroupHeader && !_isClassifySortedItem;
     public bool IsClassifyMovableToggleVisible => !_isClassifyGroupHeader && _isClassifySortedItem;
     public string ClassifyHeaderSizeText => FileEntry.FormatSize(_classifyHeaderBytes);
+    private string _categoryReason = "";
+    public void SetCategoryReason(string? reason)
+    {
+        reason ??= "";
+        if (reason == _categoryReason) return;
+        _categoryReason = reason;
+        Raise(nameof(DisplayOrClassifyReasonLine));
+    }
+
     public string DisplayOrClassifyReasonLine =>
-        _isClassifySortedItem && _classifyReasonLine.Length > 0
-            ? _classifyReasonLine
-            : DisplayPurposeLine;
+        _isClassifySortedItem && _classifyReasonLine.Length > 0 ? _classifyReasonLine :
+        !HasAiSummary && _categoryReason.Length > 0 ? _categoryReason : DisplayPurposeLine;
 
     /// <summary>生成同表排序模式专用的彩色分类组头横幅行（仅留在展示列表，绝不进删除集合）。</summary>
     public static OrganizeNode CreateClassifyGroupHeader(
