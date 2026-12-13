@@ -6,8 +6,7 @@ namespace AiDiskCleaner.Services;
 public sealed record KeptPathEntry(string Path, string Note, DateTimeOffset AddedAt);
 
 /// <summary>
-/// 用户显式「记住并保留」的目录持久仓库（轻量化单文件 JSON 原子写入，不引入 SQLite）。
-/// 被记住的目录在扫描或发起 AI 深度分析时自动跳过，同时可在「常规设置」中随时查看或取消。
+/// 用户目录白名单（单文件 JSON 原子写入）。后续 AI 清理分析跳过名单中的目录及其子目录。
 /// </summary>
 public sealed class PersistentKeepStore
 {

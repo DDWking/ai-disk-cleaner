@@ -123,7 +123,7 @@ public partial class MainWindow
         RefreshFolderDeleteBar();
     }
 
-    /// <summary>主内容区可用宽度（窄窗口/打开详情面板时按列让位，不让文字与详情按钮被裁成残缺）。</summary>
+    /// <summary>主内容区可用宽度，窄窗口或打开详情面板时按列让位。</summary>
     private double OrganizeContentWidth()
     {
         double w = OrganizeGridHost?.ActualWidth ?? 0;
@@ -134,7 +134,7 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 极窄时才收窄次要列：名称与详情按钮永远保留。
+    /// 极窄时优先保留名称列，仍可用右键查看详情。
     /// </summary>
     private void ApplyOrganizeColumnPriority(double width)
     {
@@ -2197,22 +2197,17 @@ public partial class MainWindow
             && p.StartsWith(a, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    /// 点用途文字：展开 / 收起这一行的说明（这是什么 · 为什么这么判断 · 来源）。
-    /// **只改展示**：不触发识别、不动结论、不碰任何清理字段。
-    /// </summary>
-    private void OrganizePurpose_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    private void OrganizePurpose_Click(object sender, RoutedEventArgs e)
     {
-        var node = (sender as FrameworkElement)?.DataContext as OrganizeNode;
-        if (node == null || node.IsClassifyGroupHeader) return;
-        // PropertyChanged 会自己刷新这一行的高度（RowHeight=Auto），不需要整表重绘
-        node.ToggleDetail();
+        if (sender is not FrameworkElement { DataContext: OrganizeNode node } || node.IsClassifyGroupHeader) return;
         e.Handled = true;
+        ShowOrganizeItemDetail(node);
     }
 
     /// <summary>双击一行 = 就地展开/收起这个文件夹（纯文件目录展开文件列表，不换视图、不触发识别）。</summary>
     private void OrganizeGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        if (e.OriginalSource is DependencyObject source && Ancestor<Button>(source) != null) return;
         if ((sender as DataGrid)?.SelectedItem is not OrganizeNode n || n.IsClassifyGroupHeader) return;
         HydratePartialCacheDirIfNeeded(n);
         if (n.CanExpand) ToggleOrganize(n);
@@ -2237,8 +2232,6 @@ public partial class MainWindow
     }
 
     // ==================== 右键菜单 / 打开 ====================
-    // 2.11：右键只剩「在资源管理器中打开」「复制完整路径」两个只读动作。
-    // 「展开子文件夹」由行里的展开箭头承担，「纠正用途」不再属于这一页。
 
     private void OrganizeGrid_PreviewRightDown(object sender, MouseButtonEventArgs e)
     {
@@ -2259,13 +2252,9 @@ public partial class MainWindow
         if (OrgCtxKeep != null)
         {
             OrgCtxKeep.IsEnabled = isReal;
-            var covering = isReal ? _keepStore.FindCoveringEntry(n!.FullPath) : null;
-            string normFull = isReal ? PersistentKeepStore.NormalizePath(n!.FullPath) : "";
-            OrgCtxKeep.Header = covering == null
-                ? "记住并保留"
-                : string.Equals(covering.Path, normFull, StringComparison.OrdinalIgnoreCase)
-                    ? "取消记住保留"
-                    : "取消上级保留";
+            var action = GetWhitelistAction(isReal ? n!.FullPath : null);
+            OrgCtxKeep.Header = action.Label;
+            OrgCtxKeep.ToolTip = action.Tip;
         }
     }
 
@@ -2273,12 +2262,6 @@ public partial class MainWindow
     {
         var node = _organizeMenuNode ?? (OrganizeGrid?.SelectedItem as OrganizeNode);
         if (node != null && !node.IsClassifyGroupHeader)
-            ShowOrganizeItemDetail(node);
-    }
-
-    private void OrganizeRowDetailBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is OrganizeNode node && !node.IsClassifyGroupHeader)
             ShowOrganizeItemDetail(node);
     }
 

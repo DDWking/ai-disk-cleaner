@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using AiDiskCleaner;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
+using AiDiskCleaner.Services.Agent;
 using AiDiskCleaner.Services.CleanRules;
 
 namespace StartupCheck;
@@ -208,6 +209,7 @@ public static class Program
 
         Console.WriteLine("== 7. 详情展开 / 不裁切：真实控件树布局断言 ==");
         if (win != null) DetailLayoutTests(win);
+        if (win != null) ReportFoldTests(win);
 
         Console.WriteLine("== 8. 整理页交互行为：首击展开 / 上限反馈 / 一级优先 / 筛选只读 / 代次生命周期 ==");
         if (win != null) OrganizeInteractionTests(win);
@@ -378,6 +380,42 @@ public static class Program
     /// 详情 Border，走真实的 Measure/Arrange/UpdateLayout，量行高与元素边界。
     /// 这比字符串断言强，也比截图更能回答"有没有被裁掉"。
     /// </summary>
+    static void ReportFoldTests(MainWindow win)
+    {
+        var panel = new StackPanel();
+        var report = new AgentReport { Groups = [new ReportGroup { Items = [
+            new() { FolderId = "v1", RelPath = @"Apps\Demo\v1", Title = "Demo", SizeBytes = 10 },
+            new() { FolderId = "v2", RelPath = @"Apps\Demo\v2", Title = "Demo", SizeBytes = 20 },
+            new() { FolderId = "unknown", RelPath = @"Apps\Demo\other", Verdict = ReportVerdict.Unknown },
+            new() { FolderId = "keep", RelPath = @"Apps\Demo\data", Verdict = ReportVerdict.Keep },
+        ] }] };
+        Expander[] Render(AgentReport current)
+        {
+            Call(win, "PopulateReportPanel", panel, current, true, false);
+            panel.Measure(new Size(300, double.PositiveInfinity));
+            panel.Arrange(new Rect(0, 0, 300, panel.DesiredSize.Height));
+            return panel.Children.OfType<Expander>().ToArray();
+        }
+
+        var groups = Render(report);
+        Check("报告三组初始收起，未知项归入待看", groups.Length == 3 && groups.All(x => x.IsEnabled && !x.IsExpanded && x.Content == null));
+        if (groups.Length != 3) return;
+        var toggle = groups[0].Template.FindName("FoldToggle", groups[0]) as System.Windows.Controls.Primitives.ToggleButton;
+        Check("分组标题存在展开入口", toggle != null);
+        if (toggle == null) return;
+        toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+        var branch = (groups[0].Content as StackPanel)?.Children.OfType<Expander>().SingleOrDefault();
+        Check("展开分类只显示父目录，子卡片尚未创建", branch is { IsExpanded: false, Content: null });
+        if (branch == null) return;
+        branch.IsExpanded = true;
+        Check("展开后只显示本组的两个同名版本", (branch.Content as StackPanel)?.Children.OfType<Border>().Count() == 2);
+        branch.IsExpanded = false;
+        groups = Render(report);
+        Check("收起子目录不影响父分类，重绘保留状态", groups[0].IsExpanded &&
+            (groups[0].Content as StackPanel)?.Children.OfType<Expander>().SingleOrDefault() is { IsExpanded: false });
+        Check("新报告默认收起", Render(new AgentReport { Groups = report.Groups }).All(g => !g.IsExpanded));
+    }
+
     static void DetailLayoutTests(MainWindow win)
     {
         var grid = NamedField(win, "OrganizeGrid") as DataGrid;
@@ -388,12 +426,12 @@ public static class Program
         // 真实目录对象 + 真实本地结论，放进真实绑定集合
         var dir = new FileEntry
         {
-            Name = "DemoFolder", FullPath = @"D:\DemoFolder",
+            Name = "DemoFolder", FullPath = @"D:\Workbench\DemoFolder",
             Kind = EntryKind.Directory, Size = 12_000_000, FileCount = 1, FolderCount = 1,
         };
         dir.Children.Add(new FileEntry
         {
-            Name = "big.dat", FullPath = @"D:\DemoFolder\big.dat", Kind = EntryKind.File,
+            Name = "big.dat", FullPath = @"D:\Workbench\DemoFolder\big.dat", Kind = EntryKind.File,
             Size = 8_000_000, Parent = dir,
         });
         var node = new OrganizeNode(dir, new FolderId(dir.FullPath, 1), 0, "DemoFolder");
@@ -435,6 +473,29 @@ public static class Program
 
         double before = container.ActualHeight;
         Check("折叠时行高 >= MinRowHeight(46)", before >= 46, before.ToString("0.#"));
+        var link = FindByBinding(container, "DisplayOrClassifyReasonLine")?.TemplatedParent as Button;
+        Check("用途文本提供详情入口，容量为最后一列", link != null && grid.Columns.Last() == NamedField(win, "ColOrgSize"));
+        if (link != null)
+        {
+            link.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, link));
+            Check("点击用途打开当前项的侧栏，不展开行或勾选",
+                (NamedField(win, "OrganizeItemDetailPanel") as UIElement)?.Visibility == Visibility.Visible &&
+                NamedField(win, "_detailTargetNode") == node && !node.IsDetailOpen && !node.IsChecked);
+            var keep = (Button)NamedField(win, "DetailKeepBtn")!;
+            var store = Fld<PersistentKeepStore>(win, "_keepStore");
+            Check("详情提供加入白名单入口", keep.Content as string == "加入白名单");
+            keep.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, keep));
+            Check("加入白名单同步详情与设置，覆盖子项", keep.Content as string == "移出白名单" &&
+                store.IsKept(dir.Children[0].FullPath) && (NamedField(win, "KeptPathsList") as ItemsControl)?.Items.Count == 1);
+            keep.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, keep));
+            Check("移出白名单恢复原入口", keep.Content as string == "加入白名单" && !store.IsKept(dir.FullPath));
+            Call(win, "ToggleKeepForPath", @"D:\Workbench");
+            Check("上级目录覆盖时明确移除对象", keep.Content as string == "将上级目录移出白名单" &&
+                keep.ToolTip?.ToString()?.Contains(@"D:\Workbench") == true);
+            keep.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, keep));
+            Check("移除上级白名单不会勾选清理", !store.IsKept(dir.FullPath) && !node.IsChecked);
+            Call(win, "CloseOrganizeItemDetail");
+        }
         var detailClosed = FindByBinding(container, "DetailText");
         Check("详情块默认不可见（折叠）",
             detailClosed == null || detailClosed.ActualHeight < 1 || !detailClosed.IsVisible,

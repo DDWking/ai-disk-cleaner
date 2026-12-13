@@ -114,12 +114,11 @@ Assert-True 'tidy-up does not copy the clean candidate space or clean buttons' `
      $orgPane -notmatch 'CleanSelectionSummary' -and $orgPane -notmatch 'CleanActionBar')
 Assert-True 'rows can grow when a detail block is open' `
     ($xaml -match 'RowHeight="NaN"' -and $xaml -match 'MinRowHeight="46"')
-Assert-True 'the purpose cell opens an inline detail block (collapsed by default)' `
-    ($xaml -match 'MouseLeftButtonUp="OrganizePurpose_Click"' -and
-     $xaml -match 'Binding IsDetailOpen' -and
-     $orgsrc -match 'private void OrganizePurpose_Click' -and
-     $orgnode -match 'public void ToggleDetail' -and
-     $orgnode -match 'private bool _detailOpen')
+Assert-True 'purpose text opens the detail pane without a separate action column' `
+    ($xaml -match '(?s)x:Name="ColOrgPurpose".*?Click="OrganizePurpose_Click".*?Binding DisplayOrClassifyReasonLine' -and
+     $xaml -notmatch 'OrganizeRowDetailBtn_Click' -and
+     $xaml -match '(?s)x:Name="ColOrgSize"(?:(?!</DataGridTemplateColumn>).)*</DataGridTemplateColumn>\s*</DataGrid.Columns>' -and
+     $orgsrc -match '(?s)private void OrganizePurpose_Click(?:(?!private void).)*ShowOrganizeItemDetail\(node\);')
 Assert-True 'the left arrow is the single expand/collapse entry' `
     ($xaml -match 'x:Name="ColOrgName"' -and
      [regex]::Match($xaml, '(?s)x:Name="ColOrgName".*?OrganizeExpand_Click').Success -and

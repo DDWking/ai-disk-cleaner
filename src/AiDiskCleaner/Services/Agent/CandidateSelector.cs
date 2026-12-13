@@ -32,7 +32,7 @@ public sealed class CandidateOptions
 
     public long OldMinSizeBytes { get; init; } = 500L * 1024 * 1024;
 
-    /// <summary>可选「记住并保留」判定：命中则节点及整棵子树都不进候选。</summary>
+    /// <summary>可选的白名单判定：命中则节点及整棵子树都不进候选。</summary>
     public Func<string, bool>? IsUserKept { get; init; }
 
     public CandidateOptions CloneWithUserKept(Func<string, bool>? isUserKept) => new()

@@ -877,7 +877,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         }
     }
 
-    /// <summary>悬停提示：展示完整用途、依据、AI 风险说明与展开操作提示。</summary>
+    /// <summary>悬停提示：展示完整用途、依据、AI 风险说明与详情入口。</summary>
     public string DisplayPurposeTip
     {
         get
@@ -886,7 +886,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
             if (HasAiSummary) lines.Add("AI：" + _aiSummaryText);
             if (HasConclusion)
                 lines.Add(PurposeDetail.Length > 0 ? $"{_purposeName}（{PurposeDetail}）" : _purposeName);
-            lines.Add(DetailTip);
+            lines.Add(Loc.IsEn ? "Click to view details" : "点击查看详情");
             return string.Join("\n", lines);
         }
     }
@@ -1396,7 +1396,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     }
 
     private bool _isKeptByUser;
-    /// <summary>用户是否已将其加入「记住并保留」清单（仅跳过 AI 清理推荐与显示徽章）。</summary>
+    /// <summary>是否在用户白名单内（仅跳过 AI 清理推荐与显示徽章）。</summary>
     public bool IsKeptByUser
     {
         get => _isKeptByUser;

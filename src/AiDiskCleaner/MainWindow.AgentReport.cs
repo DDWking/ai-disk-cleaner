@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -26,6 +27,7 @@ public partial class MainWindow
     /// <summary>最近一次生成的 AI 报告（供右侧分屏与大窗弹层复用）。</summary>
     private AgentReport? _lastAgentReport;
     private AgentReport? _dockedReportRenderedFor;
+    private readonly ConditionalWeakTable<AgentReport, HashSet<string>> _reportExpansions = new();
 
     /// <summary>AI 分析是否在跑：同一时间只允许一次，避免重复扣费。</summary>
     private bool _agentBusy;
@@ -795,38 +797,10 @@ public partial class MainWindow
         container.Children.Clear();
         bool runStagger = animate && CanAnimate;
 
-        var allItems = report.AllItems.ToList();
-        var recommendItems = allItems.Where(x => x.Verdict == ReportVerdict.Recommend).ToList();
-        var considerItems = allItems.Where(x => x.Verdict == ReportVerdict.Consider).ToList();
-
-        // 顶部双列 KPI 指标；模型元信息与自然语言总括收进悬停提示，保持面板极简
-        var kpiGrid = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
-        kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
-        kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
+        var allItems = report.AllItems.ToLookup(i => i.Verdict == ReportVerdict.Unknown ? ReportVerdict.Consider : i.Verdict);
+        var expanded = _reportExpansions.GetOrCreateValue(report);
         string meta = Loc.AiReportMeta(report.Model, report.AllItems.Count(), FileEntry.FormatSize(report.TotalReclaimableBytes));
-        kpiGrid.ToolTip = string.IsNullOrWhiteSpace(report.Summary)
-            ? meta
-            : meta + "\n" + report.Summary.Trim();
-
-        var kpiGreen = MakeKpiTile("ToneGreenAccent",
-            Loc.IsEn ? "Cleanable" : "可清理",
-            recommendItems.Sum(x => x.SizeBytes > 0 ? x.SizeBytes : x.ReclaimableBytes),
-            recommendItems.Count);
-        Grid.SetColumn(kpiGreen, 0);
-        kpiGrid.Children.Add(kpiGreen);
-
-        var kpiYellow = MakeKpiTile("ToneYellowAccent",
-            Loc.IsEn ? "Review" : "待复核",
-            considerItems.Sum(x => x.SizeBytes > 0 ? x.SizeBytes : x.ReclaimableBytes),
-            considerItems.Count);
-        Grid.SetColumn(kpiYellow, 2);
-        kpiGrid.Children.Add(kpiYellow);
-
-        container.Children.Add(kpiGrid);
-        if (runStagger)
-            AnimateSlideFadeIn(kpiGrid, offsetY: 6, durationMs: 200, delayMs: 0, fromOpacity: 0.0);
+        if (!string.IsNullOrWhiteSpace(report.Summary)) meta += "\n" + report.Summary.Trim();
 
         var statusBlock = AddText("", 11, "TextMuted", FontWeights.Normal, new Thickness(0, 0, 0, 8));
         statusBlock.Visibility = Visibility.Collapsed;
@@ -840,123 +814,91 @@ public partial class MainWindow
             container.Children.Add(AddText(Loc.AiReportDegraded(reason), 11, "ToneYellowAccent", FontWeights.Normal, new Thickness(0, 0, 0, 8)));
         }
 
-        if (!report.AllItems.Any())
+        if (allItems.Count == 0)
         {
             container.Children.Add(AddText(Loc.AiReportEmpty, 12, "TextDim", FontWeights.Normal, new Thickness(0, 6, 0, 6)));
+            return;
         }
 
-        int cardIdx = 0;
-        foreach (var group in report.Groups)
+        var groups = new[]
         {
-            if (group.Items.Count == 0) continue;
-            var groupAccent = group.Items[0].Verdict switch
-            {
-                ReportVerdict.Recommend => "ToneGreenAccent",
-                ReportVerdict.Consider => "ToneYellowAccent",
-                ReportVerdict.Keep => "ToneRedAccent",
-                _ => "Accent",
-            };
-            var header = new DockPanel { Margin = new Thickness(0, 8, 0, 5) };
-            var leftHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            leftHeader.Children.Add(new System.Windows.Shapes.Ellipse
-            {
-                Width = 6,
-                Height = 6,
-                Fill = ThemeService.Brush(groupAccent),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0),
-            });
-            leftHeader.Children.Add(new TextBlock
-            {
-                Text = $"{group.Group} · {group.Items.Count}",
-                FontSize = 11.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = ThemeService.Brush(groupAccent),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            long groupBytes = group.Items.Sum(x => x.SizeBytes > 0 ? x.SizeBytes : x.ReclaimableBytes);
-            var bytes = new TextBlock
-            {
-                Text = FileEntry.FormatSize(groupBytes),
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = ThemeService.Brush("TextMuted"),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            DockPanel.SetDock(bytes, Dock.Right);
-            DockPanel.SetDock(leftHeader, Dock.Left);
-            header.Children.Add(bytes);
-            header.Children.Add(leftHeader);
-            container.Children.Add(header);
-
-            foreach (var item in group.Items)
-            {
-                var card = BuildReportItem(item, closeModalOnJump: !isDocked);
-                container.Children.Add(card);
-                if (runStagger && cardIdx < 10)
-                {
-                    AnimateSlideFadeIn(card, offsetY: 10, durationMs: 210, delayMs: (cardIdx + 1) * 24, fromOpacity: 0.0);
-                    cardIdx++;
-                }
-            }
+            (ReportVerdict.Recommend, Loc.IsEn ? "Cleanable" : "可清理", "ToneGreenAccent"),
+            (ReportVerdict.Consider, Loc.IsEn ? "Review" : "待看", "ToneYellowAccent"),
+            (ReportVerdict.Keep, Loc.IsEn ? "Protected" : "保护", "ToneRedAccent"),
+        };
+        foreach (var (verdict, title, accent) in groups)
+        {
+            var tree = ReportFolderTree.Build(allItems[verdict], i => ResolveReportFolder(i.FolderId)?.FullPath);
+            var group = BuildReportFold(tree, verdict, accent, expanded, isDocked, title, meta);
+            container.Children.Add(group);
+            if (runStagger)
+                AnimateSlideFadeIn(group, offsetY: 6, durationMs: 200, delayMs: (int)verdict * 32, fromOpacity: 0.0);
         }
     }
 
-    private static Border MakeKpiTile(string accentKey, string label, long bytes, int count)
+    private Expander BuildReportFold(ReportFolderTree tree, ReportVerdict verdict, string accent,
+        HashSet<string> expanded, bool isDocked, string? groupTitle = null, string? meta = null)
     {
-        var stack = new StackPanel();
-        var top = new DockPanel();
-        var countText = new TextBlock
+        bool isGroup = groupTitle != null;
+        string key = $"{verdict}:{tree.Key}";
+        string label = groupTitle ?? tree.Label;
+        string size = FileEntry.FormatSize(tree.Bytes);
+        var header = new DockPanel { ToolTip = meta ?? label };
+        var bytes = new TextBlock
         {
-            Text = count.ToString(),
-            FontSize = 10.5,
-            Foreground = ThemeService.Brush("TextMuted"),
-            VerticalAlignment = VerticalAlignment.Center,
+            Text = size, FontSize = isGroup ? 13 : 11.5, FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeService.Brush(isGroup ? accent : "TextDim"), VerticalAlignment = VerticalAlignment.Center,
         };
-        DockPanel.SetDock(countText, Dock.Right);
-
-        var labelRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        labelRow.Children.Add(new System.Windows.Shapes.Ellipse
+        DockPanel.SetDock(bytes, Dock.Right);
+        header.Children.Add(bytes);
+        var count = new TextBlock
         {
-            Width = 6,
-            Height = 6,
-            Fill = ThemeService.Brush(accentKey),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 5, 0),
-        });
-        labelRow.Children.Add(new TextBlock
-        {
-            Text = label,
-            FontSize = 11,
-            Foreground = ThemeService.Brush("TextDim"),
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        DockPanel.SetDock(labelRow, Dock.Left);
-        top.Children.Add(countText);
-        top.Children.Add(labelRow);
-
-        stack.Children.Add(top);
-        stack.Children.Add(new TextBlock
-        {
-            Text = count > 0 ? FileEntry.FormatSize(bytes) : "0 B",
-            FontSize = 16,
-            FontWeight = FontWeights.Bold,
-            Foreground = ThemeService.Brush(accentKey),
-            Margin = new Thickness(0, 4, 0, 0),
-        });
-        return new Border
-        {
-            Background = ThemeService.Brush("CardSurface"),
-            BorderBrush = ThemeService.Brush("Border"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8, 10, 8),
-            Child = stack,
+            Text = Loc.IsEn ? tree.Count.ToString() : $"{tree.Count} 项",
+            FontSize = 11, Margin = new Thickness(6, 0, 12, 0),
+            Foreground = ThemeService.Brush("TextMuted"), VerticalAlignment = VerticalAlignment.Center,
         };
+        DockPanel.SetDock(count, Dock.Right);
+        header.Children.Add(count);
+        header.Children.Add(new TextBlock
+        {
+            Text = !isGroup && label.Length > 20 && label.Contains('\\') ? "…\\" + Path.GetFileName(label) : label,
+            FontSize = isGroup ? 13 : 12, FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeService.Brush(isGroup ? accent : "Text"), VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        var fold = new Expander
+        {
+            Style = TryFindResource("ReportFolderFold") as Style, Header = header, IsEnabled = tree.Count > 0,
+            Padding = isGroup ? new Thickness(6, 12, 6, 12) : new Thickness(2, 8, 6, 8),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(fold, $"{label} · {tree.Count} · {size}");
+        fold.Expanded += (_, e) =>
+        {
+            if (e.OriginalSource != fold) return;
+            expanded.Add(key);
+            if (fold.Content != null) return;
+            var body = new StackPanel { Margin = new Thickness(isGroup ? 0 : 10, 5, 0, 0) };
+            // 汇总目录只负责展开；仅真实建议有定位与白名单操作。
+            foreach (var item in tree.Items)
+                body.Children.Add(BuildReportItem(item, !isDocked, tree.Label));
+            foreach (var child in tree.Children)
+            {
+                if (child.Children.Count == 0 && child.Items.Count == 1)
+                    body.Children.Add(BuildReportItem(child.Items[0], !isDocked, child.Label));
+                else
+                    body.Children.Add(BuildReportFold(child, verdict, accent, expanded, isDocked));
+            }
+            fold.Content = body;
+        };
+        fold.Collapsed += (_, e) =>
+        {
+            if (e.OriginalSource == fold) expanded.Remove(key);
+        };
+        if (expanded.Contains(key)) fold.IsExpanded = true;
+        return fold;
     }
 
-    private Border BuildReportItem(ReportItem item, bool closeModalOnJump = true)
+    private Border BuildReportItem(ReportItem item, bool closeModalOnJump, string label)
     {
         var accentKey = item.Verdict switch
         {
@@ -1010,9 +952,10 @@ public partial class MainWindow
         };
 
         var body = new StackPanel();
-        bool showPathInModal = closeModalOnJump && !string.IsNullOrWhiteSpace(item.RelPath) && item.RelPath.Contains('\\');
+        string path = closeModalOnJump ? item.RelPath : label;
+        bool showPath = !string.IsNullOrWhiteSpace(path) && !path.Equals(item.Title, StringComparison.OrdinalIgnoreCase);
         string detailLine = !string.IsNullOrWhiteSpace(item.Why) ? item.Why.Trim() : (item.Risk?.Trim() ?? "");
-        bool hasSubline = showPathInModal || !string.IsNullOrWhiteSpace(detailLine);
+        bool hasSubline = showPath || !string.IsNullOrWhiteSpace(detailLine);
 
         // 第 1 行：状态圆点 + 名称 + 右侧实际容量 & 跳转箭头
         var top = new Grid { Margin = hasSubline ? new Thickness(0, 0, 0, 2) : new Thickness(0) };
@@ -1051,12 +994,12 @@ public partial class MainWindow
 
         body.Children.Add(top);
 
-        // 大窗查看才展示完整等宽路径；右侧抽屉收进悬停提示保持极简
-        if (showPathInModal)
+        // 同一软件的多个版本可能共用标题，用相对目录区分。
+        if (showPath)
         {
             body.Children.Add(new TextBlock
             {
-                Text = item.RelPath,
+                Text = path,
                 FontSize = 10.5,
                 FontFamily = Application.Current?.TryFindResource("MonoFont") as FontFamily ?? new FontFamily("Consolas"),
                 Foreground = ThemeService.Brush("TextMuted"),
@@ -1087,32 +1030,19 @@ public partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 5, 0, 0),
             };
-            var covering = _keepStore.FindCoveringEntry(targetEntry.FullPath);
-            string cleanTarget = PersistentKeepStore.NormalizePath(targetEntry.FullPath);
+            string fullPath = targetEntry.FullPath;
+            var action = GetWhitelistAction(fullPath);
             var keepBtn = new Button
             {
-                Content = covering == null
-                    ? "记住并保留"
-                    : string.Equals(covering.Path, cleanTarget, StringComparison.OrdinalIgnoreCase)
-                        ? "取消保留"
-                        : "取消上级保留",
+                Content = action.Label, ToolTip = action.Tip,
                 Style = TryFindResource("ChipButton") as Style,
                 Padding = new Thickness(8, 2, 8, 2),
                 FontSize = 10,
-                ToolTip = "加入保留清单后，后续扫描与 AI 分析将跳过此目录",
             };
-            string fullPath = targetEntry.FullPath;
-            string note = item.Title;
             keepBtn.Click += (_, e) =>
             {
                 e.Handled = true;
-                ToggleKeepForPath(fullPath, note);
-                var nowCovering = _keepStore.FindCoveringEntry(fullPath);
-                keepBtn.Content = nowCovering == null
-                    ? "记住并保留"
-                    : string.Equals(nowCovering.Path, cleanTarget, StringComparison.OrdinalIgnoreCase)
-                        ? "取消保留"
-                        : "取消上级保留";
+                ToggleKeepForPath(fullPath, item.Title);
             };
             actionRow.Children.Add(keepBtn);
             body.Children.Add(actionRow);

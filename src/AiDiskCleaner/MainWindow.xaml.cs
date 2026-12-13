@@ -2039,7 +2039,7 @@ public partial class MainWindow : Window
         if (KeptPathsClearBtn != null)
             KeptPathsClearBtn.IsEnabled = entries.Count > 0;
         if (KeptPathsTitle != null)
-            KeptPathsTitle.Text = entries.Count > 0 ? $"已记住保留的目录（{entries.Count}）" : "已记住保留的目录";
+            KeptPathsTitle.Text = entries.Count > 0 ? $"目录白名单（{entries.Count}）" : "目录白名单";
     }
 
     private void SyncKeepStateToOrganizeNodes()
@@ -2051,20 +2051,13 @@ public partial class MainWindow : Window
     private void KeptPathRemove_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string path }) return;
-        if (_keepStore.Remove(path))
-        {
-            RefreshKeptPathsUi();
-            SyncKeepStateToOrganizeNodes();
-            RefreshOrganizeItemDetail();
-        }
+        if (_keepStore.Remove(path)) RefreshWhitelistUi();
     }
 
     private void KeptPathsClear_Click(object sender, RoutedEventArgs e)
     {
         _keepStore.Clear();
-        RefreshKeptPathsUi();
-        SyncKeepStateToOrganizeNodes();
-        RefreshOrganizeItemDetail();
+        RefreshWhitelistUi();
     }
 
     private void AiKeyReveal_Click(object sender, RoutedEventArgs e) => SetKeyRevealed(!_aiKeyRevealed);

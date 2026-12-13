@@ -11,7 +11,7 @@ public sealed record DetailEntryRow(string DisplayPath, string FullPath, string 
 
 /// <summary>
 /// 「按文件夹删除」页右侧可折叠、可拖拽的项目详情卡片面板。
-/// 严格只读：打开资源管理器、复制路径、定位、切换「记住并保留」；
+/// 支持打开资源管理器、复制路径、定位和管理白名单；
 /// 复选框勾选由 MainWindow.FolderDelete.cs 单独接管，确保职责边界清晰。
 /// </summary>
 public partial class MainWindow
@@ -109,13 +109,10 @@ public partial class MainWindow
             DetailSourceTextBadge.Text = src;
         }
 
-        var covering = _keepStore.FindCoveringEntry(node.FullPath);
-        string cleanNodePath = PersistentKeepStore.NormalizePath(node.FullPath);
-        bool hasCovering = covering != null;
-        bool isExactKept = hasCovering && string.Equals(covering!.Path, cleanNodePath, StringComparison.OrdinalIgnoreCase);
+        var action = GetWhitelistAction(node.FullPath);
 
         if (DetailKeptBadge != null)
-            DetailKeptBadge.Visibility = (hasCovering || node.IsKeptByUser) ? Visibility.Visible : Visibility.Collapsed;
+            DetailKeptBadge.Visibility = (action.IsListed || node.IsKeptByUser) ? Visibility.Visible : Visibility.Collapsed;
 
         if (DetailTotalSizeText != null)
             DetailTotalSizeText.Text = FileEntry.FormatSize(node.Dir.Size);
@@ -144,12 +141,8 @@ public partial class MainWindow
 
         if (DetailKeepBtn != null)
         {
-            DetailKeepBtn.Content = !hasCovering
-                ? "记住并保留"
-                : (isExactKept ? "取消保留" : "取消上级保留");
-            DetailKeepBtn.ToolTip = hasCovering && !isExactKept
-                ? $"因上级目录被保留而受保护：{covering!.Path}"
-                : "加入保留清单后，后续扫描与 AI 分析将跳过此目录";
+            DetailKeepBtn.Content = action.Label;
+            DetailKeepBtn.ToolTip = action.Tip;
         }
 
         if (DetailCheckBtn != null)
@@ -188,6 +181,16 @@ public partial class MainWindow
         }
     }
 
+    private (string Label, string Tip, bool IsListed) GetWhitelistAction(string? path)
+    {
+        var covering = _keepStore.FindCoveringEntry(path);
+        if (covering == null)
+            return ("加入白名单", "后续 AI 清理分析会跳过此项及其子项", false);
+        if (string.Equals(covering.Path, PersistentKeepStore.NormalizePath(path), StringComparison.OrdinalIgnoreCase))
+            return ("移出白名单", $"将此项移出白名单：{covering.Path}", true);
+        return ("将上级目录移出白名单", $"将上级目录移出白名单，影响其下所有子项：{covering.Path}", true);
+    }
+
     private void ToggleKeepForPath(string? path, string? note = null)
     {
         string clean = PersistentKeepStore.NormalizePath(path);
@@ -202,22 +205,31 @@ public partial class MainWindow
                 string removedName = Path.GetFileName(covering.Path);
                 if (string.IsNullOrEmpty(removedName)) removedName = covering.Path;
                 SetOrganizeNote(isAncestor
-                    ? $"已取消上级保留：{removedName}"
-                    : $"已取消记住保留：{removedName}");
+                    ? $"已将上级目录移出白名单：{removedName}"
+                    : $"已移出白名单：{removedName}");
             }
         }
         else
         {
             _keepStore.Add(clean, note);
-            SetOrganizeNote("已记住并保留，后续扫描与 AI 分析将自动跳过此目录");
+            SetOrganizeNote("已加入白名单，后续 AI 清理分析会跳过此项及其子项");
         }
 
+        RefreshWhitelistUi();
+    }
+
+    private void RefreshWhitelistUi()
+    {
         SyncKeepStateToOrganizeNodes();
         RefreshKeptPathsUi();
         RefreshOrganizeItemDetail();
-        if (_lastAgentReport != null && OrganizeReportContent != null && OrganizeReportPanel?.Visibility == Visibility.Visible)
+        _dockedReportRenderedFor = null;
+        if (_lastAgentReport == null) return;
+        if (ReportBody?.IsVisible == true)
+            PopulateReportPanel(ReportContent, _lastAgentReport, isDocked: false, animate: false);
+        if (OrganizeReportContent != null && OrganizeReportPanel?.Visibility == Visibility.Visible)
         {
-            PopulateReportPanel(OrganizeReportContent, _lastAgentReport, isDocked: true);
+            PopulateReportPanel(OrganizeReportContent, _lastAgentReport, isDocked: true, animate: false);
             _dockedReportRenderedFor = _lastAgentReport;
         }
     }

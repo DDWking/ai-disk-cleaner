@@ -37,6 +37,6 @@ public static class AppPaths
     /// <summary>用户对文件夹用途的手动纠正（明文，不含任何机密：只有路径与用途名）。</summary>
     public static string FolderPurposeFile => Path.Combine(ConfigDirectory, "folder-purpose.json");
 
-    /// <summary>用户「记住并保留」的目录列表（明文 JSON，不引入 SQLite）。</summary>
+    /// <summary>用户目录白名单（明文 JSON，不引入 SQLite）。</summary>
     public static string KeepListFile => Path.Combine(ConfigDirectory, "keep-list.json");
 }

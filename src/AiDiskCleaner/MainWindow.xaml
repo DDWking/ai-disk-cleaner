@@ -999,6 +999,56 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- 报告分类和目录共用整行折叠入口。 -->
+    <Style TargetType="Expander" x:Key="ReportFolderFold">
+      <Setter Property="IsExpanded" Value="False"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Expander">
+            <StackPanel>
+              <ToggleButton x:Name="FoldToggle" Cursor="Hand" HorizontalContentAlignment="Stretch"
+                            Content="{TemplateBinding Header}" Padding="{TemplateBinding Padding}"
+                            IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="FoldBg" Background="Transparent" Padding="{TemplateBinding Padding}"
+                            BorderThickness="0,0,0,1" BorderBrush="{DynamicResource GridLine}">
+                      <DockPanel>
+                        <TextBlock x:Name="FoldArrow" FontFamily="Segoe MDL2 Assets" Text="&#xE76C;"
+                                   Width="19" FontSize="10" VerticalAlignment="Center" Foreground="{DynamicResource TextDim}"/>
+                        <ContentPresenter VerticalAlignment="Center"/>
+                      </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsChecked" Value="True">
+                        <Setter TargetName="FoldArrow" Property="Text" Value="&#xE70D;"/>
+                      </Trigger>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource HoverBg}"/>
+                      </Trigger>
+                      <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="FoldBg" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter x:Name="FoldBody" Visibility="Collapsed"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="True">
+                <Setter TargetName="FoldBody" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="FoldToggle" Property="Opacity" Value="0.55"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <!-- 文字链接式入口：不占一整排按钮，但保留键盘焦点 -->
     <Style TargetType="Button" x:Key="LinkButton">
       <Setter Property="Background" Value="Transparent"/>
@@ -2355,7 +2405,7 @@
                       <MenuItem x:Name="OrgCtxOpen" Header="在资源管理器中打开" Click="OrganizeOpen_Click"/>
                       <MenuItem x:Name="OrgCtxCopy" Header="复制完整路径" Click="OrganizeCopyPath_Click"/>
                       <Separator/>
-                      <MenuItem x:Name="OrgCtxKeep" Header="记住并保留" Click="OrganizeToggleKeep_Click"/>
+                      <MenuItem x:Name="OrgCtxKeep" Header="加入白名单" Click="OrganizeToggleKeep_Click"/>
                     </ContextMenu>
                   </DataGrid.ContextMenu>
                   <DataGrid.Columns>
@@ -2555,7 +2605,7 @@
                                   <Border Grid.Column="1" Margin="6,0,0,0" Padding="5,1" CornerRadius="4"
                                           Background="{DynamicResource BrandAccentSoft}" VerticalAlignment="Center"
                                           Visibility="{Binding IsKeptByUser, Converter={StaticResource BoolToVisible}}">
-                                    <TextBlock Text="已保留" FontSize="9.5" FontWeight="SemiBold"
+                                    <TextBlock Text="白名单" FontSize="9.5" FontWeight="SemiBold"
                                                Foreground="{DynamicResource BrandAccent}"/>
                                   </Border>
                                 </Grid>
@@ -2596,19 +2646,37 @@
                                     Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}"/>
 
                             <!-- 普通目录行用途与比例条 -->
-                            <StackPanel Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}"
-                                        Background="Transparent" Cursor="Hand" ToolTip="{Binding DisplayPurposeTip}"
-                                        MouseLeftButtonUp="OrganizePurpose_Click">
+                            <StackPanel Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}">
                               <Grid VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
                                   <ColumnDefinition Width="*"/>
                                   <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{Binding DisplayOrClassifyReasonLine}"
-                                           FontSize="12" Foreground="{DynamicResource TextDim}"
-                                           VerticalAlignment="Center" Margin="0,0,8,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding DisplayOrClassifyReasonLine, Converter={StaticResource EmptyToCollapsed}}"/>
+                                <Button Grid.Column="0" Margin="0,0,8,0" Cursor="Hand"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                                        ToolTip="{Binding DisplayPurposeTip}" Click="OrganizePurpose_Click"
+                                        AutomationProperties.Name="{Binding DisplayName}">
+                                  <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                      <TextBlock x:Name="PurposeLink" Text="{Binding DisplayOrClassifyReasonLine}"
+                                                 FontSize="12" Foreground="{DynamicResource TextDim}"
+                                                 TextTrimming="CharacterEllipsis" Padding="0,3"/>
+                                      <ControlTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding DisplayOrClassifyReasonLine}" Value="">
+                                          <Setter TargetName="PurposeLink" Property="Text" Value="查看详情"/>
+                                          <Setter TargetName="PurposeLink" Property="Foreground" Value="{DynamicResource TextMuted}"/>
+                                        </DataTrigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                          <Setter TargetName="PurposeLink" Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+                                          <Setter TargetName="PurposeLink" Property="TextDecorations" Value="Underline"/>
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                          <Setter TargetName="PurposeLink" Property="TextDecorations" Value="Underline"/>
+                                        </Trigger>
+                                      </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                  </Button.Template>
+                                </Button>
                                 <Border Grid.Column="1" Height="5" Width="68" HorizontalAlignment="Right"
                                         VerticalAlignment="Center" CornerRadius="2.5"
                                         Background="{DynamicResource BarTrack}">
@@ -2710,18 +2778,6 @@
                       </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
 
-                    <!-- 右侧简写详情触发按钮（仅普通目录/文件行显示，分组头隐藏） -->
-                    <DataGridTemplateColumn Width="50" MinWidth="48" CanUserResize="False" CanUserSort="False" IsReadOnly="True">
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <Button Style="{StaticResource ChipButton}" Padding="6,2" FontSize="10.5"
-                                  Content="详情" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Click="OrganizeRowDetailBtn_Click"
-                                  ToolTip="在右侧查看项目详情与子目录路径"
-                                  Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}"/>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
                   </DataGrid.Columns>
                 </DataGrid>
                   </DockPanel>
@@ -2768,7 +2824,7 @@
                         </Border>
                         <Border x:Name="DetailKeptBadge" Visibility="Collapsed"
                                 Background="{DynamicResource BrandAccentSoft}" CornerRadius="4" Padding="6,2">
-                          <TextBlock Text="已记住保留" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource BrandAccent}"/>
+                          <TextBlock Text="已加入白名单" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource BrandAccent}"/>
                         </Border>
                       </WrapPanel>
 
@@ -2806,7 +2862,13 @@
                       <Button x:Name="DetailLocateBtn" Grid.Column="0" Style="{StaticResource GhostButton}"
                               Padding="9,6" FontSize="11.5" Content="目录树定位" Click="DetailLocate_Click"/>
                       <Button x:Name="DetailKeepBtn" Grid.Column="2" Style="{StaticResource GhostButton}"
-                              Padding="9,6" FontSize="11.5" Content="记住并保留" Click="DetailKeep_Click"/>
+                              Padding="9,6" FontSize="11.5" Content="加入白名单" Click="DetailKeep_Click">
+                        <Button.ContentTemplate>
+                          <DataTemplate>
+                            <TextBlock Text="{Binding}" MaxWidth="62" TextWrapping="Wrap" TextAlignment="Center"/>
+                          </DataTemplate>
+                        </Button.ContentTemplate>
+                      </Button>
                       <Button x:Name="DetailCheckBtn" Grid.Column="4" Style="{StaticResource OrangePillButton}"
                               Height="32" Padding="10,0" FontSize="11.5" Content="勾选此项" Click="DetailToggleCheck_Click"/>
                     </Grid>
@@ -3627,15 +3689,15 @@
                 <StackPanel>
                   <DockPanel Margin="0,0,0,8">
                     <Button x:Name="KeptPathsClearBtn" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"
-                            Padding="10,4" FontSize="11" Content="全部清空" Click="KeptPathsClear_Click"/>
+                            Padding="10,4" FontSize="11" Content="清空白名单" Click="KeptPathsClear_Click"/>
                     <StackPanel>
-                      <TextBlock x:Name="KeptPathsTitle" Text="已记住保留的目录" Foreground="{DynamicResource Text}"
+                      <TextBlock x:Name="KeptPathsTitle" Text="目录白名单" Foreground="{DynamicResource Text}"
                                  FontSize="12.5" FontWeight="SemiBold"/>
-                      <TextBlock x:Name="KeptPathsSummary" Text="被记住的目录在扫描与 AI 分析中会自动跳过推荐清理"
+                      <TextBlock x:Name="KeptPathsSummary" Text="后续 AI 清理分析会跳过白名单中的目录及其子目录"
                                  Foreground="{DynamicResource TextMuted}" FontSize="10.5" Margin="0,2,0,0"/>
                     </StackPanel>
                   </DockPanel>
-                  <TextBlock x:Name="KeptPathsEmptyText" Text="暂无记住保留的目录（可在目录右键或详情面板点击「记住并保留」）"
+                  <TextBlock x:Name="KeptPathsEmptyText" Text="白名单为空"
                              Foreground="{DynamicResource TextDim}" FontSize="11" TextWrapping="Wrap"/>
                   <ItemsControl x:Name="KeptPathsList" Margin="0,4,0,0">
                     <ItemsControl.ItemTemplate>
@@ -3651,7 +3713,7 @@
                                        FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource Text}"
                                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <Button Grid.Column="1" Style="{StaticResource ChipButton}" Padding="8,2" FontSize="10.5"
-                                    Content="取消保留" Tag="{Binding Path}" Click="KeptPathRemove_Click"/>
+                                    Content="移出白名单" Tag="{Binding Path}" Click="KeptPathRemove_Click"/>
                           </Grid>
                         </Border>
                       </DataTemplate>
