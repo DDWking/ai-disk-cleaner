@@ -1620,6 +1620,8 @@ public partial class MainWindow : Window
     public void ApplyThemeRefresh()
     {
         BorderBrush = ThemeService.Brush("Border");
+        Resources["AppLogo"] = FindResource(ThemeService.CurrentTheme == AppTheme.Dark
+            ? "AppLogoFramelessDark" : "AppLogoFramelessLight");
         if (ThemeToggleBtn != null && ThemeToggleIcon != null)
         {
             bool isDark = App.Settings.Theme == AppTheme.Dark;

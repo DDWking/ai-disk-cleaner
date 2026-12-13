@@ -17,6 +17,35 @@
                   CornerRadius="0" UseAeroCaptionButtons="False"/>
   </WindowChrome.WindowChrome>
   <Window.Resources>
+    <DrawingImage x:Key="AppLogoFramelessLight">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#1A1A19" Geometry="M 239.92 756.92 A 366.08 366.08 0 0 1 681.54 187.54 L 557.07 386.74 A 133.12 133.12 0 0 0 405.28 591.57 Z" />
+          <GeometryDrawing Brush="#1A1A19" Geometry="M 856.89 389.27 A 366.08 366.08 0 0 1 267.08 784.08 L 432.43 618.72 A 133.12 133.12 0 0 0 642.31 484.81 Z" />
+          <GeometryDrawing Brush="#FF4D00" Geometry="M 530.95 491.56 L 741.22 155.05 Q 748.01 144.20 758.76 151.15 A 419.84 419.84 0 0 1 903.68 317.87 Q 909.07 329.48 897.37 334.69 L 534.88 496.08 Q 525.52 500.24 530.95 491.56 Z" />
+          <GeometryDrawing Brush="#A3A19B">
+            <GeometryDrawing.Geometry>
+              <EllipseGeometry Center="807.06,807.06" RadiusX="16.64" RadiusY="16.64" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="AppLogoFramelessDark">
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#F5F4F0" Geometry="M 239.92 756.92 A 366.08 366.08 0 0 1 681.54 187.54 L 557.07 386.74 A 133.12 133.12 0 0 0 405.28 591.57 Z" />
+          <GeometryDrawing Brush="#F5F4F0" Geometry="M 856.89 389.27 A 366.08 366.08 0 0 1 267.08 784.08 L 432.43 618.72 A 133.12 133.12 0 0 0 642.31 484.81 Z" />
+          <GeometryDrawing Brush="#FF4D00" Geometry="M 530.95 491.56 L 741.22 155.05 Q 748.01 144.20 758.76 151.15 A 419.84 419.84 0 0 1 903.68 317.87 Q 909.07 329.48 897.37 334.69 L 534.88 496.08 Q 525.52 500.24 530.95 491.56 Z" />
+          <GeometryDrawing Brush="#8A8882">
+            <GeometryDrawing.Geometry>
+              <EllipseGeometry Center="807.06,807.06" RadiusX="16.64" RadiusY="16.64" />
+            </GeometryDrawing.Geometry>
+          </GeometryDrawing>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+
     <local:InvertBoolConverter x:Key="InvertBool"/>
     <local:DetailGroupExpandedConverter x:Key="DetailGroupExpanded"/>
     <local:DetailGroupHeaderConverter x:Key="DetailGroupHeader"/>
@@ -1408,7 +1437,7 @@
         </Grid.ColumnDefinitions>
 
         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-          <Image Source="Assets/logo-256.png" Width="23" Height="23" Margin="0,0,9,0"/>
+          <Image Source="{DynamicResource AppLogo}" Width="23" Height="23" Margin="0,0,9,0"/>
           <TextBlock x:Name="TitleText" Text="大扫货" Foreground="{DynamicResource Text}" FontSize="16"
                      FontWeight="SemiBold" VerticalAlignment="Center"/>
           <TextBlock x:Name="TitleDriveSub" Text="" Foreground="{DynamicResource TextMuted}" FontSize="12"
@@ -3010,9 +3039,8 @@
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <Image Grid.Column="0" Source="Assets/logo-256.png" Width="56" Height="56"
-                   VerticalAlignment="Top" Margin="0,2,14,0"
-                   RenderOptions.BitmapScalingMode="HighQuality"/>
+            <Image Grid.Column="0" Source="{DynamicResource AppLogo}" Width="56" Height="56"
+                   VerticalAlignment="Top" Margin="0,2,14,0"/>
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock x:Name="AboutAppTitle" Text="大扫货" FontSize="16" FontWeight="SemiBold"
