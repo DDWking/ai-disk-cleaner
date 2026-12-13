@@ -3,12 +3,23 @@ name: Release portable Windows build
 on:
   push:
     tags: ['v*.*.*']
+  # A main commit titled "release: retry vX.Y.Z" can republish a missing release
+  # after a workflow fix, without moving its tag or changing the build input.
+  workflow_run:
+    workflows: [build]
+    branches: [main]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
   release:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_commit.message, 'release: retry v'))
     runs-on: windows-latest
     permissions:
       contents: write
@@ -19,12 +30,24 @@ jobs:
           persist-credentials: false
       - name: Validate tag against the main branch and project version
         shell: pwsh
+        env:
+          RETRY_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
         run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_run') {
+            if ($env:RETRY_MESSAGE -cnotmatch '^release: retry (v[0-9]+\.[0-9]+\.[0-9]+)(?:\r?\n|$)') {
+              throw 'Expected a versioned retry request.'
+            }
+            $tag = $Matches[1]
+            git switch --detach "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) { throw 'Release tag is missing.' }
+          }
           git merge-base --is-ancestor HEAD origin/main
           if ($LASTEXITCODE -ne 0) { throw 'Release commit must be on main.' }
           [xml]$project = Get-Content -Raw src/AiDiskCleaner/AiDiskCleaner.csproj
           $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
-          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and project version differ.' }
+          if ($tag -cne "v$version") { throw 'Tag and project version differ.' }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -36,6 +59,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $zip = "dist/release/AiDiskCleaner-$tag-win-x64-portable.zip"
-          gh release create $tag $zip dist/release/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --notes-from-tag --title "大扫货 $tag"
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          git for-each-ref --format='%(contents)' "refs/tags/$tag" | Set-Content -LiteralPath $notes -Encoding utf8
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $notes)) { throw 'Cannot read release notes.' }
+          gh release create $tag $zip dist/release/SHA256SUMS.txt --verify-tag --notes-file $notes --title "大扫货 $tag"
