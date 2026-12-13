@@ -2535,7 +2535,7 @@
                               <Path Data="{Binding ClassifyGroupCollapseGlyphKey, Converter={StaticResource IconKey}}"
                                     Width="9" Height="9" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
                                     Fill="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
-                              <TextBlock Text="{Binding DisplayName}" FontSize="12" FontWeight="SemiBold"
+                              <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold"
                                          Foreground="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}" VerticalAlignment="Center"/>
                               <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                               <TextBlock Text="{Binding ClassifyGroupCountText}" FontSize="11.5"
@@ -2618,9 +2618,20 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                   </Grid.ColumnDefinitions>
-                                  <TextBlock Grid.Column="0" Foreground="{DynamicResource Text}" FontSize="13.5"
-                                             FontWeight="Medium" TextTrimming="CharacterEllipsis"
+                                  <TextBlock x:Name="OrgNameText" Grid.Column="0" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"
                                              ToolTip="{Binding FullPath}" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                      <Style TargetType="TextBlock">
+                                        <Setter Property="FontSize" Value="14"/>
+                                        <Setter Property="FontWeight" Value="Medium"/>
+                                        <Style.Triggers>
+                                          <DataTrigger Binding="{Binding IsDirectoryNode}" Value="False">
+                                            <Setter Property="FontSize" Value="12.5"/>
+                                            <Setter Property="FontWeight" Value="Normal"/>
+                                          </DataTrigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </TextBlock.Style>
                                     <Run Text="{Binding DisplayName, Mode=OneWay}"/><Run Text="{Binding ChainSuffixInline, Mode=OneWay}" Foreground="{DynamicResource TextMuted}" FontWeight="Normal" FontSize="12"/>
                                   </TextBlock>
                                   <Border Grid.Column="1" Margin="6,0,0,0" Padding="5,1" CornerRadius="4"
@@ -2784,7 +2795,7 @@
                                        Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}"/>
                             <StackPanel VerticalAlignment="Center"
                                         Visibility="{Binding ShowNormalPurposeArea, Converter={StaticResource BoolToVisible}}">
-                              <TextBlock Text="{Binding SizeText}" FontSize="13.5" FontWeight="SemiBold"
+                              <TextBlock Text="{Binding SizeText}" FontSize="12.5" FontWeight="Medium"
                                          TextAlignment="Right" Foreground="{DynamicResource Text}"
                                          ToolTip="{Binding ContentStateTip}"/>
                               <TextBlock Text="{Binding ContentStateText}" FontSize="10" Margin="0,2,0,0"

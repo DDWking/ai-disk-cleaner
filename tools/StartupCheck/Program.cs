@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using AiDiskCleaner;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
@@ -505,6 +506,36 @@ public static class Program
 
         double before = container.ActualHeight;
         Check("折叠时行高 >= MinRowHeight(46)", before >= 46, before.ToString("0.#"));
+        var nameColumn = (DataGridTemplateColumn)NamedField(win, "ColOrgName")!;
+        var nameText = (TextBlock)nameColumn.CellTemplate.FindName("OrgNameText", nameColumn.GetCellContent(container));
+        var oldSort = NamedField(win, "_classifySortActive");
+        var oldMenu = NamedField(win, "_organizeMenuNode");
+        try
+        {
+            SetFld(win, "_classifySortActive", true);
+            var runs = nameText.Inlines.OfType<System.Windows.Documents.Run>().ToList();
+            Check("名称及路径后缀来自实际列表的文本节点", runs.Count == 2);
+            foreach (var run in runs)
+            {
+                MouseButtonEventArgs Click(MouseButton button, RoutedEvent routedEvent) =>
+                    new(Mouse.PrimaryDevice, 0, button) { RoutedEvent = routedEvent, Source = run };
+                var left = Click(MouseButton.Left, UIElement.PreviewMouseLeftButtonUpEvent);
+                Call(win, "OrganizeGrid_PreviewLeftButtonUp", grid, left);
+                Call(win, "OrganizeGrid_PreviewRightDown", grid, Click(MouseButton.Right, UIElement.PreviewMouseRightButtonDownEvent));
+                Call(win, "OrganizeGrid_MouseDoubleClick", grid, Click(MouseButton.Left, Control.MouseDoubleClickEvent));
+                Check("点击名称或路径后缀能定位当前行，无误勾选", !left.Handled && !node.IsChecked &&
+                    ReferenceEquals(NamedField(win, "_organizeMenuNode"), node));
+            }
+        }
+        catch (TargetInvocationException ex)
+        {
+            Check("名称文本点击处理无异常", false, ex.GetBaseException().Message);
+        }
+        finally
+        {
+            SetFld(win, "_classifySortActive", oldSort);
+            SetFld(win, "_organizeMenuNode", oldMenu);
+        }
         var link = FindByBinding(container, "DisplayOrClassifyReasonLine")?.TemplatedParent as Button;
         Check("用途文本提供详情入口，容量为最后一列", link != null && grid.Columns.Last() == NamedField(win, "ColOrgSize"));
         if (link != null)
@@ -1798,6 +1829,15 @@ public static class Program
             var stageRows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
             var hdrs = stageRows.Where(r => r.IsClassifyGroupHeader).ToList();
             var sortedChildren = stageRows.Where(r => r.IsClassifySortedItem && !r.IsClassifyGroupHeader).ToList();
+            var aiRow = sortedChildren.FirstOrDefault(r => r.ClassifyItemId == loraItem?.Id);
+            Check("分类描述直接展示用途，不重复标记 AI", aiRow != null && loraItem != null &&
+                aiRow.DisplayOrClassifyReasonLine == loraItem.AiReason && loraItem.ContentDigestDisplay == loraItem.AiReason);
+            if (aiRow != null)
+            {
+                Call(win, "ShowOrganizeItemDetail", aiRow);
+                Check("分类详情仍标明 AI 来源", (NamedField(win, "DetailSourceTextBadge") as TextBlock)?.Text == "AI 研判");
+                Call(win, "CloseOrganizeItemDetail");
+            }
             int firstKeepIdx = stageRows.ToList().FindIndex(r => r.IsClassifyGroupHeader && r.ClassifyGroupId == ClassifyCategoryRule.KeepId);
             int lastMovableIdx = stageRows.ToList().FindLastIndex(r => r.IsClassifySortedItem && !r.IsClassifyGroupHeader && r.ClassifyGroupId != ClassifyCategoryRule.KeepId);
             Check("AI 分类完成后就在原 OrganizeGrid 内聚拢生成纯虚拟彩色分组（无搬家箭头、无物理移动按钮）",

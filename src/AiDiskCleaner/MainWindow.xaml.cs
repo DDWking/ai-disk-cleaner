@@ -1908,7 +1908,7 @@ public partial class MainWindow : Window
     {
         if (e.ChangedButton != MouseButton.Left) return;
         if (sender is not Border { DataContext: AiProviderCfg p } card) return;
-        if (IsInsideButtonBase(e.OriginalSource as DependencyObject, card)) return;
+        if (Ancestor<System.Windows.Controls.Primitives.ButtonBase>(e.OriginalSource as DependencyObject, card) != null) return;
         if (e.ClickCount == 2)
         {
             OpenProvEdit(p);
@@ -1916,16 +1916,6 @@ public partial class MainWindow : Window
             return;
         }
         if (!p.IsActive) ActivateProvider(p);
-    }
-
-    private static bool IsInsideButtonBase(DependencyObject? source, DependencyObject stopAt)
-    {
-        while (source != null && !ReferenceEquals(source, stopAt))
-        {
-            if (source is System.Windows.Controls.Primitives.ButtonBase) return true;
-            source = VisualTreeHelper.GetParent(source);
-        }
-        return false;
     }
 
     private void AiMode_Click(object sender, RoutedEventArgs e)
@@ -4549,13 +4539,19 @@ public partial class MainWindow : Window
         foreach (var x in _report.LongPaths) yield return x;
     }
 
-    static T? Ancestor<T>(DependencyObject start) where T : DependencyObject
+    static T? Ancestor<T>(DependencyObject? start, DependencyObject? stopAt = null) where T : DependencyObject
     {
         var cur = start;
-        while (cur != null)
+        while (cur != null && !ReferenceEquals(cur, stopAt))
         {
             if (cur is T hit) return hit;
-            cur = System.Windows.Media.VisualTreeHelper.GetParent(cur);
+            // 点中名称里的 Run 时，先从文本内容回到宿主，再沿可视树查找所在行。
+            cur = cur switch
+            {
+                ContentElement content => ContentOperations.GetParent(content) ?? (content as FrameworkContentElement)?.Parent,
+                Visual or System.Windows.Media.Media3D.Visual3D => VisualTreeHelper.GetParent(cur),
+                _ => LogicalTreeHelper.GetParent(cur),
+            };
         }
         return null;
     }

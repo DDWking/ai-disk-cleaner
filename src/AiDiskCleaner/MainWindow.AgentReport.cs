@@ -864,7 +864,7 @@ public partial class MainWindow
     {
         bool isGroup = groupTitle != null;
         string label = groupTitle ?? tree.Label;
-        var header = new Grid { Height = isGroup ? 38 : 31, ToolTip = meta ?? label };
+        var header = new Grid { Height = isGroup ? 39 : 32, ToolTip = meta ?? label };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(isGroup ? 0 : 18) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -903,7 +903,7 @@ public partial class MainWindow
             // 压缩路径优先保留末级目录；宽度不够时只截短它前面的路径。
             var path = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 4, 0) };
-            var leaf = new TextBlock { Text = label[separator..], FontSize = 12, Foreground = ThemeService.Brush("Text"),
+            var leaf = new TextBlock { Text = label[separator..], FontSize = 13, FontWeight = FontWeights.Medium, Foreground = ThemeService.Brush("Text"),
                 TextTrimming = TextTrimming.CharacterEllipsis };
             DockPanel.SetDock(leaf, Dock.Right);
             path.Children.Add(leaf);
@@ -912,9 +912,9 @@ public partial class MainWindow
             Grid.SetColumn(path, 1);
             header.Children.Add(path);
         }
-        else AddColumn(1, label, isGroup ? 13 : 12, "Text", isGroup ? FontWeights.SemiBold : FontWeights.Normal);
+        else AddColumn(1, label, isGroup ? 14 : 13, "Text", isGroup ? FontWeights.SemiBold : FontWeights.Medium);
         AddColumn(2, Loc.IsEn ? tree.Count.ToString() : $"{tree.Count} 项", 10.5, "TextDim", FontWeights.Normal);
-        AddColumn(3, FileEntry.FormatSize(tree.Bytes), isGroup ? 13 : 11.5, isGroup ? "Text" : "TextDim",
+        AddColumn(3, FileEntry.FormatSize(tree.Bytes), isGroup ? 12.5 : 11.5, isGroup ? "Text" : "TextDim",
             isGroup ? FontWeights.SemiBold : FontWeights.Normal);
         return header;
     }
@@ -982,14 +982,6 @@ public partial class MainWindow
 
     private Border BuildReportItem(ReportItem item, bool closeModalOnJump, string label)
     {
-        var accentKey = item.Verdict switch
-        {
-            ReportVerdict.Recommend => "ToneGreenAccent",
-            ReportVerdict.Consider => "ToneYellowAccent",
-            ReportVerdict.Keep => "ToneRedAccent",
-            _ => "Border",
-        };
-
         long displayBytes = item.SizeBytes > 0 ? item.SizeBytes : item.ReclaimableBytes;
 
         var tipParts = new List<string>
@@ -1040,8 +1032,8 @@ public partial class MainWindow
         var title = new TextBlock
         {
             Text = item.Title,
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
+            FontSize = closeModalOnJump ? 12 : 11.5,
+            FontWeight = FontWeights.Normal,
             Foreground = ThemeService.Brush(item.Verdict == ReportVerdict.Keep ? "TextDim" : "Text"),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1052,9 +1044,9 @@ public partial class MainWindow
         var sizeText = new TextBlock
         {
             Text = FileEntry.FormatSize(displayBytes) + "  ›",
-            FontSize = 11.5,
-            FontWeight = FontWeights.Bold,
-            Foreground = ThemeService.Brush(accentKey == "Border" ? "TextDim" : accentKey),
+            FontSize = 11,
+            FontWeight = FontWeights.Normal,
+            Foreground = ThemeService.Brush("TextDim"),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 0, 0),
         };

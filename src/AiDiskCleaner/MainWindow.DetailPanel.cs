@@ -103,7 +103,9 @@ public partial class MainWindow
 
         if (DetailSourceTextBadge != null)
         {
-            string src = node.IsAiAnnotated
+            bool classifiedByAi = node.IsClassifySortedItem &&
+                _classifyItemsById.TryGetValue(node.ClassifyItemId, out var item) && item.FromAi;
+            string src = node.IsAiAnnotated || classifiedByAi
                 ? "AI 研判"
                 : (!string.IsNullOrWhiteSpace(node.SourceText) ? node.SourceText : "本地扫描");
             DetailSourceTextBadge.Text = src;

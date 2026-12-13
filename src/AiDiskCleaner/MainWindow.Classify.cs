@@ -525,9 +525,8 @@ public partial class MainWindow
             ? "系统核心"
             : (item.IsKeepInPlace ? "未归类" : item.CategoryName);
 
-        string reason = !string.IsNullOrWhiteSpace(item.AiReason)
-            ? (item.FromAi ? $"AI：{item.AiReason}" : item.AiReason)
-            : (item.IsBlocked ? item.SafetyNote : item.ContentDigest);
+        string reason = item.IsBlocked && string.IsNullOrWhiteSpace(item.AiReason)
+            ? item.SafetyNote : item.ContentDigestDisplay;
 
         node.ApplyClassifyVisualState(
             item.Id,
@@ -1196,11 +1195,8 @@ public partial class MainWindow
     private void OrganizeGrid_PreviewLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (!_classifySortActive || OrganizeGrid == null) return;
-        DependencyObject? cur = e.OriginalSource as DependencyObject;
-        while (cur != null && cur is not DataGridRow)
-            cur = VisualTreeHelper.GetParent(cur);
-
-        if (cur is DataGridRow { Item: OrganizeNode { IsClassifyGroupHeader: true } hdr }
+        var row = Ancestor<DataGridRow>(e.OriginalSource as DependencyObject, OrganizeGrid);
+        if (row?.Item is OrganizeNode { IsClassifyGroupHeader: true } hdr
             && !string.IsNullOrWhiteSpace(hdr.ClassifyGroupId))
         {
             ToggleClassifyGroupCollapsed(hdr.ClassifyGroupId);

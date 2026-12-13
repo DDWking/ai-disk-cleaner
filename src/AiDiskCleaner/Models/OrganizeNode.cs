@@ -883,7 +883,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         get
         {
             var lines = new List<string>(3);
-            if (HasAiSummary) lines.Add("AI：" + _aiSummaryText);
+            if (HasAiSummary) lines.Add(_aiSummaryText);
             if (HasConclusion)
                 lines.Add(PurposeDetail.Length > 0 ? $"{_purposeName}（{PurposeDetail}）" : _purposeName);
             lines.Add(Loc.IsEn ? "Click to view details" : "点击查看详情");

@@ -148,7 +148,7 @@ public sealed class ClassifyItem : INotifyPropertyChanged
 
     public string ContentDigestDisplay => string.IsNullOrWhiteSpace(AiReason)
         ? ContentDigest
-        : (FromAi ? $"AI：{AiReason}" : AiReason);
+        : AiReason;
 
     public string AiReason
     {
@@ -170,7 +170,6 @@ public sealed class ClassifyItem : INotifyPropertyChanged
             if (_fromAi == value) return;
             _fromAi = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(ContentDigestDisplay));
         }
     }
 
