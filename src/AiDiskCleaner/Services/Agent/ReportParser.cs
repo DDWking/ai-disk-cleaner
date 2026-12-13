@@ -120,7 +120,7 @@ public static class ReportParser
         return batch;
     }
 
-    static ReportItem? ValidateItem(JsonElement element, Dictionary<string, EvidenceCard> byFolder, ParsedBatch batch)
+    internal static ReportItem? ValidateItem(JsonElement element, Dictionary<string, EvidenceCard> byFolder, ParsedBatch batch)
     {
         if (element.ValueKind != JsonValueKind.Object)
         {
@@ -215,6 +215,8 @@ public static class ReportParser
             Confidence = confidence,
             Why = Truncate(Str(element, "why"), MaxWhyChars),
             Risk = Truncate(Str(element, "risk"), MaxRiskChars),
+            CategoryId = Truncate(Str(element, "categoryId"), 80),
+            Purpose = Truncate(Str(element, "purpose"), 48),
             Evidence = resolved,
         };
     }

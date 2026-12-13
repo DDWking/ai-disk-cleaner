@@ -153,6 +153,7 @@ public static class ReportAssembler
 
     private static bool MustStayKeep(FileEntry entry)
     {
+        if (CandidateSelector.IsPersonalData(entry)) return true;
         string path = (entry.FullPath ?? "").Replace('/', '\\').Trim();
         string name = (entry.Name ?? "").Trim();
         if (ProtectedPaths.IsProtectedEntry(entry)) return true;

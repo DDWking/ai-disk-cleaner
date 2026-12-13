@@ -139,13 +139,16 @@ internal static class Program
         Check("卡片版本", card1.CardVersion == "card-v1");
         Check("默认不出完整路径", card1.FullPath is null);
         Check("默认相对路径已脱敏", card1.RelPath == "Users\\%USER%" && !json1.Contains("Alice", StringComparison.Ordinal));
-        Check("samples ≤ 6", card1.Samples.Count <= 6 && card1.Samples.Count == 6);
+        Check("日志与临时文件只保留统计", card1.Samples.Count == 0
+            && card1.TypeMix.Any(t => t.Ext == "log" && t.Count == 2)
+            && card1.TypeMix.Any(t => t.Ext == "tmp" && t.Count == 6));
         Check("sampleDirs ≤ 5", card1.SampleDirs.Count <= 5);
         Check("typeMix ≤ 8", card1.TypeMix.Count <= 8);
         Check("文件>6 触发 truncated", card1.Truncated);
         Check("ageDays 为非负整数", card1.AgeDays >= 0);
 
         var multi = EvidenceCardBuilder.Build(f.Session, f.Index, f.Mixed);
+        Check("混合目录样本严格截断到 6", multi.Samples.Count == 6);
         Check("12 种扩展名截断到 8", multi.TypeMix.Count == 8);
         Check("扩展名种类超限 truncated", multi.Truncated);
 

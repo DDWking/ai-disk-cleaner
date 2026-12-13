@@ -3,6 +3,7 @@ using AiDiskCleaner.Models;
 namespace AiDiskCleaner.Services.Agent;
 
 public sealed record AgentReportProgress(string Phase, int Completed, int Total, string? Message = null);
+public sealed record ClassificationInput(string Fingerprint, string? Hint);
 
 public sealed class AgentReportOptions
 {
@@ -33,6 +34,11 @@ public sealed class AgentReportOptions
     public string PromptVersion { get; init; } = PromptBuilder.Version;
 
     public CandidateOptions Candidates { get; init; } = new();
+    public AnalysisCache? Cache { get; init; }
+    public EvidenceCardOptions CardOptions { get; init; } = new();
+    public bool PreferLocalIdentities { get; init; }
+    public IReadOnlyDictionary<FileEntry, ClassificationInput>? ClassificationHints { get; init; }
+    public IReadOnlyDictionary<string, string>? Categories { get; init; }
 
     /// <summary>用户显式保留的目录判定；传给候选筛选与下钻，防止再次推荐。</summary>
     public Func<string, bool>? IsUserKept { get; init; }
@@ -49,6 +55,10 @@ public sealed class AgentReportResult
     public ChatErrorKind ErrorKind { get; set; }
     public int Batches { get; set; }
     public int Calls { get; set; }
+    public int Reused { get; set; }
+    public int LocalReports { get; set; }
+    public int Candidates { get; set; }
+    public Dictionary<FileEntry, AnalysisCache.Identity> Identities { get; } = new(ReferenceEqualityComparer.Instance);
     public ChatUsage Usage { get; set; }
     public List<string> Warnings { get; } = new();
     public List<string> RawOutputs { get; } = new();
@@ -126,19 +136,49 @@ public sealed class AgentReportService
                     : int.MaxValue;
 
         var cards = new List<EvidenceCard>();
+        var allItems = new List<ReportItem>();
+        var cacheKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var cardLookup = new Dictionary<string, (EvidenceCard Card, FileEntry Entry)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var candidate in candidates.Items)
         {
-            if (cards.Count >= cardLimit) break;
+            ct.ThrowIfCancellationRequested();
+            if (cardLookup.Count >= cardLimit) break;
             if (!index.TryGet(candidate.FolderId, out var directory)) continue;
-            var card = EvidenceCardBuilder.Build(session, index, directory);
-            cards.Add(card);
+            var card = EvidenceCardBuilder.Build(session, index, directory, _options.CardOptions);
             cardLookup[card.FolderId] = (card, directory);
+            var classification = _options.ClassificationHints?.GetValueOrDefault(directory);
+            if (LocalAssessment(directory, card, _options.PreferLocalIdentities) is { } local)
+            {
+                allItems.Add(local);
+                result.LocalReports++;
+                continue;
+            }
+            if (_options.Cache is { } cache && !directory.IsCachePartial)
+            {
+                var key = cache.Fingerprint(new
+                {
+                    session.Drive, _model.ModelId, _options.PromptVersion, card,
+                    identity = classification?.Fingerprint,
+                    programs = directory.ChildList.Where(f => !f.IsDirectory && f.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        .Select(f => new { f.Name, f.Modified, f.Size }),
+                });
+                cacheKeys.Add(card.FolderId, key);
+                if (cache.FindReport(key, card) is { } cached)
+                {
+                    allItems.Add(cached);
+                    result.Reused++;
+                    continue;
+                }
+            }
+            if (classification?.Hint is { } hint)
+                card = card with { ClassificationHint = hint };
+            cards.Add(card);
         }
 
+        result.Candidates = cardLookup.Count;
         if (candidates.Truncated || candidates.Items.Count > cardLimit)
-            result.Warnings.Add($"候选目录较多，本次共分析 {cards.Count} 个");
+            result.Warnings.Add($"候选目录较多，本次共分析 {cardLookup.Count} 个");
 
         var batches = new List<List<EvidenceCard>>();
         for (int i = 0; i < cards.Count; i += batchSize)
@@ -181,7 +221,7 @@ public sealed class AgentReportService
                     Messages = new[]
                     {
                         new ChatMessage(ChatRole.System, PromptBuilder.SystemPrompt),
-                        new ChatMessage(ChatRole.User, PromptBuilder.BuildUserPrompt(session, batches[batchIdx], batchIdx + 1, batches.Count)),
+                        new ChatMessage(ChatRole.User, PromptBuilder.BuildUserPrompt(session, batches[batchIdx], batchIdx + 1, batches.Count, _options.Categories)),
                     },
                     Temperature = _options.Temperature,
                     MaxTokens = _options.MaxOutputTokens,
@@ -274,7 +314,6 @@ public sealed class AgentReportService
 
         ct.ThrowIfCancellationRequested();
 
-        var allItems = new List<ReportItem>();
         var questions = new List<ReportQuestion>();
         var summaries = new List<string>();
         string? degraded = null;
@@ -336,7 +375,7 @@ public sealed class AgentReportService
             return result;
         }
 
-        if (succeeded == 0)
+        if (succeeded == 0 && batches.Count > 0)
         {
             result.Ok = false;
             result.Error = firstFailureMsg ?? (result.Warnings.Count > 0 ? result.Warnings[^1] : "模型调用失败");
@@ -355,7 +394,17 @@ public sealed class AgentReportService
         // 确定性仅降级安全护栏：永不静默丢弃、永不把非系统大目录强行变 Keep
         ApplyDeterministicSafetyGuardrail(allItems, cardLookup);
 
-        string mergedSummary = summaries.Count > 0 ? string.Join(" ", summaries).Trim() : "";
+        foreach (var item in allItems)
+        {
+            if (!cardLookup.TryGetValue(item.FolderId, out var match)) continue;
+            if (_options.ClassificationHints?.GetValueOrDefault(match.Entry)?.Hint != null
+                && _options.Categories?.ContainsKey(item.CategoryId) == true)
+                result.Identities[match.Entry] = new(item.CategoryId, item.Purpose);
+            if (cacheKeys.TryGetValue(item.FolderId, out var key))
+                _options.Cache?.RememberReport(key, item);
+        }
+
+        string mergedSummary = result.Reused == 0 && summaries.Count > 0 ? string.Join(" ", summaries).Trim() : "";
         if (mergedSummary.Length > ReportParser.MaxSummaryChars)
             mergedSummary = mergedSummary[..ReportParser.MaxSummaryChars];
 
@@ -377,6 +426,24 @@ public sealed class AgentReportService
         return result;
     }
 
+    private static ReportItem? LocalAssessment(FileEntry dir, EvidenceCard card, bool preferLocal)
+    {
+        bool personal = CandidateSelector.IsPersonalData(dir);
+        bool project = dir.ChildList.Any(child => child.IsDirectory && child.Name == ".git");
+        bool program = card.ProductHint.Length > 0 && dir.ChildList.Any(child =>
+            !child.IsDirectory && child.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        if (!personal && (!preferLocal || (!project && !program) || CandidateSelector.IsCollection(dir))) return null;
+        return new ReportItem
+        {
+            FolderId = card.FolderId, Title = program ? card.ProductHint : dir.Name,
+            RelPath = card.RelPath ?? "", SizeBytes = card.SizeBytes, Confidence = 1,
+            Verdict = personal ? ReportVerdict.Keep : ReportVerdict.Consider,
+            Why = personal ? "存档、配置或个人数据，建议保留" : project ? "本地代码仓库" : "已识别应用程序",
+            Risk = personal || project ? "删除可能丢失未备份的数据" : "不再使用时请优先正常卸载",
+            Evidence = new() { new() { Ref = "card:" + card.FolderId, Target = "folder", Label = "本地目录特征" } },
+        };
+    }
+
     private async Task<int> RunSelectiveDrillDownAsync(
         ScanSession session,
         FolderIndex index,
@@ -394,15 +461,18 @@ public sealed class AgentReportService
 
         foreach (var item in allItems)
         {
-            if (item.SizeBytes < _options.DrillDownMinBytes) continue;
+            if (item.SizeBytes < _options.DrillDownMinBytes && item.Verdict != ReportVerdict.Unknown) continue;
             bool needDrill = item.Verdict == ReportVerdict.Unknown
                 || (item.Verdict == ReportVerdict.Consider && item.Confidence < ReportAssembler.RecommendConfidenceFloor);
             if (!needDrill) continue;
 
             if (!cardLookup.TryGetValue(item.FolderId, out var pair)) continue;
+            bool application = CandidateSelector.HasIdentity(pair.Entry);
             foreach (var child in pair.Entry.ChildList)
             {
                 if (!FolderIndex.IsRealFolder(child)) continue;
+                if (CandidateSelector.IsPersonalData(child) ||
+                    (CandidateSelector.IsComponent(child) && application)) continue;
                 if (child.Size < candOptions.MinSizeBytes) continue;
                 if (ProtectedPaths.IsCleanupBlocked(child)) continue;
                 if (candOptions.IsUserKept?.Invoke(child.FullPath) == true) continue;
@@ -421,7 +491,7 @@ public sealed class AgentReportService
             .Take(batchSize)
             .Select(c =>
             {
-                var card = EvidenceCardBuilder.Build(session, index, c);
+                var card = EvidenceCardBuilder.Build(session, index, c, _options.CardOptions);
                 cardLookup[card.FolderId] = (card, c);
                 return card;
             })
@@ -483,7 +553,7 @@ public sealed class AgentReportService
             if (!cardLookup.TryGetValue(item.FolderId, out var tuple)) continue;
             var (card, entry) = tuple;
 
-            if (ProtectedPaths.IsCleanupBlocked(entry))
+            if (ProtectedPaths.IsCleanupBlocked(entry) || CandidateSelector.IsPersonalData(entry))
             {
                 item.Verdict = ReportVerdict.Keep;
                 item.ReclaimableBytes = 0;

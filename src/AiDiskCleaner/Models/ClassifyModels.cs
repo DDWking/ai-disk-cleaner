@@ -117,6 +117,9 @@ public sealed class ClassifyItem : INotifyPropertyChanged
     public required string SourceName { get; init; }
     public required long SizeBytes { get; init; }
     public required string ContentDigest { get; init; }
+    internal bool LocalConfirmed { get; init; }
+    internal string IdentityKey { get; init; } = "";
+    internal string ClassificationHint { get; init; } = "";
     public bool IsGreenExecutable { get; init; }
     public string InstalledProductHint { get; set; } = "";
     public string FallbackCategoryId { get; set; } = ClassifyCategoryRule.KeepId;

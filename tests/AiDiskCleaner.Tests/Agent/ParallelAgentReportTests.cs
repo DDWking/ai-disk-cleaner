@@ -218,6 +218,157 @@ public sealed class ParallelAgentReportTests
         Assert.DoesNotContain("<|im_start|>", json, StringComparison.Ordinal);
     }
 
+    private static FileEntry Subdir(FileEntry parent, string name)
+    {
+        var dir = NewDir(name, Path.Combine(parent.FullPath, name), 100 * MB, ScannedAt.DateTime);
+        Add(parent, dir);
+        return dir;
+    }
+
+    [Fact]
+    public void FirstPassKeepsNestedGamesAndSavesButSkipsComponentsAndDeepOrdinaryFolders()
+    {
+        var root = NewDir(@"D:\", @"D:\", 2048 * MB, ScannedAt.DateTime);
+        var plain = Subdir(Subdir(Subdir(root, "One"), "Two"), "Three");
+        var fourth = Subdir(plain, "Four");
+        var steam = Subdir(Subdir(root, "Games"), "Steam");
+        Add(steam, NewFile("steam.exe", @"D:\Games\Steam\steam.exe", MB, ScannedAt.DateTime));
+        var common = Subdir(Subdir(steam, "steamapps"), "common");
+        var game = Subdir(common, "MyTitle");
+        Add(game, NewFile("MyTitle.exe", Path.Combine(game.FullPath, "MyTitle.exe"), MB, ScannedAt.DateTime));
+        var bin = Subdir(game, "bin");
+        Add(bin, NewFile("helper.exe", Path.Combine(bin.FullPath, "helper.exe"), MB, ScannedAt.DateTime));
+        var saves = Subdir(game, "Saves");
+        var session = ScanSession.Create("D:", root, scannedAt: ScannedAt);
+        var ids = CandidateSelector.Select(session, session.Index).Items.Select(c => c.FolderId).ToHashSet();
+        string Id(FileEntry entry) => Assert.IsType<string>(session.Index.GetFolderId(entry));
+        Assert.Contains(Id(game), ids);
+        Assert.Contains(Id(saves), ids);
+        Assert.Contains(Id(plain), ids);
+        Assert.DoesNotContain(Id(fourth), ids);
+        Assert.DoesNotContain(Id(bin), ids);
+    }
+
+    [Fact]
+    public async Task LocalProductAndSaveDataStayOffTheWire()
+    {
+        var root = NewDir(@"D:\", @"D:\", 2048 * MB, ScannedAt.DateTime);
+        var game = Subdir(root, "MyTitle");
+        Add(game, NewFile("Title.exe", Path.Combine(game.FullPath, "Title.exe"), MB, ScannedAt.DateTime));
+        var saves = Subdir(game, "Saves");
+        Subdir(saves, "Profile");
+        var model = new ScriptedAsyncModel((_, _) => throw new InvalidOperationException("Unexpected call"));
+        var result = await new AgentReportService(model, new AgentReportOptions
+        {
+            PreferLocalIdentities = true,
+            CardOptions = new EvidenceCardOptions { ReadProduct = _ => "MyTitle Studio" },
+        }).AnalyzeAsync(ScanSession.Create("D:", root, scannedAt: ScannedAt));
+        Assert.True(result.Ok);
+        Assert.Equal(2, result.LocalReports);
+        Assert.Equal(0, result.Calls);
+        Assert.DoesNotContain(result.Report!.AllItems, item => item.Verdict == ReportVerdict.Recommend);
+        Assert.Contains(result.Report.AllItems, item => item.RelPath.EndsWith("Saves") && item.Verdict == ReportVerdict.Keep);
+    }
+
+    [Fact]
+    public async Task SharedReportClassifiesOnceAndReusesOnlyUnchangedEvidenceAcrossSessions()
+    {
+        using var temp = new TempAnalysisFolder();
+        var root = NewDir(@"D:\", @"D:\", 2048 * MB, ScannedAt.DateTime);
+        var app = Subdir(root, "Box42");
+        var exe = NewFile("Editor.exe", Path.Combine(app.FullPath, "Editor.exe"), MB, ScannedAt.DateTime);
+        Add(app, exe);
+        foreach (string name in new[] { "BigLibrary.dll", "UnityPlayer.dll", "runtime.pdb" })
+            Add(app, NewFile(name, Path.Combine(app.FullPath, name), 20 * MB, ScannedAt.DateTime));
+        var model = new ScriptedAsyncModel((req, _) =>
+        {
+            string body = req.Messages[^1].Content;
+            Assert.Contains("Editor.exe", body);
+            Assert.Contains("game-marker", body);
+            Assert.DoesNotContain("BigLibrary.dll", body);
+            Assert.DoesNotContain("UnityPlayer.dll", body);
+            Assert.DoesNotContain("runtime.pdb", body);
+            Assert.DoesNotContain("sampleDirs", body);
+            Assert.Contains("classificationHint", body);
+            var response = BuildValidJsonResponse(req, "consider", 0.9);
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(response.Content!)!;
+            payload["items"]![0]!["categoryId"] = "dev";
+            payload["items"]![0]!["purpose"] = "Editor";
+            return Task.FromResult(new ChatResponse
+            {
+                Content = payload.ToJsonString(),
+                Model = "scripted-parallel",
+                Usage = response.Usage,
+            });
+        });
+
+        async Task<AgentReportResult> Run(string scope, bool refresh = false)
+        {
+            var cache = new AnalysisCache(temp.CachePath, scope, refresh);
+            var service = new AgentReportService(model, new AgentReportOptions
+            {
+                Cache = cache,
+                Categories = new Dictionary<string, string> { ["dev"] = "Tools" },
+                ClassificationHints = new Dictionary<FileEntry, ClassificationInput> { [app] = new("key", "Tools") },
+            });
+            var result = await service.AnalyzeAsync(ScanSession.Create("D:", root, scannedAt: ScannedAt));
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal("dev", result.Identities[app].CategoryId);
+            Assert.True(cache.Save());
+            return result;
+        }
+
+        Assert.Equal(1, (await Run("a")).Calls);
+        var reused = await Run("a");
+        Assert.Equal(0, reused.Calls);
+        Assert.Equal(1, reused.Reused);
+        Assert.Single(reused.Report!.AllItems);
+        Assert.Equal(0, reused.Usage.InputTokens);
+        exe.Modified = exe.Modified.AddMinutes(1);
+        Assert.Equal(1, (await Run("a")).Calls);
+        Assert.Equal(1, (await Run("b")).Calls);
+        Assert.Equal(1, (await Run("b", true)).Calls);
+    }
+
+    [Fact]
+    public async Task StrongLocalAndCachedIdentitiesDoNotNeedClassificationCalls()
+    {
+        using var temp = new TempAnalysisFolder();
+        var root = NewDir(@"D:\", @"D:\", 2048 * MB, ScannedAt.DateTime);
+        Subdir(root, "Games");
+        var app = Subdir(root, "Box42");
+        var exe = NewFile("Editor.exe", Path.Combine(app.FullPath, "Editor.exe"), MB, ScannedAt.DateTime);
+        Add(app, exe);
+        var cats = ClassifyCategoryRule.DefaultPresets();
+        var ctx = new AiDiskCleaner.Services.FolderClassificationService.ContextSnapshot(new(), new(), new());
+        var cache = new AnalysisCache(temp.CachePath, "v1");
+        List<ClassifyItem> Build() => AiDiskCleaner.Services.FolderClassificationService.BuildCandidates(
+            root, cats, ctx, false, cache: cache);
+        var items = Build();
+        Assert.True(items.Single(i => i.SourceName == "Games").LocalConfirmed);
+        var item = items.Single(i => i.SourceEntry == app);
+        Assert.False(AiDiskCleaner.Services.FolderClassificationService.ApplyIdentity(item, new("invalid", "")));
+        Assert.True(AiDiskCleaner.Services.FolderClassificationService.ApplyIdentity(item, new("dev", "Editor")));
+        var service = new AiDiskCleaner.Services.FolderClassificationService();
+        var model = new ScriptedAsyncModel((_, _) => throw new InvalidOperationException("Unexpected call"));
+        var classified = await service.ClassifyWithAiAsync(model, items, cats, false);
+        Assert.True(classified.Ok);
+        Assert.Equal(0, classified.Calls);
+        cache.RememberIdentity(item.IdentityKey, new("dev", "Editor"));
+        Assert.True(cache.Save());
+        cache = new AnalysisCache(temp.CachePath, "v1");
+        Add(app, NewFile("more.log", Path.Combine(app.FullPath, "more.log"), MB, ScannedAt.DateTime));
+        Assert.True(Build().Single(i => i.SourceEntry == app).FromAi);
+        exe.Modified = exe.Modified.AddMinutes(5);
+        Assert.False(Build().Single(i => i.SourceEntry == app).FromAi);
+    }
+
+    private sealed class TempAnalysisFolder : IDisposable
+    {
+        public string CachePath { get; } = Path.Combine(Path.GetTempPath(), $"analysis-{Guid.NewGuid():N}.json");
+        public void Dispose() => File.Delete(CachePath);
+    }
+
     private static (ScanSession Session, FolderIndex Index, FileEntry Root) BuildSyntheticTree(
         int folderCount,
         bool includeExeFolder,

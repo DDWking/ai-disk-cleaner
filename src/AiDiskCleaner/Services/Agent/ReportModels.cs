@@ -29,6 +29,8 @@ public sealed class ReportItem
     public double Confidence { get; set; }
     public string Why { get; set; } = "";
     public string Risk { get; set; } = "";
+    public string CategoryId { get; set; } = "";
+    public string Purpose { get; set; } = "";
     public List<ReportEvidence> Evidence { get; set; } = new();
 
     /// <summary>UI 动作：select = 可加入清理；keep = 保持不动；ask = 需要用户判断。</summary>

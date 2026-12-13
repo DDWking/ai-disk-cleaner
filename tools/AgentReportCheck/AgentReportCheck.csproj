@@ -29,6 +29,7 @@
     <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\ReportParser.cs" Link="ReportParser.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\ReportAssembler.cs" Link="ReportAssembler.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\AgentReportService.cs" Link="AgentReportService.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\AnalysisCache.cs" Link="AnalysisCache.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\Agent\Chat\ChatModels.cs" Link="ChatModels.cs" />
   </ItemGroup>
 </Project>

@@ -27,7 +27,11 @@ public partial class MainWindow
         int ClassifiedCount,
         string Error,
         List<ClassifyItem> Items,
-        List<ClassifyCategoryRule> Categories);
+        List<ClassifyCategoryRule> Categories)
+    {
+        public int Calls { get; init; }
+        public ChatUsage Usage { get; init; }
+    }
 
     private static readonly ConcurrentDictionary<string, Brush> _opaqueSlideBrushCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -188,7 +192,8 @@ public partial class MainWindow
     // ==================== 流式 AI 虚拟分类与 60fps 原位逐个接力排序引擎 ====================
 
     private async Task<UnifiedClassifyOutcome> RunUnifiedClassifyStreamingAsync(
-        IChatModel model, FileEntry root, CancellationToken ct)
+        IChatModel model, List<ClassifyItem> built, List<ClassifyCategoryRule> cats, bool fullPaths,
+        Task<AgentReportResult> reportTask, CancellationToken ct)
     {
         CancelStartupChoreographyAndFlush();
         CancelQuietly(_classifyCts);
@@ -199,23 +204,6 @@ public partial class MainWindow
 
         try
         {
-            RefreshClassifyCategoryMemo();
-            var cats = _classifyCachedCats;
-            bool includeDl = App.Settings.ClassifyIncludeDownloadsChildren;
-            bool fullPaths = App.Settings.AiSendFullPaths;
-
-            var (built, context) = await Task.Run(() =>
-            {
-                _classifyFastInstalled ??= FolderClassificationService.ReadInstalledLocationsFast();
-                var ignored = new HashSet<string>(App.Settings.ClassifyIgnoredPaths, StringComparer.OrdinalIgnoreCase);
-                foreach (var k in _keepStore.ListAll())
-                    ignored.Add(k.Path);
-                var ctx = FolderClassificationService.BuildContext(
-                    _folderPurpose.Evidence, _classifyFastInstalled, ignored);
-                var items = FolderClassificationService.BuildCandidates(root, cats, ctx, includeDl);
-                return (items, ctx);
-            }, sortCts.Token);
-
             bool hasContent = built.Any(x => !x.IsBlocked);
 
             ReplaceClassifyItems(built);
@@ -233,17 +221,25 @@ public partial class MainWindow
 
             // Wave 0：本地高确定性命中的彩色目录立刻逐个接力起飞
             var wave0Movables = built
-                .Where(x => !x.IsKeepInPlace && !x.IsBlocked)
+                .Where(x => !x.IsKeepInPlace && !x.IsBlocked && (x.LocalConfirmed || x.FromAi))
                 .OrderByDescending(x => x.SizeBytes)
                 .ToList();
             if (wave0Movables.Count > 0)
             {
                 await RelayGlideMovableItemsAsync(
-                    wave0Movables, animate: CanAnimate, relayMs: 360, glideMs: 1200, sortCts.Token);
+                    wave0Movables, animate: CanAnimate, relayMs: Math.Min(120, 1500 / wave0Movables.Count), glideMs: 680, sortCts.Token);
             }
 
+            var report = await reportTask;
+            sortCts.Token.ThrowIfCancellationRequested();
+            foreach (var item in built)
+                if (report.Identities.TryGetValue(item.SourceEntry, out var identity))
+                    FolderClassificationService.ApplyIdentity(item, identity);
+
             // Waves 1..N：AI 每批 8 个目录流式返回后，彩色目录逐个接力飞升（下一批请求并行在飞）
-            var aiRes = await _classifyService.ClassifyWithAiAsync(
+            var aiRes = !report.Ok
+                ? new ClassifyAiResult(false, 0, 0, report.Error ?? "AI 分析失败", report.ErrorKind)
+                : await _classifyService.ClassifyWithAiAsync(
                 model,
                 built,
                 cats,
@@ -301,7 +297,7 @@ public partial class MainWindow
             if (remainingMovables.Count > 0)
             {
                 await RelayGlideMovableItemsAsync(
-                    remainingMovables, animate: CanAnimate, relayMs: 260, glideMs: 1100, sortCts.Token);
+                    remainingMovables, animate: CanAnimate, relayMs: Math.Min(120, 1800 / remainingMovables.Count), glideMs: 720, sortCts.Token);
             }
 
             await WaitForActiveFlightsAsync(sortCts.Token);
@@ -336,7 +332,11 @@ public partial class MainWindow
 
             RefreshOrganizeClassifyShortcutBar(isSortingNow: false);
 
-            return new UnifiedClassifyOutcome(aiRes.Ok, hasContent, aiRes.ClassifiedCount, aiRes.Error, built, cats);
+            return new UnifiedClassifyOutcome(aiRes.Ok, hasContent, built.Count(x => x.FromAi), aiRes.Error, built, cats)
+            {
+                Calls = aiRes.Calls,
+                Usage = aiRes.Usage,
+            };
         }
         catch (OperationCanceledException)
         {

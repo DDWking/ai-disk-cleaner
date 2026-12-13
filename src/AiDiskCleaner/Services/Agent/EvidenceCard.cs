@@ -43,6 +43,7 @@ public sealed record EvidenceCard(
 {
     /// <summary>本地软件签名 key（AppSignatures.Classify 的 Key），用于校验 app: 证据引用。</summary>
     public string? AppKey { get; init; }
+    public string? ClassificationHint { get; init; }
 
     /// <summary>目录及一层子项内检测到的工程/模型标识（如 .git、package.json、.safetensors）。</summary>
     public IReadOnlyList<string> ProjectMarkers { get; init; } = Array.Empty<string>();
@@ -74,6 +75,7 @@ public sealed class EvidenceCardOptions
 
     /// <summary>可选规则来源（P1 注入 CleanReport 的命中；P0 为空）。</summary>
     public Func<FileEntry, IReadOnlyList<CardRuleRef>>? Rules { get; init; }
+    public Func<FileEntry, string?>? ReadProduct { get; init; }
 }
 
 /// <summary>证据卡构建器：纯函数，只读内存树，不碰文件系统。</summary>
@@ -106,6 +108,13 @@ public static class EvidenceCardBuilder
         "steamapps", "steam_api64.dll", "steam_api.dll", "UnityPlayer.dll", "UnrealEngine",
     };
 
+    internal static bool IsUsefulSample(string name) =>
+        Path.GetExtension(name).ToLowerInvariant() is not (".dll" or ".pdb" or ".obj" or ".lib" or ".tmp" or ".log");
+
+    internal static int SampleRank(string name) =>
+        name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? 0 :
+        ExactMarkerNames.Contains(name) || MarkerExtensions.Contains(Path.GetExtension(name)) ? 1 : 2;
+
     public static EvidenceCard Build(ScanSession session, FolderIndex index, FileEntry dir, EvidenceCardOptions? options = null)
     {
         options ??= new EvidenceCardOptions();
@@ -125,12 +134,24 @@ public static class EvidenceCardBuilder
         }
 
         var typeMix = BuildTypeMix(files);
-        var samples = files
-            .OrderByDescending(f => f.Size)
+        var rankedFiles = files
+            .Where(f => IsUsefulSample(f.Name))
+            .OrderBy(f => SampleRank(f.Name))
+            .ThenByDescending(f => f.Size)
             .ThenBy(f => f.Name, StringComparer.Ordinal)
             .Take(MaxSamples)
+            .ToList();
+        var samples = rankedFiles
             .Select(f => SanitizeOutbound(f.Name, options.Privacy))
             .ToList();
+        string product = AppSignatures.FriendlyName(dir.FullPath) ?? "";
+        if (options.ReadProduct != null && rankedFiles.FirstOrDefault() is { } exe
+            && SampleRank(exe.Name) == 0 && !exe.IsReparsePoint && !dir.IsReparsePoint)
+        {
+            string? info = options.ReadProduct(exe);
+            if (!string.IsNullOrWhiteSpace(info))
+                product = SanitizeOutbound(info, CardPrivacyMode.Relative);
+        }
 
         var orderedDirs = dirs
             .OrderByDescending(d => d.Size)
@@ -172,7 +193,7 @@ public static class EvidenceCardBuilder
             TypeMix: typeMix,
             Samples: samples,
             SampleDirs: sampleDirs,
-            ProductHint: AppSignatures.FriendlyName(dir.FullPath) ?? "",
+            ProductHint: product,
             Attrs: new CardAttrs(dir.IsHidden, dir.IsSystem, dir.IsReparsePoint),
             Rules: options.Rules?.Invoke(dir) ?? Array.Empty<CardRuleRef>(),
             Truncated: files.Count > MaxSamples || dirs.Count > MaxSampleDirs || CountExtensions(files) > MaxTypeMix,

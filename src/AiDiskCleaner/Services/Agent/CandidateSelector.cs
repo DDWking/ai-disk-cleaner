@@ -18,7 +18,8 @@ public sealed class CandidateOptions
     /// <summary>太小的目录不值得占用一次模型注意力。</summary>
     public long MinSizeBytes { get; init; } = 10L * 1024 * 1024;
 
-    /// <summary>默认扫描深度（04 v4.1 提升到 6 层，保证子工程与嵌套缓存全覆盖）。</summary>
+    /// <summary>首轮普通目录到三级；集合目录和独立对象允许延伸到 MaxDepth。</summary>
+    public int FirstPassDepth { get; init; } = 3;
     public int MaxDepth { get; init; } = 6;
 
     /// <summary>0 或负数表示不限总数，全量参与分析。</summary>
@@ -37,6 +38,7 @@ public sealed class CandidateOptions
     public CandidateOptions CloneWithUserKept(Func<string, bool>? isUserKept) => new()
     {
         MinSizeBytes = MinSizeBytes,
+        FirstPassDepth = FirstPassDepth,
         MaxDepth = MaxDepth,
         MaxCandidates = MaxCandidates,
         MaxPerParent = MaxPerParent,
@@ -54,6 +56,61 @@ public sealed class CandidateOptions
 /// </summary>
 public static class CandidateSelector
 {
+    private static readonly HashSet<string> Collections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Applications", "Apps", "Programs", "Tools", "Projects", "Downloads", "Games",
+        "软件", "工具", "项目", "下载", "游戏", "SteamLibrary", "steamapps", "common",
+        "Epic Games", "WeGameApps", "XboxGames", "AppData", "Local", "LocalLow", "Roaming",
+    };
+
+    private static readonly HashSet<string> PersonalData = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "saves", "save", "saved", "saved games", "userdata", "user data", "profiles",
+        "backup", "backups", "db_storage", "sessions", "credentials", "存档", "备份",
+    };
+
+    private static readonly HashSet<string> CacheNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cache", "caches", "code cache", "gpucache", "logs", "log", "temp", "tmp", "缓存",
+    };
+
+    private static readonly HashSet<string> Components = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "lib", "libs", "bin64", "x64", "x86", "win64", "win32", "binaries",
+        "runtime", "runtimes", "plugins", "plug-ins", "resources", "locales", "package",
+        "packages", "node_modules", ".git", ".venv", "obj", "redist", "engine",
+    };
+
+    internal static bool IsCollection(FileEntry node) => Collections.Contains(node.Name) || IsContainerRoot(node);
+
+    internal static bool IsPersonalData(FileEntry node) => PersonalData.Contains(node.Name);
+
+    internal static bool IsIndependentData(FileEntry node) =>
+        IsPersonalData(node) || CacheNames.Contains(node.Name) || AppSignatures.IsSafeCache(node.FullPath);
+
+    internal static bool HasIdentity(FileEntry dir)
+    {
+        foreach (var file in dir.ChildList)
+        {
+            if (file.IsReparsePoint || file.IsFilesGroup) continue;
+            if (file.IsDirectory)
+            {
+                if (file.Name.Equals(".git", StringComparison.OrdinalIgnoreCase)) return true;
+                continue;
+            }
+            if (file.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                || file.Name.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+                || file.Name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
+                || file.Name.Equals("package.json", StringComparison.OrdinalIgnoreCase)
+                || file.Name.Equals("pyproject.toml", StringComparison.OrdinalIgnoreCase)
+                || file.Name.Equals("Cargo.toml", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    internal static bool IsComponent(FileEntry dir) =>
+        Components.Contains(dir.Name) || dir.Name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase);
+
     private static readonly HashSet<string> ContainerRoots = new(StringComparer.OrdinalIgnoreCase)
     {
         "Program Files",
@@ -70,14 +127,14 @@ public static class CandidateSelector
         options ??= new CandidateOptions();
 
         var considered = new List<CandidateItem>();
-        var stack = new Stack<(FileEntry Node, int Depth)>();
+        var stack = new Stack<(FileEntry Node, int Depth, bool InsideApp)>();
 
         foreach (var child in session.Root.ChildList)
         {
             if (!FolderIndex.IsRealFolder(child)) continue;
             if (ProtectedPaths.IsCleanupBlocked(child)) continue;
             if (options.IsUserKept?.Invoke(child.FullPath) == true) continue;
-            stack.Push((child, 1));
+            stack.Push((child, 1, false));
         }
 
         Dictionary<FileEntry, bool>? hasKeptSubtreeMemo = options.IsUserKept != null
@@ -108,12 +165,19 @@ public static class CandidateSelector
 
         while (stack.Count > 0)
         {
-            var (node, depth) = stack.Pop();
+            var (node, depth, insideApp) = stack.Pop();
 
             if (ProtectedPaths.IsCleanupBlocked(node)) continue;
             if (options.IsUserKept?.Invoke(node.FullPath) == true) continue;
+            if (node.Size < options.MinSizeBytes) continue;
 
-            if (node.Size >= options.MinSizeBytes
+            bool collection = IsCollection(node);
+            bool special = IsIndependentData(node);
+            bool component = insideApp && IsComponent(node);
+            bool identity = !component && HasIdentity(node);
+            bool internalPart = insideApp && !special && !collection && !identity;
+
+            if (!internalPart
                 && !ProtectedPaths.IsDriveRoot(node.FullPath)
                 && !IsContainerRoot(node)
                 && !HasKeptInSubtree(node))
@@ -127,10 +191,17 @@ public static class CandidateSelector
                     AppHint: AppSignatures.Classify(node.FullPath)?.Name));
             }
 
-            if (depth >= options.MaxDepth) continue;
+            if (depth >= options.MaxDepth || IsPersonalData(node)) continue;
+            // 只沿容器、应用边界和有独立意义的分支延伸；内部组件本身不生成卡片。
+            bool app = internalPart || (identity && !collection);
+            bool expand = !app && (depth < options.FirstPassDepth || collection);
             foreach (var child in node.ChildList)
             {
-                if (FolderIndex.IsRealFolder(child)) stack.Push((child, depth + 1));
+                if (!FolderIndex.IsRealFolder(child) || child.Size < options.MinSizeBytes) continue;
+                if (expand || IsIndependentData(child) || IsCollection(child)
+                    || (!IsComponent(child) && HasIdentity(child))
+                    || (app && !component))
+                    stack.Push((child, depth + 1, app));
             }
         }
 

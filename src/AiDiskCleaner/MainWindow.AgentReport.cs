@@ -95,9 +95,42 @@ public partial class MainWindow
             long sessionCapBytes = Math.Max(root.Size, FreeBytesOf(root));
 
             var model = ChatModelFactory.Create(provider, modelId);
+            RefreshClassifyCategoryMemo();
+            var categories = _classifyCachedCats.Select(c => c.Clone()).ToList();
+            bool fullPaths = App.Settings.AiSendFullPaths;
+            bool includeDownloads = App.Settings.ClassifyIncludeDownloadsChildren;
+            bool refresh = System.Windows.Input.Keyboard.Modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift);
+            var ignored = new HashSet<string>(App.Settings.ClassifyIgnoredPaths, StringComparer.OrdinalIgnoreCase);
+            foreach (var kept in _keepStore.ListAll()) ignored.Add(kept.Path);
+            var cachePath = Path.Combine(AppPaths.ConfigDirectory,
+                $"analysis-{FolderIndex.MakeFolderId(root.FullPath ?? driveRoot)}.json");
+            var scope = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                PromptBuilder.Version, provider.Id, provider.Protocol, provider.BaseUrl,
+                modelId, fullPaths, includeDownloads, categories,
+            });
+            _agentProgressText = "正在识别软件、项目和已分析的目录…";
+            if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+            var (built, cache) = await Task.Run(() =>
+            {
+                var snapshot = new AnalysisCache(cachePath, scope, refresh);
+                _classifyFastInstalled ??= FolderClassificationService.ReadInstalledLocationsFast();
+                var ctx = FolderClassificationService.BuildContext(_folderPurpose.Evidence, _classifyFastInstalled, ignored);
+                return (FolderClassificationService.BuildCandidates(root, categories, ctx, includeDownloads, cache: snapshot), snapshot);
+            }, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            int previousIdentities = built.Count(x => x.FromAi);
             var service = new AgentReportService(model, new AgentReportOptions
             {
                 IsUserKept = _keepStore.IsKept,
+                Cache = cache,
+                PreferLocalIdentities = true,
+                CardOptions = new EvidenceCardOptions { ReadProduct = ReadApplicationProduct },
+                ClassificationHints = built.Where(i => !i.IsBlocked && !i.LocalConfirmed)
+                    .ToDictionary(i => i.SourceEntry, i => new ClassificationInput(i.IdentityKey, i.FromAi ? null : i.ClassificationHint)),
+                Categories = categories.Where(c => c.Enabled && c.Id.Length > 0)
+                    .GroupBy(c => c.Id, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Name + "：" + g.First().Description, StringComparer.OrdinalIgnoreCase),
             });
             var progress = new Progress<AgentReportProgress>(p =>
             {
@@ -123,9 +156,10 @@ public partial class MainWindow
             SetRadialAiRotating(true);
 
             var reportTask = RunDockedAgentReportCoreAsync(service, root, driveRoot, quality, sessionCapBytes, modelId, progress, sw, cts.Token);
-            var classifyTask = RunUnifiedClassifyStreamingAsync(model, root, cts.Token);
+            var classifyTask = RunUnifiedClassifyStreamingAsync(model, built, categories, fullPaths, reportTask, cts.Token);
 
             await Task.WhenAll(reportTask, classifyTask);
+            cts.Token.ThrowIfCancellationRequested();
             var classifyOutcome = classifyTask.Result;
             var result = reportTask.Result;
 
@@ -133,8 +167,18 @@ public partial class MainWindow
 
             if (result.Ok && result.Report != null)
             {
+                foreach (var item in built.Where(i => i.FromAi && i.IdentityKey.Length > 0 && !i.IsKeepInPlace))
+                    cache.RememberIdentity(item.IdentityKey, new(item.CategoryId, item.AiReason));
+                if (classifyOutcome.Ok && !await Task.Run(cache.Save, cts.Token))
+                    AppLog.Warn("AI", "analysis cache not saved");
+                cts.Token.ThrowIfCancellationRequested();
+                int requests = result.Calls + classifyOutcome.Calls;
+                long tokens = (long)result.Usage.InputTokens + result.Usage.OutputTokens
+                    + classifyOutcome.Usage.InputTokens + classifyOutcome.Usage.OutputTokens;
+                AppLog.Info("AI", $"analysis candidates={result.Candidates} reused={result.Reused} localReports={result.LocalReports} localCategories={built.Count(i => i.LocalConfirmed)} identities={previousIdentities} shared={result.Identities.Count} calls={requests} tokens={tokens} ms={sw.ElapsedMilliseconds}");
                 // 等右侧所有 1200ms 慢赏排序落地完成后，左侧四色圆环丝滑转换为 AI 清理报告面板！
                 ShowDockedAgentReport(result.Report);
+                SetOrganizeNote($"分析 {result.Candidates} 个目录，复用 {result.Reused} 条建议 · {requests} 次请求 · {tokens:N0} Token · {sw.Elapsed.TotalSeconds:0.0} 秒");
                 if (!classifyOutcome.Ok && !string.IsNullOrWhiteSpace(classifyOutcome.Error))
                     SetOrganizeNote(Loc.AiReportMeta(modelId, result.Report.AllItems.Count(),
                         FileEntry.FormatSize(result.Report.TotalReclaimableBytes)) + " · 整理分类：" + classifyOutcome.Error);
@@ -177,6 +221,25 @@ public partial class MainWindow
         }
     }
 
+    private static string? ReadApplicationProduct(FileEntry exe)
+    {
+        // 仅查询本地固定盘上排在首位的主程序版本资源，不执行程序或唤醒云文件。
+        try
+        {
+            if (!Path.IsPathFullyQualified(exe.FullPath) || exe.FullPath.StartsWith(@"\\")
+                || new DriveInfo(exe.FullPath[..3]).DriveType != DriveType.Fixed) return null;
+            var attrs = File.GetAttributes(exe.FullPath);
+            if ((attrs & (FileAttributes.Offline | FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) return null;
+            var version = FileVersionInfo.GetVersionInfo(exe.FullPath);
+            var product = string.IsNullOrWhiteSpace(version.ProductName) ? version.FileDescription : version.ProductName;
+            if (string.IsNullOrWhiteSpace(product)) return null;
+            var hint = $"{product} {version.CompanyName}".Trim();
+            return hint[..Math.Min(96, hint.Length)];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+            or System.ComponentModel.Win32Exception or NotSupportedException) { return null; }
+    }
+
     private async Task<AgentReportResult> RunDockedAgentReportCoreAsync(
         AgentReportService service,
         FileEntry root,
@@ -195,6 +258,7 @@ public partial class MainWindow
             return (s, r);
         }, ct);
 
+        ct.ThrowIfCancellationRequested();
         _agentSession = session;
 
         if (result.Ok && result.Report != null)

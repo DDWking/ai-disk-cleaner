@@ -288,7 +288,7 @@ Assert-True 'the report pipeline runs uncapped parallel batches (4 concurrency, 
      $agentsvc -match 'MaxInputTokens \{ get; init; \} = 0' -and
      $agentsvc -match 'MaxConcurrency \{ get; init; \} = 4')
 Assert-True 'the prompt is versioned and asks for JSON only' `
-    ($prompt -match 'cleanup-report-v2' -and $prompt -match 'JSON')
+    ($prompt -match 'cleanup-report-v3' -and $prompt -match 'JSON')
 Assert-True 'the parser caps items and evidence refs' `
     ($parser -match 'MaxItems = 40' -and $parser -match 'MaxEvidenceRefs = 6')
 Assert-True 'the assembler floats recommendations and clamps the total' `
