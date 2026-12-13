@@ -252,10 +252,8 @@ public partial class MainWindow : Window
         InitDriveCards();
         UpdateVolumeInfo();
         DriveBox.SelectionChanged += (_, _) => _ = HandleDriveSelectionChangedAsync();
-        RadialRingHost.IsVisibleChanged += (_, _) => RefreshActivityMotion();
         StateChanged += (_, _) =>
         {
-            RefreshActivityMotion();
             MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "□";
             BorderThickness = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(1);
         };
@@ -370,15 +368,26 @@ public partial class MainWindow : Window
         var ct = startupCts.Token;
 
         var cacheTask = Task.Run(() => OrganizeTreeCache.TryLoad(key, out _));
+        System.Diagnostics.Stopwatch ringWatch;
+
         try
         {
-            if (!_scanning && _root == null)
+            if (CanAnimate && !_scanning && _root == null)
             {
                 ShowOrganizeState(OrganizeStateKind.None);
                 _organizeRows.Clear();
-                AnimateSlideFadeIn(NavRailPanel, offsetX: -6, offsetY: 0, durationMs: 180, fromOpacity: 0.7);
-                BeginRadialScanGrowth();
+                PrepareMechaAssemblyVisuals();
+                // Phase 1：除顶栏不动外，左侧导航、盘符切片、1px 中轴焊接线、圆环底框精密装入（~0.4s 启动，0.84s 焊接完成）
+                await PlayMechaAssemblyChassisPhaseAsync(ct);
+                // Phase 2：核心圆环 0% → 100% 旋转充能生长（5.35s，与 Phase 1 + Phase 3 合计 ~6.8s）
+                ringWatch = System.Diagnostics.Stopwatch.StartNew();
+                BeginRadialScanGrowthChoreographed(growMs: 5350);
             }
+            else
+            {
+                ringWatch = System.Diagnostics.Stopwatch.StartNew();
+            }
+
             var cachedRoot = await cacheTask;
             string curKey = NormalizeDriveKey(DriveBox?.SelectedItem?.ToString());
             if (!ct.IsCancellationRequested && cachedRoot != null
@@ -391,16 +400,22 @@ public partial class MainWindow : Window
                 UpdateVolumeInfo();
                 UpdateAiReportButton();
                 RefreshDriveCards();
-                SetStatus(Loc.IsEn ? $"Loading {key}…" : $"正在恢复 {key} 扫描结果…");
-                await RebuildOrganizeAsync(cachedRoot, gen, preserveChecks: false, ct);
+                SetStatus($"{key} 机甲自检扫描中…");
+
+                await RebuildOrganizeWithScanChoreographyAsync(
+                    cachedRoot,
+                    gen,
+                    ringWatch,
+                    ringGrowMs: 5350,
+                    alreadyChoreographedRing: true,
+                    playMechaOutroButtons: true,
+                    ct);
 
                 if (ct.IsCancellationRequested || gen != _scanGeneration
                     || !string.Equals(_activeDriveKey, key, StringComparison.OrdinalIgnoreCase))
                     return;
 
-                CompleteRadialScanGrowth();
                 bool restoredClassify = await TryRestorePersistedVirtualClassifyAsync(cachedRoot, gen, key);
-                if (ct.IsCancellationRequested || gen != _scanGeneration || !ReferenceEquals(cachedRoot, _root)) return;
                 UpdateAiReportButton();
                 RefreshDockedReportPlaceholder();
                 SaveActiveDriveToCache();
@@ -416,6 +431,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
+            RestoreMechaAssemblyVisualsImmediate();
             return;
         }
         finally
@@ -425,7 +441,8 @@ public partial class MainWindow : Window
             startupCts.Dispose();
         }
 
-        if (ct.IsCancellationRequested) return;
+        // 无本地快照（首次打开）：平滑转入真实扫盘，保留机甲装配按钮待扫完弹出
+        RestoreMechaAssemblyVisualsImmediate();
         if (!_scanning && _root == null)
             RunScan();
     }
@@ -786,6 +803,7 @@ public partial class MainWindow : Window
             CancelStartupChoreographyAndFlush();
             BeginRadialScanGrowth();
         }
+        var scanChoreoWatch = System.Diagnostics.Stopwatch.StartNew();
         ScanButton.IsEnabled = false;
         _scanStart = DateTime.Now;
         using var scanOp = StartOperation(ref _scanCts, "Scan");
@@ -819,7 +837,6 @@ public partial class MainWindow : Window
 
         var progress = new Progress<ScanProgress>(p =>
         {
-            if (ct.IsCancellationRequested || myGeneration != _scanGeneration || !_scanning) return;
             long now = Environment.TickCount64;
             if (now - lastProgressTick < 80 && p.Percent < 95)
                 return;
@@ -886,9 +903,17 @@ public partial class MainWindow : Window
             }
 
             _root = outcome.Root;
-            await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: silentRefresh, ct);
-            if (ct.IsCancellationRequested || myGeneration != _scanGeneration || !ReferenceEquals(_root, outcome.Root)) return;
-            if (!silentRefresh) CompleteRadialScanGrowth();
+            if (!silentRefresh)
+            {
+                await RebuildOrganizeWithScanChoreographyAsync(
+                    outcome.Root, myGeneration, scanChoreoWatch,
+                    ringGrowMs: 5200, alreadyChoreographedRing: false,
+                    playMechaOutroButtons: false, ct);
+            }
+            else
+            {
+                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: true, ct);
+            }
 
             if (silentRefresh && scrollPos > 0)
                 FindScrollViewer(OrganizeGrid)?.ScrollToVerticalOffset(scrollPos);
@@ -903,11 +928,6 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            if (myGeneration != _scanGeneration)
-            {
-                scanOp.Canceled("superseded scan");
-                return;
-            }
             SetTopScanBeam(false);
             CompleteRadialScanGrowth();
             HideCleanProgress();
@@ -918,11 +938,6 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (myGeneration != _scanGeneration)
-            {
-                scanOp.Fail(ex, "superseded scan");
-                return;
-            }
             SetTopScanBeam(false);
             CompleteRadialScanGrowth();
             HideCleanProgress();
@@ -937,15 +952,12 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (myGeneration == _scanGeneration)
-            {
-                _scanning = false;
-                CompleteRadialScanGrowth();
-                UpdateAiReportButton();
-                UpdateStopButton();
-                ScanProgressPanel.Visibility = Visibility.Collapsed;
-                ScanProgressBar.IsIndeterminate = false;
-            }
+            _scanning = false;
+            CompleteRadialScanGrowth();
+            UpdateAiReportButton();
+            UpdateStopButton();
+            ScanProgressPanel.Visibility = Visibility.Collapsed;
+            ScanProgressBar.IsIndeterminate = false;
         }
     }
 
@@ -1256,34 +1268,6 @@ public partial class MainWindow : Window
 
 
 
-    private static long? AvailableSpace(string? drive)
-    {
-        if (string.IsNullOrWhiteSpace(drive)) return null;
-        try { return new DriveInfo(drive).TotalFreeSpace; }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
-        catch (ArgumentException) { return null; }
-    }
-
-    private void RefreshSpaceAfterCleanup(string? drive, long? freeBefore)
-    {
-        if (drive == null || !string.Equals(drive, DriveBox.SelectedItem as string, StringComparison.OrdinalIgnoreCase)) return;
-        _driveInfoMemo.Remove(NormalizeDriveKey(drive));
-        UpdateVolumeInfo();
-        if (freeBefore is not long previous || AvailableSpace(drive) is not long free || free <= previous || _scanRingActive) return;
-        string change = FileEntry.FormatSize(free - previous);
-        RadialDriveMeta.Text = Loc.IsEn ? $"Free space +{change}" : $"可用空间增加 {change}";
-        AnimateSlideFadeIn(RadialDriveMeta, offsetY: 4, durationMs: 180, fromOpacity: 0.4);
-        if (CanAnimate && RingArcFree.IsVisible && _volumeTotal > 0)
-        {
-            double delta = Math.Clamp((double)(free - previous) / _volumeTotal, 0, 1);
-            const double circumference = RingScanCircumferenceDash;
-            RingArcFree.StrokeDashArray = new DoubleCollection { circumference, circumference + 1 };
-            RingArcFree.BeginAnimation(System.Windows.Shapes.Shape.StrokeDashOffsetProperty,
-                UiMotion.Ease(-delta * circumference, 0, 250));
-        }
-    }
-
     private void UpdateVolumeInfo()
     {
         try
@@ -1569,9 +1553,13 @@ public partial class MainWindow : Window
         // 以前动画加在包含卡片的父容器上，WPF 的 Opacity 会乘到子元素，
         // 于是弹层内容在动画期间是半透明的，后面的列表直接透出来。
         Overlay.Opacity = 0;
-        DialogScale.ScaleX = DialogScale.ScaleY = 0.98;
-        DialogTranslate.Y = 5;
+        DialogScale.ScaleX = 0.95;
+        DialogScale.ScaleY = 0.95;
+        DialogTranslate.Y = 14;
+
         var cubic = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var spring = new BackEase { Amplitude = 0.22, EasingMode = EasingMode.EaseOut };
+
         var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = cubic };
         fade.Completed += (_, _) =>
         {
@@ -1580,9 +1568,10 @@ public partial class MainWindow : Window
             Overlay.Opacity = 1;   // 动画结束后落回确定值，避免留下动画时钟
         };
         Overlay.BeginAnimation(OpacityProperty, fade);
-        var growX = new DoubleAnimation(0.98, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = cubic };
+
+        var growX = new DoubleAnimation(0.95, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = spring };
         var growY = growX.Clone();
-        var slideY = new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = cubic };
+        var slideY = new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = cubic };
         slideY.Completed += (_, _) =>
         {
             if (epoch != _overlayEpoch) return;
@@ -4669,10 +4658,7 @@ public partial class MainWindow : Window
             SetCleanActionState(CleanActionState.Running);
             try
             {
-                string? drive = DriveBox.SelectedItem as string;
-                long? freeBefore = AvailableSpace(drive);
                 var batch = _deleteCoordinator.Execute(plan, allowSensitive: true);
-                if (batch.Recycled > 0) RefreshSpaceAfterCleanup(drive, freeBefore);
                 ApplyDeletionToReport(batch);
                 // 删除后按「只移除真正成功的项」刷新分组与总计
                 RemoveDeletedFromLayers(batch);

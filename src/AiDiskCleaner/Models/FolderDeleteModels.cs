@@ -242,9 +242,6 @@ public sealed class FolderDeleteBar : INotifyPropertyChanged
     public string ClearText => FolderDeleteText.ClearAction;
 
     public string SelectedText => FolderDeleteText.SelectionSummary(_selected, _kept, _nested, _bytes);
-    public string SelectedSummary => !HasSelection ? "" : Loc.IsEn
-        ? $"{_kept} selected · about {FileEntry.FormatSize(_bytes)}"
-        : $"已选 {_kept} 项 · 约 {FileEntry.FormatSize(_bytes)}";
 
     /// <summary>重新读一遍选择（重建/展开/筛选之后由界面调用）。</summary>
     public void Refresh(int selected, int kept, int nested, long bytes)
@@ -318,7 +315,6 @@ public sealed class FolderDeleteBar : INotifyPropertyChanged
         Raise(nameof(IsBusy));
         Raise(nameof(CanCancel));
         Raise(nameof(SelectedText));
-        Raise(nameof(SelectedSummary));
         Raise(nameof(StateText));
         Raise(nameof(ProgressText));
     }

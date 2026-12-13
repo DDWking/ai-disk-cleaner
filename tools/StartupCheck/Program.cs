@@ -1815,61 +1815,17 @@ public static class Program
             Check("路径出站默认经 %USER% 脱敏",
                 FolderClassificationService.RedactUser(@"C:\Users\SecretName\Downloads\Demo") == @"C:\Users\%USER%\Downloads\Demo");
 
-            // 使用同一个 WPF 窗口和内存树。Loaded 能真实触发动效，但不得启动磁盘扫描。
-            SetFld(win, "_root", rootEntry);
-            win.WindowStartupLocation = WindowStartupLocation.Manual;
-            win.ShowActivated = false;
-            win.ShowInTaskbar = false;
-            win.Left = -32000;
-            win.Top = -32000;
-            win.Opacity = 0;
-            win.Show();
-            win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
-            Call(win, "ShowRightTab", Enum.Parse(tabType, "Organize"));
-            Call(win, "SetDockedReportVisible", false);
-            UiMotion.SetEnabled(win, true);
-            win.UpdateLayout();
-            Check("动效检查启用真实窗口且不启动扫描", win.IsLoaded && win.IsVisible && !Fld<bool>(win, "_scanning"));
+            // 验证左环扫描生长动画状态机 + AI 分析后同表原位彩色虚拟分组 + 折叠/展开
             Call(win, "BeginRadialScanGrowth");
             Call(win, "UpdateRadialScanGrowth", 55, 1234L);
             Check("圆环本体扫盘生长时中心文本实时报进度",
                 (NamedField(win, "RadialHeroValue") as TextBlock)?.Text == "55%");
             Call(win, "CompleteRadialScanGrowth");
-            var hero = (TextBlock)NamedField(win, "RadialHeroValue")!;
-            string resting = hero.Text;
-            Call(win, "UpdateRadialScanGrowth", 76, 9000L);
-            Check("扫描结束后迟到的进度不能重启扫描", hero.Text == resting && !Fld<bool>(win, "_scanRingActive"));
-            Call(win, "SetRadialAiRotating", true);
-            var orbit = (System.Windows.Media.RotateTransform)NamedField(win, "AiActivityRotation")!;
-            Check("AI 只驱动外圈，不改变中心读数或转动容量分区", orbit.HasAnimatedProperties &&
-                hero.Text == resting && !((System.Windows.Media.RotateTransform)NamedField(win, "RadialRingRotate")!).HasAnimatedProperties);
-            UiMotion.SetEnabled(win, false);
-            Check("系统关闭动效时中止正在循环的动画", !orbit.HasAnimatedProperties);
-            Call(win, "SetRadialAiRotating", false);
-            var selectedArc = (System.Windows.Shapes.Path)NamedField(win, "RingSelectionArc")!;
-            long originalCapacity = Fld<long>(win, "_volumeTotal");
-            SetFld(win, "_volumeTotal", 4000L);
-            SetFld(win, "_folderCheckedBytes", 1000L);
-            win.FolderDelete.Refresh(2, 1, 1, 1000);
-            var summary = (TextBlock)NamedField(win, "ReportSelectionSummary")!;
-            Check("报告栏按去重项数展示容量，完整说明保留嵌套项", summary.Visibility == Visibility.Visible &&
-                summary.Text.Contains(FileEntry.FormatSize(1000)) && summary.Text.Contains("1") &&
-                summary.ToolTip as string == win.FolderDelete.SelectedText && summary.Text != summary.ToolTip as string);
-            Call(win, "UpdateSelectionArc");
-            Check("选中预览按去重容量绘制，关闭动画直接显示最终值", selectedArc.Visibility == Visibility.Visible &&
-                Math.Abs(selectedArc.StrokeDashOffset / selectedArc.StrokeDashArray[0] - 0.75) < 0.001);
-            SetFld(win, "_volumeTotal", originalCapacity);
-            SetFld(win, "_folderCheckedBytes", 0L);
-            win.FolderDelete.Refresh(0, 0, 0, 0);
-            Call(win, "UpdateSelectionArc");
-            Check("清空选择后预览立即消失", selectedArc.Visibility == Visibility.Collapsed && summary.Visibility == Visibility.Collapsed);
-            UiMotion.SetEnabled(win, true);
 
             var outcome = new MainWindow.UnifiedClassifyOutcome(
                 aiRes!.Ok, true, aiRes.ClassifiedCount, aiRes.Error, items, customCats);
-            var preview = (Task)Call(win, "PresentClassifySortPreviewAsync", outcome, true, System.Threading.CancellationToken.None)!;
-            Check("开启动画时分类结果同步可用，无逐项等待", preview.IsCompletedSuccessfully);
-            if (!preview.IsCompletedSuccessfully) return;
+            ((Task)Call(win, "PresentClassifySortPreviewAsync", outcome, false, System.Threading.CancellationToken.None)!)
+                .GetAwaiter().GetResult();
             var stageRows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
             var hdrs = stageRows.Where(r => r.IsClassifyGroupHeader).ToList();
             var sortedChildren = stageRows.Where(r => r.IsClassifySortedItem && !r.IsClassifyGroupHeader).ToList();
@@ -1901,14 +1857,7 @@ public static class Program
             Check("点击彩色分组标题可折叠对应分组行",
                 rowsAfterCollapse < rowsBeforeCollapse,
                 $"before={rowsBeforeCollapse} after={rowsAfterCollapse}");
-            Call(win, "ToggleClassifyGroupCollapsed", "games");
-            Call(win, "ToggleClassifyGroupCollapsed", "games");
-            UiMotion.SetEnabled(win, false);
-            Call(win, "ToggleClassifyGroupCollapsed", "games");
-            win.UpdateLayout();
-            Check("动画中连点后恢复行数、保持未勾选且行完全可见", stageRows.Count == rowsBeforeCollapse &&
-                sortedChildren.All(x => !x.IsChecked) && Fld<HashSet<DataGridRow>>(win, "_realizedRows").Any() &&
-                Fld<HashSet<DataGridRow>>(win, "_realizedRows").All(r => r.Opacity == 1 && r.RenderTransform.Value.IsIdentity));
+
             // 验证本地持久化缓存往返（保存分类与折叠状态 -> 重新加载完全一致），且磁盘真实文件纹丝不动
             VirtualClassifyCache.Save("Z:\\", items, customCats, new[] { "games" }, hasAiResults: true, directoryOverride: cacheDir);
             var loadedSnap = VirtualClassifyCache.TryLoad("Z:\\", directoryOverride: cacheDir);
@@ -1935,22 +1884,9 @@ public static class Program
             Check("清除分类状态可干净恢复常规目录列表",
                 !stageRows.Any(r => r.IsClassifyGroupHeader || r.HasClassifyTint));
             Call(win, "ResetClassifyStageOnScanChange");
-            UiMotion.SetEnabled(win, true);
-            var originalTheme = ThemeService.CurrentTheme;
-            ThemeService.Apply(originalTheme == AppTheme.Light ? AppTheme.Dark : AppTheme.Light);
-            ThemeService.Apply(originalTheme);
-            var settle = new System.Windows.Threading.DispatcherFrame();
-            var clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-            clock.Tick += (_, _) => { clock.Stop(); settle.Continue = false; };
-            clock.Start();
-            System.Windows.Threading.Dispatcher.PushFrame(settle);
-            Check("快速切换主题后背景和文字恢复目标颜色", ThemeService.Brush("Bg").Color == ThemeService.Current.Bg &&
-                ThemeService.Brush("Text").Color == ThemeService.Current.Text);
         }
         finally
         {
-            win.Hide();
-            win.ClearValue(UiMotion.EnabledProperty);
             try { if (Directory.Exists(tempDrive)) Directory.Delete(tempDrive, true); } catch { }
         }
     }

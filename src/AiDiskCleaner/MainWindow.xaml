@@ -2,7 +2,6 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:AiDiskCleaner"
-        local:UiMotion.Enabled="{DynamicResource {x:Static SystemParameters.ClientAreaAnimationKey}}"
         Title="大扫货" Height="740" Width="1240"
         MinWidth="860" MinHeight="560"
         WindowStartupLocation="CenterScreen"
@@ -90,7 +89,11 @@
                         Stroke="{DynamicResource BrandAccentFg}" StrokeThickness="2"
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                         Stretch="Uniform" Width="9" Height="9" Visibility="Collapsed"
-                        StrokeDashArray="9 9" StrokeDashOffset="0"/>
+                        RenderTransformOrigin="0.5,0.5">
+                    <Path.RenderTransform>
+                      <ScaleTransform x:Name="checkScale" ScaleX="1" ScaleY="1"/>
+                    </Path.RenderTransform>
+                  </Path>
                   <Border x:Name="indetMark" Width="8" Height="2" CornerRadius="1"
                           Background="{DynamicResource BrandAccentFg}" Visibility="Collapsed"/>
                 </Grid>
@@ -104,32 +107,77 @@
               </Trigger>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1.08" Duration="0:0:0.11">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1.08" Duration="0:0:0.11">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="box" Property="Background" Value="{DynamicResource BrandAccent}"/>
                 <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
                 <Setter TargetName="checkMark" Property="Visibility" Value="Visible"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsChecked" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
+                    <Storyboard>
                       <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleX"
-                                       From="0.92" To="1" Duration="0:0:0.1"/>
+                                       From="0.82" To="1" Duration="0:0:0.22">
+                        <DoubleAnimation.EasingFunction>
+                          <BackEase Amplitude="0.44" EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                       <DoubleAnimation Storyboard.TargetName="boxScale" Storyboard.TargetProperty="ScaleY"
-                                       From="0.92" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="checkMark" Storyboard.TargetProperty="StrokeDashOffset"
-                                       From="9" To="0" Duration="0:0:0.15"/>
+                                       From="0.82" To="1" Duration="0:0:0.22">
+                        <DoubleAnimation.EasingFunction>
+                          <BackEase Amplitude="0.44" EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="checkScale" Storyboard.TargetProperty="ScaleX"
+                                       From="0.35" To="1" Duration="0:0:0.19">
+                        <DoubleAnimation.EasingFunction>
+                          <BackEase Amplitude="0.38" EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="checkScale" Storyboard.TargetProperty="ScaleY"
+                                       From="0.35" To="1" Duration="0:0:0.19">
+                        <DoubleAnimation.EasingFunction>
+                          <BackEase Amplitude="0.38" EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-              </MultiTrigger>
-              <Trigger Property="IsChecked" Value="False">
-                <Setter TargetName="checkMark" Property="Visibility" Value="Collapsed"/>
+                </Trigger.EnterActions>
               </Trigger>
               <Trigger Property="IsChecked" Value="{x:Null}">
                 <Setter TargetName="box" Property="Background" Value="{DynamicResource BrandAccent}"/>
@@ -170,29 +218,73 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource BrandAccentHover}"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1.025" Duration="0:0:0.13">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1.025" Duration="0:0:0.13">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.14">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.14">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.96" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.96" Duration="0:0:0.06"/>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.13">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.13">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.34"/>
                 <Setter Property="Cursor" Value="Arrow"/>
@@ -230,29 +322,35 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.91" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.91" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Accent}"/>
               </Trigger>
@@ -307,25 +405,18 @@
               <Trigger Property="IsIndeterminate" Value="True">
                 <Setter TargetName="PART_Indicator" Property="Opacity" Value="0"/>
                 <Setter TargetName="pulse" Property="Opacity" Value="0.35"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsIndeterminate" Value="True"/>
-                  <Condition Property="IsVisible" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard x:Name="pulseBoard">
                     <Storyboard RepeatBehavior="Forever">
                       <DoubleAnimation Storyboard.TargetName="pulse" Storyboard.TargetProperty="Opacity"
-                                       From="0.24" To="0.48" Duration="0:0:0.9" AutoReverse="True"/>
+                                       From="0.18" To="0.55" Duration="0:0:0.9" AutoReverse="True"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
-                  <RemoveStoryboard BeginStoryboardName="pulseBoard"/>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <StopStoryboard BeginStoryboardName="pulseBoard"/>
+                </Trigger.ExitActions>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -704,32 +795,74 @@
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource BrandAccentHover}"/>
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BrandAccentHover}"/>
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1.015" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1.015" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.13">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.13">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Opacity" Value="0.9"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.97" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.97" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.4"/>
                 <Setter Property="Cursor" Value="Arrow"/>
@@ -773,28 +906,28 @@
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
                 <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
               </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+              <Trigger Property="IsPressed" Value="True">
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.88" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.88" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.10"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.10"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -815,28 +948,28 @@
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource CloseHoverBg}"/>
                 <Setter Property="Foreground" Value="{DynamicResource CloseHoverFg}"/>
               </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+              <Trigger Property="IsPressed" Value="True">
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.88" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.88" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.10"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.10"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -885,14 +1018,17 @@
                   <ControlTemplate TargetType="ToggleButton">
                     <Border x:Name="FoldBg" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5">
                       <DockPanel>
-                        <Path x:Name="FoldArrow" Width="6" Height="9" Margin="4,0,7,0" Stretch="Fill" RenderTransformOrigin="0.5,0.5"
+                        <Path x:Name="FoldArrow" Width="6" Height="9" Margin="4,0,7,0" Stretch="Fill"
                               Data="{StaticResource IconChevronRight}" Fill="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
                         <ContentPresenter VerticalAlignment="Center"/>
                       </DockPanel>
                     </Border>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsChecked" Value="True">
-                        <Setter TargetName="FoldArrow" Property="local:UiMotion.Glyph" Value="IconChevronDown"/>
+                        <Setter TargetName="FoldArrow" Property="Data" Value="{StaticResource IconChevronDown}"/>
+                        <Setter TargetName="FoldArrow" Property="Width" Value="9"/>
+                        <Setter TargetName="FoldArrow" Property="Height" Value="6"/>
+                        <Setter TargetName="FoldArrow" Property="Margin" Value="2.5,0,5.5,0"/>
                       </Trigger>
                       <Trigger Property="IsMouseOver" Value="True">
                         <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource HoverBg}"/>
@@ -1092,29 +1228,35 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.97" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.97" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.45"/>
               </Trigger>
@@ -1156,32 +1298,62 @@
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource HoverBg}"/>
                 <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="hoverShift" Storyboard.TargetProperty="X"
+                                       To="2.5" Duration="0:0:0.14">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="hoverShift" Storyboard.TargetProperty="X"
+                                       To="0" Duration="0:0:0.15">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.97" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.97" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -1258,29 +1430,35 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource SelectBg}"/>
-              </Trigger>
-              <MultiTrigger>
-                <MultiTrigger.Conditions>
-                  <Condition Property="IsPressed" Value="True"/>
-                  <Condition Property="local:UiMotion.Enabled" Value="True"/>
-                </MultiTrigger.Conditions>
-                <MultiTrigger.EnterActions>
+                <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="0.95" Duration="0:0:0.06"/>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="0.95" Duration="0:0:0.06"/>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.EnterActions>
-                <MultiTrigger.ExitActions>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
                   <BeginStoryboard>
-                    <Storyboard FillBehavior="Stop">
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.1"/>
-                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.1"/>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleX"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                      <DoubleAnimation Storyboard.TargetName="pressScale" Storyboard.TargetProperty="ScaleY"
+                                       To="1" Duration="0:0:0.12">
+                        <DoubleAnimation.EasingFunction>
+                          <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
                     </Storyboard>
                   </BeginStoryboard>
-                </MultiTrigger.ExitActions>
-              </MultiTrigger>
+                </Trigger.ExitActions>
+              </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
                 <Setter TargetName="bd" Property="BorderThickness" Value="1.5"/>
@@ -1679,6 +1857,32 @@
                   Margin="0,0,4,0" Click="SettingsButton_Click"
                   ToolTip="设置" AutomationProperties.Name="打开设置"
                   WindowChrome.IsHitTestVisibleInChrome="True">
+            <Button.Triggers>
+              <EventTrigger RoutedEvent="MouseEnter">
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="SettingsGearRotate" Storyboard.TargetProperty="Angle"
+                                     To="55" Duration="0:0:0.24">
+                      <DoubleAnimation.EasingFunction>
+                        <CubicEase EasingMode="EaseOut"/>
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                  </Storyboard>
+                </BeginStoryboard>
+              </EventTrigger>
+              <EventTrigger RoutedEvent="MouseLeave">
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="SettingsGearRotate" Storyboard.TargetProperty="Angle"
+                                     To="0" Duration="0:0:0.22">
+                      <DoubleAnimation.EasingFunction>
+                        <CubicEase EasingMode="EaseOut"/>
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                  </Storyboard>
+                </BeginStoryboard>
+              </EventTrigger>
+            </Button.Triggers>
             <Path Data="{StaticResource IconGear}" Fill="{Binding Foreground,
                   RelativeSource={RelativeSource AncestorType=Button}}"
                   Width="14" Height="14" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
@@ -1747,12 +1951,7 @@
 
           <!-- 极简盘符切片按钮（C: / D:，仅留字母，容量与缓存状态在悬停详情中） -->
           <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <Grid HorizontalAlignment="Center">
-              <Border x:Name="DriveMarker" Width="3" Height="18" CornerRadius="1.5" Background="{DynamicResource BrandAccent}"
-                      HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,8,0,0" IsHitTestVisible="False">
-                <Border.RenderTransform><TranslateTransform x:Name="DriveMarkerOffset"/></Border.RenderTransform>
-              </Border>
-              <ItemsControl x:Name="DriveCardsList" Margin="6,0" HorizontalAlignment="Center">
+            <ItemsControl x:Name="DriveCardsList" HorizontalAlignment="Center">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <Button Margin="0,0,0,8" Background="Transparent" BorderThickness="0" Padding="0"
@@ -1790,6 +1989,30 @@
                             <Trigger Property="IsMouseOver" Value="True">
                               <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
                               <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+                              <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                  <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
+                                                     To="-1.5" Duration="0:0:0.14">
+                                      <DoubleAnimation.EasingFunction>
+                                        <CubicEase EasingMode="EaseOut"/>
+                                      </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                  </Storyboard>
+                                </BeginStoryboard>
+                              </Trigger.EnterActions>
+                              <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                  <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
+                                                     To="0" Duration="0:0:0.16">
+                                      <DoubleAnimation.EasingFunction>
+                                        <CubicEase EasingMode="EaseOut"/>
+                                      </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                  </Storyboard>
+                                </BeginStoryboard>
+                              </Trigger.ExitActions>
                             </Trigger>
                             <DataTrigger Binding="{Binding IsActive}" Value="True">
                               <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
@@ -1831,8 +2054,7 @@
                   </Button>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </Grid>
+            </ItemsControl>
           </ScrollViewer>
         </DockPanel>
       </Border>
@@ -1893,13 +2115,18 @@
                     </Button>
                   </StackPanel>
 
-                  <!-- 容量分区保持静止，AI 活动和勾选预览使用独立的外圈与内圈。 -->
+                  <!-- 216x216 分段亮橙占比圆环（扫盘旋转生长，AI分析时四色分段环灵动变速呼吸 + 同色共振脉冲） -->
                   <Grid x:Name="RadialRingHost" Width="216" Height="216" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-                    <Path x:Name="AiActivityArc" Data="M108,4 A104,104 0 0 1 199,58" StrokeThickness="2.5"
-                          Stroke="{DynamicResource BrandAccent}" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                          Visibility="Collapsed" IsHitTestVisible="False">
-                      <Path.RenderTransform><RotateTransform x:Name="AiActivityRotation" CenterX="108" CenterY="108"/></Path.RenderTransform>
-                    </Path>
+                    <!-- 归类起飞 / 扫描合拢脉冲光晕环 -->
+                    <Ellipse x:Name="RingPulseHalo" Width="204" Height="204"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                             Stroke="{DynamicResource RingOrange}" StrokeThickness="2.2"
+                             Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+                      <Ellipse.RenderTransform>
+                        <ScaleTransform x:Name="RingPulseHaloScale" ScaleX="0.96" ScaleY="0.96"/>
+                      </Ellipse.RenderTransform>
+                    </Ellipse>
+
                     <Canvas x:Name="RadialRingCanvas" Width="216" Height="216" RenderTransformOrigin="0.5,0.5">
                       <Canvas.RenderTransform>
                         <TransformGroup>
@@ -1942,9 +2169,6 @@
                           <RotateTransform x:Name="RingScanRotate" CenterX="108" CenterY="108" Angle="0"/>
                         </Path.RenderTransform>
                       </Path>
-                      <Path x:Name="RingSelectionArc" Data="M108,40 A68,68 0 1 1 107.99,40"
-                            Stroke="{DynamicResource BrandAccent}" StrokeThickness="4" StrokeDashArray="106.814 108"
-                            StrokeDashOffset="106.814" Visibility="Collapsed" IsHitTestVisible="False"/>
                     </Canvas>
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False">
                       <TextBlock x:Name="RadialHeroValue" Text="—" FontSize="29" FontWeight="SemiBold"
@@ -2075,11 +2299,7 @@
                             Background="{DynamicResource PanelLeft}" Padding="14,11"
                             DataContext="{Binding FolderDelete, RelativeSource={RelativeSource AncestorType=Window}}">
                       <StackPanel>
-                      <TextBlock x:Name="ReportSelectionSummary" Margin="2,0,2,8" FontSize="11.5"
-                                 HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                 Foreground="{DynamicResource Text}" Text="{Binding SelectedSummary}" ToolTip="{Binding SelectedText}"
-                                 Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisible}}"/>
-                      <ProgressBar Height="3" Margin="0,0,0,8" IsIndeterminate="True"
+                        <ProgressBar Height="3" Margin="0,0,0,8" IsIndeterminate="True"
                                      Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisible}}"/>
                         <Button Style="{StaticResource OrangePillButton}" Height="36" Padding="14,0"
                                 HorizontalAlignment="Stretch"
@@ -2097,7 +2317,28 @@
                 </Border>
               </Grid>
 
-              <Border Grid.Column="1" Margin="0,28" Width="1" Background="{DynamicResource Border}"/>
+              <!-- 1px 瑞士极细中轴焊接线（开机机甲装配时从上往下拉出 + 亮橙光点） -->
+              <Grid Grid.Column="1" Margin="0,28,0,28" ClipToBounds="False">
+                <Border x:Name="OrganizeCenterSpine" Width="1" Background="{DynamicResource Border}" RenderTransformOrigin="0.5,0">
+                  <Border.RenderTransform>
+                    <ScaleTransform x:Name="OrganizeCenterSpineScale" ScaleY="1"/>
+                  </Border.RenderTransform>
+                </Border>
+                <Border x:Name="OrganizeSpineSpark" Width="5" Height="18" CornerRadius="2.5"
+                        VerticalAlignment="Top" HorizontalAlignment="Center" Margin="-2,0,-2,0"
+                        Opacity="0" IsHitTestVisible="False">
+                  <Border.Background>
+                    <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                      <GradientStop Color="#00FF5A1F" Offset="0"/>
+                      <GradientStop Color="#FFFF5A1F" Offset="0.65"/>
+                      <GradientStop Color="#FFFFFFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                  </Border.Background>
+                  <Border.RenderTransform>
+                    <TranslateTransform x:Name="OrganizeSpineSparkY" Y="0"/>
+                  </Border.RenderTransform>
+                </Border>
+              </Grid>
 
               <!-- 右侧极净文件夹清单：全程单画面原地按色聚拢，绝不拥挤与跳转 -->
               <Border x:Name="OrganizeGridHost" Grid.Column="2" Padding="14,12,14,10" Background="{DynamicResource Bg}">
@@ -2141,7 +2382,7 @@
                           VirtualizingPanel.CacheLengthUnit="Page"
                           ScrollViewer.CanContentScroll="True"
                           VirtualizingPanel.ScrollUnit="Pixel"
-                          LoadingRow="OrganizeGrid_LoadingRow" UnloadingRow="OrganizeGrid_UnloadingRow"
+                          LoadingRow="OrganizeGrid_LoadingRow"
                           SelectionChanged="OrganizeGrid_SelectionChanged"
                           MouseDoubleClick="OrganizeGrid_MouseDoubleClick"
                           PreviewMouseLeftButtonUp="OrganizeGrid_PreviewLeftButtonUp"
@@ -2171,6 +2412,11 @@
                           <Setter Property="Background" Value="{DynamicResource SelectBg}"/>
                           <Setter Property="Foreground" Value="{DynamicResource Text}"/>
                         </Trigger>
+                        <DataTrigger Binding="{Binding IsJumpHighlighted}" Value="True">
+                          <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                          <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+                          <Setter Property="BorderThickness" Value="3,1.5,1.5,1.5"/>
+                        </DataTrigger>
                       </Style.Triggers>
                     </Style>
                   </DataGrid.RowStyle>
@@ -2264,6 +2510,18 @@
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsJumpHighlighted}" Value="True">
                                       <Setter Property="Background" Value="{DynamicResource BrandAccent}"/>
+                                      <DataTrigger.EnterActions>
+                                        <BeginStoryboard x:Name="jumpPulse">
+                                          <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                                             From="1" To="0.32" Duration="0:0:0.42"
+                                                             AutoReverse="True" RepeatBehavior="3x"/>
+                                          </Storyboard>
+                                        </BeginStoryboard>
+                                      </DataTrigger.EnterActions>
+                                      <DataTrigger.ExitActions>
+                                        <StopStoryboard BeginStoryboardName="jumpPulse"/>
+                                      </DataTrigger.ExitActions>
                                     </DataTrigger>
                                   </Style.Triggers>
                                 </Style>
@@ -2274,7 +2532,7 @@
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                         Background="Transparent" Cursor="Hand"
                                         Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}">
-                              <Path Data="{StaticResource IconChevronRight}" local:UiMotion.Glyph="{Binding ClassifyGroupCollapseGlyphKey}" RenderTransformOrigin="0.5,0.5"
+                              <Path Data="{Binding ClassifyGroupCollapseGlyphKey, Converter={StaticResource IconKey}}"
                                     Width="9" Height="9" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
                                     Fill="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
                               <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold"
@@ -2305,7 +2563,7 @@
                                           Visibility="{Binding CanExpand, Converter={StaticResource BoolToVisible}}"
                                           Click="OrganizeExpand_Click" ToolTip="{Binding ExpandTip}"
                                           AutomationProperties.Name="{Binding ExpandTip}">
-                                    <Path x:Name="OrgFoldArrow" Data="{StaticResource IconChevronRight}" local:UiMotion.Glyph="{Binding ExpandGlyphKey}" RenderTransformOrigin="0.5,0.5"
+                                    <Path Data="{Binding ExpandGlyphKey, Converter={StaticResource IconKey}}"
                                           Width="9" Height="9" Stretch="Uniform"
                                           Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                                   </Button>
@@ -2455,7 +2713,7 @@
                                         VerticalAlignment="Center" CornerRadius="2.5"
                                         Background="{DynamicResource BarTrack}">
                                   <Border HorizontalAlignment="Left" Height="5" CornerRadius="2.5"
-                                          Width="68" local:UiMotion.BarWidth="{Binding SizeBarWidth}" RenderTransformOrigin="0,0.5">
+                                          Width="{Binding SizeBarWidth}">
                                     <Border.Style>
                                       <Style TargetType="Border">
                                         <Setter Property="Background" Value="{DynamicResource RingMidGray}"/>

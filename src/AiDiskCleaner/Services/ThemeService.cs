@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 
 namespace AiDiskCleaner.Services;
 
@@ -276,21 +275,7 @@ public static class ThemeService
     private static void Set(Application app, string key, Color c)
     {
         var b = new SolidColorBrush(c);
-        if (app.MainWindow is { IsLoaded: true, IsVisible: true } && SystemParameters.ClientAreaAnimation &&
-            app.Resources[key] is SolidColorBrush old && old.Color != c)
-        {
-            var transition = new ColorAnimation(old.Color, c, TimeSpan.FromMilliseconds(230))
-            {
-                FillBehavior = FillBehavior.Stop,
-            };
-            transition.Completed += (_, _) =>
-            {
-                b.BeginAnimation(SolidColorBrush.ColorProperty, null);
-                if (b.CanFreeze) b.Freeze();
-            };
-            b.BeginAnimation(SolidColorBrush.ColorProperty, transition);
-        }
-        else b.Freeze();
+        b.Freeze();
         app.Resources[key] = b;
     }
 

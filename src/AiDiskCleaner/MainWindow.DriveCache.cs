@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
-using System.Windows.Media;
 using System.Windows.Input;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
@@ -236,7 +235,10 @@ public partial class MainWindow
         SetStatus(cachedTip);
         SetOrganizeNote("");
         CloseOrganizeItemDetail();
-        AnimateSlideFadeIn(OrganizeGridHost, offsetY: 6, durationMs: 180, fromOpacity: 0.75);
+        AnimateSlideFadeIn(OrganizeGridHost, offsetY: 8, durationMs: 190, fromOpacity: 0.55);
+        if (OrganizeReportPanel?.Visibility != Visibility.Visible)
+            AnimateSpringPop(RadialRingCanvas, fromScale: 0.94, offsetY: 0, durationMs: 240);
+        StaggerRevealVisibleRows(OrganizeGrid);
 
         if (entry.CleanReport == null && CleanPane != null && CleanPane.Visibility == Visibility.Visible)
             _ = RunCleanPipelineAsync(entry.Root);
@@ -479,16 +481,6 @@ public partial class MainWindow
                 RescanTip = Loc.DriveRescanTip,
             });
         }
-        int selected = _driveCards.ToList().FindIndex(card => card.IsActive);
-        DriveMarker.Visibility = selected < 0 ? Visibility.Hidden : Visibility.Visible;
-        if (selected < 0) return;
-        // Same pitch as the disk buttons: 34 DIP high with an 8 DIP gap.
-        double target = selected * 42.0;
-        if (DriveMarkerOffset.GetAnimationBaseValue(TranslateTransform.YProperty) is double previous && previous == target) return;
-        double from = DriveMarkerOffset.Y;
-        DriveMarkerOffset.BeginAnimation(TranslateTransform.YProperty, null);
-        DriveMarkerOffset.Y = target;
-        if (CanAnimate) DriveMarkerOffset.BeginAnimation(TranslateTransform.YProperty, UiMotion.Ease(from, target, 180));
     }
 
     private void DriveCardBtn_Click(object sender, RoutedEventArgs e)
@@ -734,7 +726,6 @@ public partial class MainWindow
 
     protected override void OnClosed(EventArgs e)
     {
-        CancelQuietly(_startupChoreographyCts);
         CancelQuietly(_scanCts);
         CancelQuietly(_analyzeCts);
         CancelQuietly(_dupCts);
