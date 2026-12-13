@@ -78,6 +78,8 @@ public static class Program
             "dashao-startupcheck-" + Guid.NewGuid().ToString("N"));
         System.IO.Directory.CreateDirectory(cfg);
         Environment.SetEnvironmentVariable("DASHAOHUO_CONFIG_DIR", cfg);
+        // 后续 DispatcherFrame 会运行 App.OnStartup；离线检查不能等待交互授权。
+        Environment.SetEnvironmentVariable("DASHAOHUO_NO_ADMIN_MODAL", "1");
 
         Console.WriteLine("== 1. 编译产物里确实有编译后的 BAML ==");
         var asm = typeof(MainWindow).Assembly;
@@ -387,6 +389,8 @@ public static class Program
             new() { FolderId = "v1", RelPath = @"Apps\Demo\v1", Title = "Demo", SizeBytes = 10 },
             new() { FolderId = "v2", RelPath = @"Apps\Demo\v2", Title = "Demo", SizeBytes = 20 },
             new() { FolderId = "unknown", RelPath = @"Apps\Demo\other", Verdict = ReportVerdict.Unknown },
+            new() { FolderId = "cache1", RelPath = @"Visual Studio\Cache\a", SizeBytes = 1, Verdict = ReportVerdict.Consider },
+            new() { FolderId = "cache2", RelPath = @"Visual Studio\Cache\b", SizeBytes = 1, Verdict = ReportVerdict.Consider },
             new() { FolderId = "steam", RelPath = "SteamLibrary", Title = "Steam", SizeBytes = 10, Verdict = ReportVerdict.Consider },
             new() { FolderId = "riot", RelPath = "Riot Games", Title = "Riot", SizeBytes = 34, Verdict = ReportVerdict.Consider },
             new() { FolderId = "docs", RelPath = "Archive", CategoryId = "dev", Title = "Tools", SizeBytes = 5, Verdict = ReportVerdict.Consider },
@@ -400,6 +404,8 @@ public static class Program
             return panel.Children.OfType<Expander>().ToArray();
         }
 
+        static Border[] Sections(Expander group) => ((StackPanel)group.Content).Children.OfType<Border>().ToArray();
+        static Expander[] Rows(Border section) => ((StackPanel)section.Child).Children.OfType<Expander>().ToArray();
         var groups = Render(report);
         Check("报告三组初始收起，未知项归入待看", groups.Length == 3 && groups.All(x => x.IsEnabled && !x.IsExpanded && x.Content == null));
         if (groups.Length != 3) return;
@@ -407,7 +413,7 @@ public static class Program
         Check("分组标题存在展开入口", toggle != null);
         if (toggle == null) return;
         toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
-        var branch = (groups[0].Content as StackPanel)?.Children.OfType<Expander>().SingleOrDefault();
+        var branch = Rows(Sections(groups[0]).Single()).SingleOrDefault();
         Check("展开分类只显示父目录，子卡片尚未创建", branch is { IsExpanded: false, Content: null });
         if (branch == null) return;
         branch.IsExpanded = true;
@@ -415,19 +421,28 @@ public static class Program
         branch.IsExpanded = false;
         groups = Render(report);
         Check("收起子目录不影响父分类，重绘保留状态", groups[0].IsExpanded &&
-            (groups[0].Content as StackPanel)?.Children.OfType<Expander>().SingleOrDefault() is { IsExpanded: false });
+            Rows(Sections(groups[0]).Single()).SingleOrDefault() is { IsExpanded: false });
         groups[1].IsExpanded = true;
         groups = Render(report);
-        var categories = ((StackPanel)groups[1].Content).Children.Cast<Expander>().ToArray();
-        Check("待看散项按用途收进带边框的折叠组，含未归类单项", categories.Length == 3 &&
-            categories.All(c => !c.IsExpanded && c.Content == null &&
-                c.Template.FindName("FoldFrame", c) is Border frame && frame.BorderThickness.Left == 1));
+        var sections = Sections(groups[1]);
+        Check("真实目录与用途分类各有分区，目录排在散项分类之前", sections.Length == 2 &&
+            sections.All(s => s.BorderThickness.Left > 0) && Rows(sections[0]).Length == 1);
+        if (sections.Length != 2) return;
+        var folder = Rows(sections[0]).Single();
+        var categories = Rows(sections[1]);
+        Check("待看散项按用途收起，含未归类单项", categories.Length == 3 &&
+            categories.All(c => !c.IsExpanded && c.Content == null));
         if (categories.Length != 3) return;
+        double Left(FrameworkElement element) => element.TransformToAncestor(panel).Transform(new Point()).X;
+        Check("目录与分类同行高、同缩进，明显从属于一级标题", Left(folder) > Left(groups[1]) + 10 &&
+            Math.Abs(Left(folder) - Left(categories[0])) < 1 && Math.Abs(folder.ActualHeight - categories[0].ActualHeight) < 1);
+        static TextBlock SizeLabel(Expander e) => ((Grid)e.Header).Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 3);
+        Check("目录与分类的容量列对齐", Math.Abs(Left(SizeLabel(folder)) - Left(SizeLabel(categories[0]))) < 1);
         Check("游戏同组，已有报告分类优先于名称匹配", System.Windows.Automation.AutomationProperties.GetName(categories[0]).StartsWith("游戏娱乐 · 2") &&
             System.Windows.Automation.AutomationProperties.GetName(categories[1]).StartsWith("开发与工具 · 1"));
         categories[0].IsExpanded = true;
         groups = Render(report);
-        var restored = ((StackPanel)groups[1].Content).Children.OfType<Expander>().First();
+        var restored = Rows(Sections(groups[1])[1]).First();
         Check("重绘保留展开状态，原始建议各显示一次", restored.IsExpanded &&
             (restored.Content as StackPanel)?.Children.OfType<Border>().Count() == 2);
         Check("新报告默认收起", Render(new AgentReport { Groups = report.Groups }).All(g => !g.IsExpanded));

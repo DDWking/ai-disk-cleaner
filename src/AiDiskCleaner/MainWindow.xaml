@@ -999,51 +999,55 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <!-- 报告分类和目录共用整行折叠入口。 -->
+    <!-- 标题、目录和分类使用同一折叠入口。引导线沿箭头中心向下延伸。 -->
     <Style TargetType="Expander" x:Key="ReportFolderFold">
       <Setter Property="IsExpanded" Value="False"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+      <Setter Property="Padding" Value="6,0,8,0"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Expander">
-            <Border x:Name="FoldFrame" CornerRadius="8" Background="{TemplateBinding Background}"
-                    BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}">
-            <StackPanel>
+            <StackPanel SnapsToDevicePixels="True">
               <ToggleButton x:Name="FoldToggle" Cursor="Hand" HorizontalContentAlignment="Stretch"
-                            Content="{TemplateBinding Header}" Padding="{TemplateBinding Padding}" BorderThickness="0,0,0,1"
+                            Content="{TemplateBinding Header}" Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                            AutomationProperties.Name="{TemplateBinding AutomationProperties.Name}"
                             IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
                 <ToggleButton.Template>
                   <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="FoldBg" Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="6"
-                            BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{DynamicResource GridLine}">
+                    <Border x:Name="FoldBg" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5">
                       <DockPanel>
-                        <TextBlock x:Name="FoldArrow" FontFamily="Segoe MDL2 Assets" Text="&#xE76C;"
-                                   Width="19" FontSize="10" VerticalAlignment="Center" Foreground="{DynamicResource TextDim}"/>
+                        <Path x:Name="FoldArrow" Width="6" Height="9" Margin="4,0,7,0" Stretch="Fill"
+                              Data="{StaticResource IconChevronRight}" Fill="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
                         <ContentPresenter VerticalAlignment="Center"/>
                       </DockPanel>
                     </Border>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsChecked" Value="True">
-                        <Setter TargetName="FoldArrow" Property="Text" Value="&#xE70D;"/>
+                        <Setter TargetName="FoldArrow" Property="Data" Value="{StaticResource IconChevronDown}"/>
+                        <Setter TargetName="FoldArrow" Property="Width" Value="9"/>
+                        <Setter TargetName="FoldArrow" Property="Height" Value="6"/>
+                        <Setter TargetName="FoldArrow" Property="Margin" Value="2.5,0,5.5,0"/>
                       </Trigger>
                       <Trigger Property="IsMouseOver" Value="True">
                         <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource HoverBg}"/>
+                        <Setter TargetName="FoldArrow" Property="Fill" Value="{DynamicResource BrandAccent}"/>
                       </Trigger>
                       <Trigger Property="IsKeyboardFocused" Value="True">
-                        <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource HoverBg}"/>
+                        <Setter TargetName="FoldBg" Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+                        <Setter TargetName="FoldArrow" Property="Fill" Value="{DynamicResource BrandAccent}"/>
                       </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>
                 </ToggleButton.Template>
               </ToggleButton>
-              <ContentPresenter x:Name="FoldBody" Visibility="Collapsed"/>
+              <Border x:Name="FoldBody" Visibility="Collapsed" Margin="13,1,0,3" Padding="6,0,0,0"
+                      BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1,0,0,0">
+                <ContentPresenter/>
+              </Border>
             </StackPanel>
-            </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="BorderThickness" Value="1">
-                <Setter TargetName="FoldToggle" Property="BorderThickness" Value="0"/>
-              </Trigger>
               <Trigger Property="IsExpanded" Value="True">
                 <Setter TargetName="FoldBody" Property="Visibility" Value="Visible"/>
               </Trigger>
@@ -1054,6 +1058,16 @@
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+    <Style TargetType="Expander" x:Key="ReportSectionFold" BasedOn="{StaticResource ReportFolderFold}">
+      <Setter Property="Margin" Value="0,0,0,6"/>
+      <Setter Property="Background" Value="{DynamicResource HoverBg}"/>
+      <Style.Triggers>
+        <Trigger Property="IsExpanded" Value="True">
+          <Setter Property="Background" Value="{DynamicResource BrandAccentSoft}"/>
+          <Setter Property="Foreground" Value="{DynamicResource BrandAccent}"/>
+        </Trigger>
+      </Style.Triggers>
     </Style>
 
     <!-- 文字链接式入口：不占一整排按钮，但保留键盘焦点 -->
