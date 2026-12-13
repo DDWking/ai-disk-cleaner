@@ -9,7 +9,7 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 默认以标准权限直接启动（功能完整可用）；需 NTFS MFT 高速扫描时通过应用内弹窗或顶栏芯片一键提权 -->
+        <!-- 启动时按用户设置请求授权。保留 asInvoker，让取消授权的用户仍能使用普通扫描。 -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>

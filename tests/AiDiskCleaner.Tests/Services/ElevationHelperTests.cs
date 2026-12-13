@@ -6,6 +6,29 @@ namespace AiDiskCleaner.Tests.Services;
 public sealed class ElevationHelperTests
 {
     [Theory]
+    [InlineData(true, false, false, true, 1, true)]
+    [InlineData(true, false, false, false, 1, false)]
+    [InlineData(true, true, false, true, 0, false)]
+    [InlineData(false, false, false, true, 0, false)]
+    [InlineData(true, false, true, true, 0, false)]
+    public void StartupOnlyHandsOffAfterSuccessfulElevation(bool enabled, bool admin, bool suppressed,
+        bool accepted, int expectedCalls, bool expectedHandoff)
+    {
+        int calls = 0;
+        bool handoff = ElevationHelper.TryElevateOnStartup(enabled, admin, [], suppressed,
+            () => { calls++; return accepted; });
+        Assert.Equal(expectedHandoff, handoff);
+        Assert.Equal(expectedCalls, calls);
+    }
+
+    [Fact]
+    public void RelaunchedProcessNeverRequestsElevationAgainEvenIfStillStandard()
+    {
+        Assert.False(ElevationHelper.TryElevateOnStartup(true, false, ["--no-elevate"], false,
+            () => throw new InvalidOperationException("Unexpected second prompt")));
+    }
+
+    [Theory]
     [InlineData(@"C:\Program Files\Fixture\AiDiskCleaner.exe", "AiDiskCleaner.exe", "unused.dll", false)]
     [InlineData(@"C:\Program Files\dotnet\dotnet.exe", @"C:\App Folder\AiDiskCleaner.dll", "unused.dll", true)]
     [InlineData("dotnet", "AiDiskCleaner.dll", "unused.dll", true)]

@@ -1755,7 +1755,7 @@
                   Padding="8,3" BorderThickness="1" Click="AdminElevate_Click"
                   WindowChrome.IsHitTestVisibleInChrome="True">
             <TextBlock x:Name="AdminStatusChipText" FontSize="10.5" Foreground="{DynamicResource TextMuted}"
-                       VerticalAlignment="Center" Text="非管理员 · 提权"/>
+                       VerticalAlignment="Center" Text="普通权限"/>
           </Button>
           <Button x:Name="AiLampButton" Style="{StaticResource ChipButton}" Margin="0,0,4,0"
                   Padding="9,3" BorderThickness="0" Background="Transparent"
@@ -3941,16 +3941,16 @@
         <StackPanel x:Name="AdminAdviceBody" Visibility="Collapsed">
           <Border Background="{DynamicResource BrandAccentSoft}" BorderBrush="{DynamicResource BrandAccent}"
                   BorderThickness="1" CornerRadius="9" Padding="12,10" Margin="0,0,0,12">
-            <TextBlock Text="当前以标准（非管理员）权限运行：所有功能、主题、设置与扫描均可正常使用。若希望启用 NTFS MFT 极速扫描并完整访问受保护系统目录，建议以管理员身份重启。"
+            <TextBlock x:Name="AdminModeDescription"
                        FontSize="12" Foreground="{DynamicResource Text}" TextWrapping="Wrap" LineHeight="19"/>
           </Border>
-          <CheckBox x:Name="AdminAdviceDismissCheck" Content="以后不再每次弹窗提醒" FontSize="12"
+          <CheckBox x:Name="AdminOnStartupCheck" Content="启动时请求管理员权限" FontSize="12"
                     Foreground="{DynamicResource TextDim}" Margin="0,0,0,8"/>
           <TextBlock x:Name="AdminAdviceErrorText" Visibility="Collapsed" FontSize="11.5"
                      Foreground="#E07070" TextWrapping="Wrap" Margin="0,0,0,8"/>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-            <Button x:Name="AdminAdviceSkipBtn" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
-                    Content="暂不提权，继续使用" Click="AdminAdviceSkip_Click"/>
+            <Button x:Name="AdminAdviceSaveBtn" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                    Content="保存" Click="AdminAdviceSave_Click"/>
             <Button x:Name="AdminAdviceRestartBtn" Style="{StaticResource PrimaryButton}"
                     Content="以管理员身份重启" Click="AdminAdviceRestart_Click"/>
           </StackPanel>

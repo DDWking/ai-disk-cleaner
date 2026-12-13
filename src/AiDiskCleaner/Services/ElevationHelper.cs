@@ -8,6 +8,16 @@ namespace AiDiskCleaner.Services;
 
 public static class ElevationHelper
 {
+    internal const string NoElevateArgument = "--no-elevate";
+
+    internal static bool TryElevateOnStartup(bool enabled, bool isAdministrator,
+        IReadOnlyList<string> args, bool suppressPrompt, Func<bool> restart)
+    {
+        if (!enabled || isAdministrator || suppressPrompt
+            || args.Contains(NoElevateArgument, StringComparer.OrdinalIgnoreCase)) return false;
+        return restart();
+    }
+
     public static bool IsAdministrator()
     {
         try
@@ -27,8 +37,14 @@ public static class ElevationHelper
         }
         try
         {
-            using var process = Process.Start(BuildElevatedStartInfo(Environment.ProcessPath,
-                Environment.GetCommandLineArgs(), Assembly.GetEntryAssembly()?.Location, Environment.CurrentDirectory));
+            string? entryName = Assembly.GetEntryAssembly()?.GetName().Name;
+            string? entryDll = entryName == null ? null : Path.Combine(AppContext.BaseDirectory, entryName + ".dll");
+            var startInfo = BuildElevatedStartInfo(Environment.ProcessPath,
+                Environment.GetCommandLineArgs(), entryDll, Environment.CurrentDirectory);
+            // 即使系统策略使新进程仍是普通权限，也不能循环请求 UAC。
+            if (!startInfo.ArgumentList.Contains(NoElevateArgument, StringComparer.OrdinalIgnoreCase))
+                startInfo.ArgumentList.Add(NoElevateArgument);
+            using var process = Process.Start(startInfo);
             errorMessage = process is null ? "无法启动管理员进程。" : null;
             return process is not null;
         }

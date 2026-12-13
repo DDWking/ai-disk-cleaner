@@ -291,7 +291,6 @@ public partial class MainWindow : Window
         UpdateAdminStatusChip();
         if (!_scanning && _root == null)
             _ = StartZeroFeelStartupAsync();
-        Dispatcher.InvokeAsync(MaybeShowAdminAdviceModal, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private void UpdateAdminStatusChip()
@@ -302,71 +301,52 @@ public partial class MainWindow : Window
         {
             AdminStatusChipText.Text = Loc.IsEn ? "Admin" : "管理员";
             AdminStatusChipText.Foreground = AiStatusBrush("#3ECF6A");
-            AdminStatusChip.ToolTip = Loc.IsEn ? "Running with Administrator privileges" : "当前已以管理员身份运行（支持 MFT 极速扫描）";
+            AdminStatusChip.ToolTip = Loc.IsEn ? "Administrator · Startup permissions" : "管理员运行 · 设置启动权限";
             AdminStatusChip.IsEnabled = true;
         }
         else
         {
-            AdminStatusChipText.Text = Loc.IsEn ? "Standard · Elevate" : "非管理员 · 提权";
+            AdminStatusChipText.Text = Loc.IsEn ? "Standard" : "普通权限";
             AdminStatusChipText.Foreground = ThemeService.Brush("TextMuted");
             AdminStatusChip.ToolTip = Loc.IsEn
-                ? "Running as standard user; click to restart as Administrator"
-                : "当前以普通权限运行（所有功能正常可用）；点击可尝试以管理员身份重启";
+                ? "Standard user · Startup permissions and restart as administrator"
+                : "设置启动权限或以管理员身份重启";
             AdminStatusChip.IsEnabled = true;
         }
     }
 
-    private void MaybeShowAdminAdviceModal()
-    {
-        if (ElevationHelper.IsAdministrator()
-            || App.Settings.DismissAdminAdvice
-            || Environment.GetEnvironmentVariable("DASHAOHUO_NO_ADMIN_MODAL") == "1"
-            || OverlayRoot.Visibility == Visibility.Visible)
-            return;
-
-        if (AdminAdviceDismissCheck != null) AdminAdviceDismissCheck.IsChecked = false;
-        if (AdminAdviceErrorText != null)
-        {
-            AdminAdviceErrorText.Text = "";
-            AdminAdviceErrorText.Visibility = Visibility.Collapsed;
-        }
-        OpenOverlay(Loc.IsEn ? "Administrator Mode Advice" : "建议以管理员身份运行", adminAdvice: true);
-    }
-
     private void AdminElevate_Click(object sender, RoutedEventArgs e)
     {
-        if (ElevationHelper.IsAdministrator())
-        {
-            SetStatus(Loc.IsEn ? "Already running as Administrator." : "当前已处于管理员权限模式。");
-            return;
-        }
-
-        if (ElevationHelper.TryRestartAsAdministrator(out string? err))
-        {
-            Application.Current.Shutdown();
-            return;
-        }
-
-        SetStatus(err ?? (Loc.IsEn ? "Elevation canceled; continuing normally." : "未完成提权，您仍可正常使用全部功能。"));
+        if (OverlayRoot.Visibility == Visibility.Visible) return;
+        AdminOnStartupCheck.IsChecked = App.Settings.RequestAdminOnStartup;
+        AdminOnStartupCheck.Content = Loc.IsEn ? "Request administrator privileges on startup" : "启动时请求管理员权限";
+        AdminModeDescription.Text = Loc.IsEn
+            ? "Administrator access enables fast NTFS scans. Canceling the Windows prompt starts a standard scan."
+            : "管理员权限可启用 NTFS 高速扫描。取消 Windows 授权后，仍可使用普通扫描。";
+        AdminAdviceErrorText.Visibility = Visibility.Collapsed;
+        AdminAdviceSaveBtn.Content = Loc.IsEn ? "Save" : "保存";
+        AdminAdviceRestartBtn.Content = Loc.IsEn ? "Restart as administrator" : "以管理员身份重启";
+        AdminAdviceRestartBtn.Visibility = ElevationHelper.IsAdministrator() ? Visibility.Collapsed : Visibility.Visible;
+        OpenOverlay(Loc.IsEn ? "Startup permissions" : "启动权限", adminAdvice: true);
     }
 
-    private void AdminAdviceSkip_Click(object sender, RoutedEventArgs e)
+    private void SaveStartupPermission()
     {
-        if (AdminAdviceDismissCheck?.IsChecked == true)
-        {
-            App.Settings.DismissAdminAdvice = true;
-            App.Settings.Save();
-        }
+        bool enabled = AdminOnStartupCheck.IsChecked == true;
+        if (enabled == App.Settings.RequestAdminOnStartup) return;
+        App.Settings.RequestAdminOnStartup = enabled;
+        App.Settings.Save();
+    }
+
+    private void AdminAdviceSave_Click(object sender, RoutedEventArgs e)
+    {
+        SaveStartupPermission();
         HideOverlay();
     }
 
     private void AdminAdviceRestart_Click(object sender, RoutedEventArgs e)
     {
-        if (AdminAdviceDismissCheck?.IsChecked == true)
-        {
-            App.Settings.DismissAdminAdvice = true;
-            App.Settings.Save();
-        }
+        SaveStartupPermission();
 
         if (ElevationHelper.TryRestartAsAdministrator(out string? err))
         {
@@ -374,11 +354,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (AdminAdviceErrorText != null)
-        {
-            AdminAdviceErrorText.Text = err ?? (Loc.IsEn ? "Elevation canceled; you can continue using the app normally." : "提权已取消或被拒绝，您仍可点击「暂不提权，继续使用」。");
-            AdminAdviceErrorText.Visibility = Visibility.Visible;
-        }
+        AdminAdviceErrorText.Text = err ?? (Loc.IsEn ? "Continuing in standard mode." : "将继续以普通权限运行。");
+        AdminAdviceErrorText.Visibility = Visibility.Visible;
     }
 
     private async Task StartZeroFeelStartupAsync()

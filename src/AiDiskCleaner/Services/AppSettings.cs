@@ -131,8 +131,8 @@ public sealed class AppSettings
     /// <summary>是否允许把完整本地路径发给外部 AI。默认关（只发脱敏路径）。</summary>
     public bool AiSendFullPaths { get; set; }
 
-    /// <summary>非管理员启动时是否不再每次弹出建议提权弹窗。</summary>
-    public bool DismissAdminAdvice { get; set; }
+    /// <summary>启动时请求 Windows 授权，取消后仍以普通权限运行。</summary>
+    public bool RequestAdminOnStartup { get; set; } = true;
 
     /// <summary>「整理归类」页用户自定义的目标大类规则；为空时按预设兜底。</summary>
     public List<ClassifyCategoryRule> ClassifyCategories { get; set; } = new();

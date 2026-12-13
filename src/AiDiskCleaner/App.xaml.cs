@@ -48,9 +48,20 @@ public partial class App : Application
         };
 
         Settings = AppSettings.Load();
+        // 仅负责发起授权的进程不创建主窗口，也不启动磁盘扫描。
+        if (ElevationHelper.TryElevateOnStartup(
+                Settings.RequestAdminOnStartup, ElevationHelper.IsAdministrator(), e.Args,
+                Environment.GetEnvironmentVariable("DASHAOHUO_NO_ADMIN_MODAL") == "1",
+                () => ElevationHelper.TryRestartAsAdministrator(out _)))
+        {
+            Shutdown();
+            return;
+        }
+
         Loc.Lang = Settings.Lang;
         ThemeService.Apply(Settings.Theme);
         Resources["SearchHintText"] = Loc.SearchHint;
+        StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
         base.OnStartup(e);
     }
 
