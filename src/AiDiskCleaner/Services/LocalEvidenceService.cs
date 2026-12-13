@@ -76,6 +76,8 @@ public sealed class SystemPathSnapshot
     /// <summary>长路径优先（越具体越先匹配）。</summary>
     public IReadOnlyList<FolderPurposeRules.SystemPathRole> Roles { get; }
 
+    public string? DownloadsPath { get; private init; }
+
     public int Count => Roles.Count;
 
     /// <summary>解析一次系统路径，建立只读快照。解析不到的位置直接跳过，不影响其它项。</summary>
@@ -117,6 +119,7 @@ public sealed class SystemPathSnapshot
             () => LocalRecognitionText.BasisResolvedFolder(LocalRecognitionText.PublicVideos));
 
         // 下载目录单独一条：文本沿用既有 Loc，但依据写清「可能已重定向」。
+        string? downloadsPath = null;
         try
         {
             string? dl = resolver.Resolve(SystemPathId.Downloads);
@@ -124,8 +127,11 @@ public sealed class SystemPathSnapshot
             {
                 string norm = CleanListSnapshot.NormPath(dl);
                 if (norm.Length > 0)
+                {
+                    downloadsPath = norm;
                     roles.Add(new FolderPurposeRules.SystemPathRole(norm, Loc.SysDownloads,
                         Loc.PurposeUserFiles, LocalRecognitionText.BasisRedirectedDownloads));
+                }
             }
         }
         catch { /* 解析不到就跳过 */ }
@@ -133,7 +139,7 @@ public sealed class SystemPathSnapshot
         return new SystemPathSnapshot(roles
             .GroupBy(r => r.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
             .OrderByDescending(r => r.Path.Length)
-            .ToArray());
+            .ToArray()) { DownloadsPath = downloadsPath };
     }
 
     /// <summary>只按真实全路径相等判定。</summary>

@@ -214,6 +214,8 @@ public static class Program
         if (win != null)
         {
             DetailLayoutTests(win);
+            FolderReviewTests();
+            FolderCacheBudgetTests();
             CleanupPreviewTests(win);
         }
         if (win != null) Check("主界面仅保留目录树和单项详情，移除报告、分组与圆环",
@@ -419,6 +421,66 @@ public static class Program
         Call(win, "HideOverlay");
     }
 
+    static void FolderReviewTests()
+    {
+        const long size = 700L * 1024 * 1024;
+        var old = DateTime.Today.AddYears(-2);
+        var dir = MakeDir("Archive", @"X:\Workspace\Archive", size, null, 1);
+        var nested = MakeDir("Data", @"X:\Workspace\Archive\Data", size, dir);
+        dir.Modified = nested.Modified = old;
+        dir.FileCount = nested.FileCount = 2;
+        MakeFile("movie.mp4", nested.FullPath + @"\movie.mp4", size - 1024, nested);
+        MakeFile("player.DlL", nested.FullPath + @"\player.DlL", 1024, nested);
+        foreach (var file in nested.Children) file.Modified = old;
+        var row = new OrganizeNode(dir, new FolderId(dir.FullPath, 1), 0, dir.Name);
+        Check("大目录整棵树久未改动：提供日期、建议整理且不预选", row.HasSuggestion && row.IsLongUnchanged &&
+            row.ColorBadgeTip.Contains(old.ToString("yyyy-MM-dd")) && row.ColorTone != FolderColorTone.Green && !row.IsChecked);
+        row.IsKeptByUser = true;
+        Check("白名单隐藏久未改动建议", !row.IsLongUnchanged);
+        row.IsKeptByUser = false;
+        nested.Children[1].Modified = DateTime.Today;
+        row.InvalidateContentMetrics();
+        Check("未展示的组件近期改动也排除旧目录建议", !row.IsLongUnchanged);
+        nested.Children[1].Modified = old;
+        nested.IsCachePartial = true;
+        row.InvalidateContentMetrics();
+        Check("子目录缓存不完整时不推断久未改动", !row.IsLongUnchanged);
+        var app = MakeDir("Client", @"X:\Workspace\Client", size);
+        MakeFile("steam.EXE", app.FullPath + @"\steam.EXE", size, app);
+        var appRow = new OrganizeNode(app, new FolderId(app.FullPath, 1), 0, app.Name);
+        Check("纯组件目录保留大小，不误报空目录或提供空文件列表", appRow.Size == size &&
+            appRow.ContentKind != FolderContentKind.Empty && !appRow.CanViewFiles);
+    }
+
+    static void FolderCacheBudgetTests()
+    {
+        // 只在 StartupCheck 的隔离临时目录中构造快照。
+        const string drive = @"X:\";
+        var root = MakeDir(drive, drive, 20_000_000_000L);
+        var first = MakeDir("Wide", drive + "Wide", 18_000_000_000L, root);
+        for (int i = 0; i < 60; i++)
+        {
+            var second = MakeDir("Parent" + i, first.FullPath + "\\Parent" + i, 300_000_000L, first);
+            for (int j = 0; j < 60; j++)
+            {
+                var leaf = MakeDir("Leaf" + j, second.FullPath + "\\Leaf" + j, 5_000_000L, second);
+                MakeFile("A.dat", leaf.FullPath + @"\A.dat", 2_500_000L, leaf);
+                MakeFile("B.dat", leaf.FullPath + @"\B.dat", 2_500_000L, leaf);
+            }
+        }
+        var last = MakeDir("Downloads", drive + "Downloads", 2_000_000_000L, root, 1);
+        var nested = MakeDir("Images", last.FullPath + @"\Images", last.Size, last);
+        last.FileCount = nested.FileCount = 1;
+        MakeFile("old.iso", nested.FullPath + @"\old.iso", nested.Size, nested);
+        OrganizeTreeCache.Save(root);
+        var loaded = OrganizeTreeCache.TryLoad(drive, out _);
+        var downloads = loaded?.ChildList.SingleOrDefault(n => n.Name == last.Name);
+        Check("大目录耗尽预算前为后续顶层目录保留摘要，递归文件计数不导致父目录误报残缺",
+            downloads is { IsCachePartial: false } && downloads.ChildList.SingleOrDefault()?.Name == "Images");
+        int Count(FileEntry item) => 1 + item.ChildList.Sum(Count);
+        Check("包含大目录的轻量缓存仍遵守 8000 个条目的上限", loaded != null && Count(loaded) <= 8001);
+    }
+
     static void DetailLayoutTests(MainWindow win)
     {
         var grid = NamedField(win, "OrganizeGrid") as DataGrid;
@@ -437,6 +499,8 @@ public static class Program
             Name = "big.dat", FullPath = @"D:\Workbench\DemoFolder\big.dat", Kind = EntryKind.File,
             Size = 8_000_000, Parent = dir,
         });
+        MakeFile("steamclient.DLL", dir.FullPath + @"\steamclient.DLL", 2048, dir);
+        MakeFile("steam.exe", dir.FullPath + @"\steam.exe", 1024, dir);
         dir.Modified = DateTime.Today.AddHours(14).AddMinutes(32);
         var subfolder = MakeDir("Downloads", @"D:\Workbench\DemoFolder\Downloads", 3_000_000, dir, 0);
         MakeDir("Documents", @"D:\Workbench\DemoFolder\Documents", 1_000_000, dir, 0);
@@ -507,7 +571,8 @@ public static class Program
             SetFld(win, "_organizeMenuNode", oldMenu);
         }
         var link = FindByBinding(container, "DisplayOrClassifyReasonLine")?.TemplatedParent as Button;
-        Check("用途文本提供详情入口，容量为最后一列", link != null && grid.Columns.Last() == NamedField(win, "ColOrgSize"));
+        Check("用途仅显示可点击的主行，容量为最后一列", link != null && FindByBinding(container, "ColorBadgeTip") == null &&
+            grid.Columns.Last() == NamedField(win, "ColOrgSize"));
         if (link != null)
         {
             Call(win, "HideOverlay");
@@ -533,7 +598,7 @@ public static class Program
             Check("完整路径放在名称提示与弹窗内", Equals(nameText.ToolTip, dir.FullPath) &&
                 Fld<TextBlock>(win, "DetailPathText").Text == dir.FullPath);
             var contents = Fld<ItemsControl>(win, "DetailEntriesList");
-            Check("弹窗按大小展示直接子项，不重复父目录", contents.Items.Count == 3 && ReferenceEquals(contents.Items[0], dir.Children[0]));
+            Check("弹窗按大小展示子项，排除程序组件并保留普通文件", contents.Items.Count == 3 && ReferenceEquals(contents.Items[0], dir.Children[0]));
             var childButton = new Button { DataContext = dir.Children[0] };
             Call(win, "DetailChild_Click", childButton, new RoutedEventArgs());
             Check("进入子项切换详情，不产生勾选", Fld<TextBlock>(win, "DetailTitleText").Text == "big.dat" &&
@@ -859,6 +924,18 @@ public static class Program
         {
             var root = MakeDir(key, key, 2_000_000_000, childDirs: 80);
             for (int i = 0; i < 80; i++) MakeDir("Project" + i, key + "Project" + i, 25_000_000, root);
+            if (key == first)
+            {
+                var project = MakeDir("WebProject", key + "WebProject", 450_000_000, root, 2);
+                MakeDir("node_modules", project.FullPath + @"\node_modules", 400_000_000, project);
+                var src = MakeDir("src", project.FullPath + @"\src", 50_000_000, project, 2);
+                var talk = MakeDir("xwechat_files", src.FullPath + @"\xwechat_files", 13_000_000, src, 1);
+                var profile = MakeDir("profile", talk.FullPath + @"\profile", talk.Size, talk, 1);
+                MakeDir("cache", profile.FullPath + @"\cache", profile.Size, profile);
+                var assets = MakeDir("assets", src.FullPath + @"\assets", 37_000_000, src, 1);
+                MakeDir("tmp", assets.FullPath + @"\tmp", assets.Size, assets);
+                root.Size += project.Size;
+            }
             var entry = Activator.CreateInstance(entryType)!;
             entryType.GetProperty("Drive")!.SetValue(entry, key);
             entryType.GetProperty("Root")!.SetValue(entry, root);
@@ -882,7 +959,45 @@ public static class Program
         var rows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
         Check("切盘：后台从扫描结果构建第一盘目录", rows.Count > 0 && rows.All(n => n.FullPath.StartsWith(first)));
         if (rows.Count == 0) return;
+        var filters = Fld<StackPanel>(win, "OrganizeFilterBar").Children.OfType<Button>().ToList();
+        var suggestions = filters.Single(b => Equals(b.Tag, "suggested"));
+        var clean = filters.Single(b => Equals(b.Tag, "green"));
+        clean.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, clean));
+        var nestedCache = rows.SingleOrDefault(n => n.Name == "cache");
+        var allRows = Fld<List<OrganizeNode>>(win, "_organizeAll");
+        var generic = allRows.SingleOrDefault(n => n.Name == "tmp");
+        Check("未展开的深层应用缓存能在可清理找到，仅凭名称的目录只建议核对",
+            nestedCache is { IsChecked: false } && generic is { HasSuggestion: true, IsChecked: false } && !rows.Contains(generic));
+        if (nestedCache != null)
+        {
+            var project = allRows.Single(n => n.Name == "WebProject");
+            project.ApplyAiAnnotation(FolderColorTone.Red, "", "测试保护");
+            Call(win, "RefreshOrganizeRows");
+            Check("上级目录被保护时深层缓存退出可清理", nestedCache.IsSelectionProtected && !rows.Contains(nestedCache));
+            project.ClearAiAnnotation();
+            Call(win, "RefreshOrganizeRows");
+            Check("恢复后复用同一缓存对象且默认不选", rows.Contains(nestedCache) && !nestedCache.IsChecked);
+        }
+        Check("建议整理在可清理与待看之间", filters.FindIndex(b => Equals(b.Tag, "green")) + 1 == filters.IndexOf(suggestions)
+            && filters.IndexOf(suggestions) + 1 == filters.FindIndex(b => Equals(b.Tag, "yellow")));
+        suggestions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, suggestions));
+        Check("建议整理按目录折叠，容量不重复叠加", rows.Count == 1 && rows[0].Name == "WebProject" &&
+            rows[0].HasSuggestion && rows[0].ReviewSummary.Contains("开发依赖") &&
+            Fld<TextBlock>(win, "TreeStats").Text.Contains(FileEntry.FormatSize(450_000_000)));
+        if (rows.Count == 0) return;
         var chosen = rows[0];
+        var select = Fld<CheckBox>(win, "SelectListed");
+        select.IsChecked = true;
+        Call(win, "SelectListed_Click", select, new RoutedEventArgs());
+        Check("建议整理不进入全选可清理", !chosen.IsChecked && !select.IsEnabled);
+        Call(win, "ShowOrganizeItemDetail", chosen);
+        Check("详情提示只清理依赖目录，并明确手动选择范围", Fld<TextBlock>(win, "DetailRiskTextBadge").Text == "建议整理" &&
+            Fld<TextBlock>(win, "DetailSummaryText").Text.Contains("项目源码") &&
+            Fld<Button>(win, "DetailCheckBtn").Content as string == "勾选整个目录");
+        Call(win, "CloseOrganizeItemDetail");
+        Call(win, "SetColorFilter", FolderColorTone.Yellow);
+        Check("已建议整理的目录不在待看中重复出现", rows.All(n => n != chosen));
+        suggestions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, suggestions));
         chosen.ToggleSelect();
         grid.SelectedItem = chosen;
         var classification = NamedField(win, "_classifyView");
@@ -913,6 +1028,8 @@ public static class Program
         Check("切盘：未完成的第三盘不能覆盖第一盘", ReferenceEquals(grid.ItemsSource, rows)
             && Fld<FileEntry>(win, "_root").FullPath == first && ReferenceEquals(grid.SelectedItem, chosen));
         Check("切盘：返回恢复本盘 Token 消耗和跳过数", ReferenceEquals(usage, NamedField(win, "_analysisUsage")) && Fld<int>(win, "_organizeSkipped") == 3);
+        Check("切盘：建议整理筛选跟随本盘恢复", Equals(NamedField(win, "_organizeColorFilter"), FolderColorTone.Suggested)
+            && rows.Count == 1 && rows[0] == chosen);
         var timings = new List<double>();
         var commits = new List<double>();
         int loaded = 0;
@@ -1176,6 +1293,9 @@ public static class Program
         var bigAppData = MakeDir("BigFolder", @"X:\Workspace\BigFolder", 500_000_000L, null, 1);
         var localEntry = MakeDir("LocalData", @"X:\Workspace\BigFolder\LocalData", 450_000_000L, bigAppData, 1);
         var deepLeaf = MakeDir("CacheLeaf", @"X:\Workspace\BigFolder\LocalData\CacheLeaf", 350_000_000L, localEntry, 0);
+        MakeFile("steamclient.dll", bigAppData.FullPath + @"\steamclient.dll", 22_000_000, bigAppData);
+        MakeFile("Steam.EXE", bigAppData.FullPath + @"\Steam.EXE", 10_000_000, bigAppData);
+        MakeFile("notes.txt", bigAppData.FullPath + @"\notes.txt", 128, bigAppData);
 
         var bigNode = new OrganizeNode(bigAppData, new FolderId(bigAppData.FullPath, 1), 0, @"Workspace\BigFolder");
         bigNode.SetLevel(1);
@@ -1192,6 +1312,8 @@ public static class Program
         Call(win, "SetColorFilter", (FolderColorTone?)FolderColorTone.Yellow);
         Call(win, "ToggleOrganize", bigNode);
         var rowsAfterExpand1 = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows").ToList();
+        Check("筛选钻取只展示普通文件，组件不进入全局可勾选集合", rowsAfterExpand1.Any(n => n.Name == "notes.txt") &&
+            !filtAll.Any(n => n.Name == "steamclient.dll" || n.Name == "Steam.EXE"));
         int idxBig = rowsAfterExpand1.IndexOf(bigNode);
         int idxLocal = rowsAfterExpand1.IndexOf(localNode);
         Check("筛选下展开原大文件夹不被 _organizeByDir 跳过（子目录出现在下方）",

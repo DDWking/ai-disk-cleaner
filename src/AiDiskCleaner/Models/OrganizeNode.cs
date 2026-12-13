@@ -36,6 +36,7 @@ public enum FolderColorTone
     Green = 1,
     Yellow = 2,
     Red = 3,
+    Suggested = 4, // 仅用于界面筛选，不改变 AI 的判定或删除权限。
 }
 
 /// <summary>
@@ -139,6 +140,10 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         _directFileCountKnown = false;
         _filesLoaded = false;
         _localColorCache = null;
+        _lastContentChange = null;
+        Raise(nameof(IsLongUnchanged));
+        Raise(nameof(HasSuggestion));
+        Raise(nameof(ColorBadgeTip));
         Raise(nameof(DisplayName));
         Raise(nameof(ChainSuffixInline));
         Raise(nameof(ExpandDir));
@@ -166,6 +171,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     public string FullPath => Dir.FullPath;
     public long Size => Dir.Size;
     public bool IsDirectoryNode => Dir.IsDirectory;
+    internal bool IsCacheDiscovery { get; init; }
 
     private double _sizeShare;
     public double SizeShare => _sizeShare;
@@ -203,8 +209,17 @@ public sealed class OrganizeNode : INotifyPropertyChanged
 
     private bool _directFileCountKnown;
     private int _directFileCount;
+    private bool _hasComponentFiles;
 
-    /// <summary>直接子**文件**数（不是递归的 FileCount）。</summary>
+    // 只控制展示。程序组件仍参与容量、用途识别和最近修改时间的计算。
+    internal static bool IsProgramComponent(FileEntry entry) => !entry.IsDirectory &&
+        (entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+         entry.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsListableFile(FileEntry entry) => !entry.IsDirectory &&
+        !entry.IsReparsePoint && !entry.IsFilesGroup && !IsProgramComponent(entry);
+
+    /// <summary>可以在行内列出的直属文件数，不改变递归的 FileCount。</summary>
     public int DirectFileCount
     {
         get
@@ -212,8 +227,13 @@ public sealed class OrganizeNode : INotifyPropertyChanged
             if (!_directFileCountKnown)
             {
                 int n = 0;
-                foreach (var c in ExpandDir.ChildList) if (!c.IsDirectory) n++;
-                if (n == 0 && ExpandDir.IsCachePartial && ExpandDir.FileCount > 0)
+                _hasComponentFiles = false;
+                foreach (var c in ExpandDir.ChildList)
+                {
+                    if (IsListableFile(c)) n++;
+                    else if (IsProgramComponent(c)) _hasComponentFiles = true;
+                }
+                if (n == 0 && !_hasComponentFiles && ExpandDir.IsCachePartial && ExpandDir.FileCount > 0)
                     n = ExpandDir.FileCount;
                 _directFileCount = n;
                 _directFileCountKnown = true;
@@ -227,6 +247,10 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         _directFileCountKnown = false;
         _filesLoaded = false;
         _localColorCache = null;
+        _lastContentChange = null;
+        Raise(nameof(IsLongUnchanged));
+        Raise(nameof(HasSuggestion));
+        Raise(nameof(ColorBadgeTip));
         Raise(nameof(DirectFileCount));
         Raise(nameof(ContentKind));
         Raise(nameof(CanExpand));
@@ -249,13 +273,13 @@ public sealed class OrganizeNode : INotifyPropertyChanged
             if (!FolderPurposeRules.CanDescend(ExpandDir)) return FolderContentKind.NotScanned;
             if (ChildDirCount > 0 || (ExpandDir.IsCachePartial && ExpandDir.FolderCount > 0))
                 return FolderContentKind.ChildDirs;
-            if (DirectFileCount > 0) return FolderContentKind.FilesOnly;
+            if (DirectFileCount > 0 || _hasComponentFiles) return FolderContentKind.FilesOnly;
             return FolderContentKind.Empty;
         }
     }
 
     /// <summary>「只有文件」的行要有一个**有效**的查看入口，而不是伪造一个展开箭头。</summary>
-    public bool CanViewFiles => Dir.IsDirectory && ContentKind == FolderContentKind.FilesOnly;
+    public bool CanViewFiles => Dir.IsDirectory && ContentKind == FolderContentKind.FilesOnly && DirectFileCount > 0;
 
     /// <summary>
     /// 容量列下面那行短状态。有箭头或常态时不占位置（返回空串）。
@@ -265,7 +289,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         : ContentKind switch
         {
             FolderContentKind.NotScanned => Loc.OrganizeStateNotScanned,
-            FolderContentKind.FilesOnly => Loc.OrganizeStateFilesOnly(DirectFileCount),
+            FolderContentKind.FilesOnly => DirectFileCount > 0 ? Loc.OrganizeStateFilesOnly(DirectFileCount) : "",
             FolderContentKind.Empty => Dir.Size <= 0 ? Loc.OrganizeStateEmpty : "",
             _ => "",
         };
@@ -278,7 +302,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         : ContentKind switch
         {
             FolderContentKind.NotScanned => Loc.OrganizeTipNotScanned,
-            FolderContentKind.FilesOnly => Loc.OrganizeTipFilesOnly,
+            FolderContentKind.FilesOnly => DirectFileCount > 0 ? Loc.OrganizeTipFilesOnly : "",
             FolderContentKind.Empty => Loc.OrganizeTipEmpty,
             _ => "",
         };
@@ -346,7 +370,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         var rows = new List<(long Size, OrganizeFileRow Row)>();
         foreach (var c in ExpandDir.ChildList)
         {
-            if (c.IsDirectory) continue;
+            if (!IsListableFile(c)) continue;
             rows.Add((Math.Max(0, c.Allocated > 0 ? c.Allocated : c.Size), new OrganizeFileRow(
                 c.Name ?? "",
                 FileEntry.FormatSize(c.Size),
@@ -566,7 +590,21 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     /// 复选框是否禁用。只对硬拦（Windows / Program Files / Users / ProgramData 等根容器）。
     /// 需确认项（如用户配置根）仍可勾，额外确认留在删除预览/对话框。
     /// </summary>
-    public bool IsSelectionProtected => _isClassifyGroupHeader || SelectionGuard.Guard == PathGuard.Blocked;
+    public bool IsSelectionProtected => _isClassifyGroupHeader || _underProtectedFolder || SelectionGuard.Guard == PathGuard.Blocked;
+
+    private bool _underProtectedFolder;
+    internal void SetUnderProtectedFolder(bool value)
+    {
+        if (_underProtectedFolder == value) return;
+        _underProtectedFolder = value;
+        _localColorCache = null;
+        Raise(nameof(IsSelectionProtected));
+        Raise(nameof(SelectionNote));
+        Raise(nameof(ColorTone));
+        Raise(nameof(ColorToneKey));
+        Raise(nameof(HasSuggestion));
+        Raise(nameof(ColorBadgeTip));
+    }
 
     private bool _containsProtectedItem;
     public bool ContainsProtectedItem
@@ -577,13 +615,17 @@ public sealed class OrganizeNode : INotifyPropertyChanged
             if (_containsProtectedItem == value) return;
             _containsProtectedItem = value;
             Raise(nameof(ContainsProtectedItem));
+            Raise(nameof(IsLongUnchanged));
+            Raise(nameof(HasSuggestion));
+            Raise(nameof(ColorBadgeTip));
         }
     }
 
     /// <summary>
     /// 硬拦时解释为何灰掉；需确认时说明删除还会再问一次。允许勾选的普通目录为空。
     /// </summary>
-    public string SelectionNote => SelectionGuard.Guard == PathGuard.Allowed ? "" : SelectionGuard.Reason;
+    public string SelectionNote => _underProtectedFolder ? (Loc.IsEn ? "Parent folder protected" : "上级目录已受保护。")
+        : SelectionGuard.Guard == PathGuard.Allowed ? "" : SelectionGuard.Reason;
 
     // ==================== 三色标记与 AI 分析联动（只展示建议，不自动勾选） ====================
 
@@ -641,6 +683,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         string leafName = (Name ?? "").Trim();
         if (leafName.Length > 0 && SafeCacheDirNames.Contains(leafName))
         {
+            if (IsCacheDiscovery) return (FolderColorTone.Yellow, "待考虑", CacheReviewTip);
             return (FolderColorTone.Green, "可清理", "常见的缓存或临时目录");
         }
 
@@ -823,6 +866,11 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         "shadercache", "dawncache", "crashpad", "logs",
     };
 
+    internal static bool IsCacheName(string name) => SafeCacheDirNames.Contains(name);
+    internal static string CacheReviewTip => Loc.IsEn
+        ? "Possible cache. Check which app owns this folder before clearing it."
+        : "疑似缓存或日志 · 仅目录名匹配，请确认所属软件及内容，优先从软件内清理。";
+
     private static readonly HashSet<string> CautionDirNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "node_modules", ".venv", "venv", "obj", "bin", "target", "dist", "build", "__pycache__",
@@ -851,7 +899,79 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         }
     }
 
+    private DateTime? _lastContentChange;
+    private string _reviewHint = "";
+    public static string SuggestionLabel => Loc.IsEn ? "Suggestions" : "建议整理";
+
+    private bool CanSuggest => Dir.IsDirectory && !IsClassifyGroupHeader && !IsKeptByUser &&
+        !IsSelectionProtected && !ContainsProtectedItem && !Dir.IsReparsePoint && !Dir.IsFilesGroup &&
+        ColorTone is FolderColorTone.Neutral or FolderColorTone.Yellow;
+
+    public bool IsLongUnchanged => Size >= 500L * 1024 * 1024 && !Dir.IsCachePartial && CanSuggest &&
+        (_lastContentChange ??= LatestOldContent(Dir)) != DateTime.MinValue;
+
+    public bool HasSuggestion => CanSuggest && (_reviewHint.Length > 0 || IsLongUnchanged);
+
+    internal void SetReviewHint(string hint)
+    {
+        if (_reviewHint == hint) return;
+        _reviewHint = hint;
+        Raise(nameof(HasSuggestion));
+        Raise(nameof(ColorBadgeTip));
+    }
+
+    public string ReviewSummary
+    {
+        get
+        {
+            if (!HasSuggestion) return "";
+            if (!IsLongUnchanged) return _reviewHint;
+            string age = Loc.IsEn
+                ? $"Unchanged since {_lastContentChange:yyyy-MM-dd}. Review before archiving or uninstalling."
+                : $"久未改动 · 最近修改 {_lastContentChange:yyyy-MM-dd}，已超过一年。请核对是否仍需保留，软件优先通过卸载入口处理。";
+            return _reviewHint.Length == 0 ? age : _reviewHint + " " + age;
+        }
+    }
+
+    private static DateTime LatestOldContent(FileEntry root)
+    {
+        // 绑定和搜索不能重扫磁盘。缺少证据、缓存截断或超出检查预算时不作推断。
+        const int maxEntries = 4096;
+        var cutoff = DateTime.Today.AddYears(-1);
+        if (root.FileCount is <= 0 or > maxEntries || root.Modified > cutoff) return DateTime.MinValue;
+        int visited = 0, files = 0;
+        bool hasNonComponent = false;
+        DateTime latest = DateTime.MinValue;
+        bool Visit(FileEntry entry, int depth)
+        {
+            if (++visited > maxEntries || depth > 32 || entry.IsCachePartial || entry.IsFilesGroup ||
+                entry.IsReparsePoint || entry.Modified > cutoff) return false;
+            if (entry.Modified > latest) latest = entry.Modified;
+            if (!entry.IsDirectory)
+            {
+                if (entry.Modified == DateTime.MinValue) return false;
+                files++;
+                hasNonComponent |= !IsProgramComponent(entry);
+                return true;
+            }
+            foreach (var child in entry.ChildList)
+                if (!Visit(child, depth + 1)) return false;
+            return true;
+        }
+        return Visit(root, 0) && files == root.FileCount && hasNonComponent ? latest : DateTime.MinValue;
+    }
+
     public string ColorBadgeTip
+    {
+        get
+        {
+            var hint = ReviewSummary;
+            if (hint.Length == 0) return BaseColorTip;
+            return HasAiSummary ? hint + " " + _aiSummaryText : hint;
+        }
+    }
+
+    private string BaseColorTip
     {
         get
         {
@@ -881,6 +1001,8 @@ public sealed class OrganizeNode : INotifyPropertyChanged
                 return _aiBriefReason.Length > 0 ? _aiBriefReason : _aiSummaryText;
             if (HasConclusion)
                 return _purposeName;
+            if (IsCacheDiscovery)
+                return AppSignatures.FriendlyName(FullPath) ?? (Loc.IsEn ? $"Possible cache in {Dir.Parent?.Name}" : $"{Dir.Parent?.Name} 下的疑似缓存或日志");
             if (!Dir.IsDirectory)
                 return DescribeFilePurpose(Dir);
             if (State is PurposeState.Queued or PurposeState.Running or PurposeState.Failed)
@@ -895,7 +1017,7 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         get
         {
             var lines = new List<string>(3);
-            if (HasAiSummary) lines.Add(_aiSummaryText);
+            if (HasSuggestion || HasAiSummary) lines.Add(ColorBadgeTip);
             if (HasConclusion)
                 lines.Add(PurposeDetail.Length > 0 ? $"{_purposeName}（{PurposeDetail}）" : _purposeName);
             lines.Add(Loc.IsEn ? "Click to view details" : "点击查看详情");
@@ -942,6 +1064,8 @@ public sealed class OrganizeNode : INotifyPropertyChanged
         Raise(nameof(HasColorBadge));
         Raise(nameof(ColorBadgeText));
         Raise(nameof(ColorBadgeTip));
+        Raise(nameof(IsLongUnchanged));
+        Raise(nameof(HasSuggestion));
         Raise(nameof(IsAiAnnotated));
         Raise(nameof(AiSummaryText));
         Raise(nameof(HasAiSummary));
@@ -1425,6 +1549,9 @@ public sealed class OrganizeNode : INotifyPropertyChanged
             if (_isKeptByUser == value) return;
             _isKeptByUser = value;
             Raise(nameof(IsKeptByUser));
+            Raise(nameof(IsLongUnchanged));
+            Raise(nameof(HasSuggestion));
+            Raise(nameof(ColorBadgeTip));
         }
     }
 

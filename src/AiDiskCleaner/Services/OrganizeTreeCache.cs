@@ -115,21 +115,22 @@ public static class OrganizeTreeCache
             };
         }
 
-        int childDirMaterialized = 0;
-        int childFileMaterialized = 0;
+        // fc / dc 是递归总数。比较当前层时，子目录已经代表了它的全部后代。
+        long coveredFolders = 0, coveredFiles = 0;
         if (dto.Children != null)
         {
             foreach (var c in dto.Children)
             {
-                if (c.IsFile) childFileMaterialized++;
-                else childDirMaterialized++;
+                if (c.IsFile) coveredFiles++;
+                else
+                {
+                    coveredFolders += 1L + c.FolderCount;
+                    coveredFiles += c.FileCount;
+                }
             }
         }
 
-        // 只要缓存里子目录或文件少于原目录真实数量，就标成 Partial 以便点击时按需从磁盘补全（包含 1~2 层小文件目录）。
-        bool inferredPartial = depth >= 1
-            && (dto.FolderCount > childDirMaterialized
-                || (dto.FileCount > childFileMaterialized && dto.Size > 0));
+        bool inferredPartial = dto.FolderCount > coveredFolders || (dto.FileCount > coveredFiles && dto.Size > 0);
 
         var dir = new FileEntry
         {
@@ -215,6 +216,11 @@ public static class OrganizeTreeCache
         };
 
         if (!dir.HasChildren) return node;
+        if (depth >= MaxDepth || remaining <= 0)
+        {
+            node.Partial = true;
+            return node;
+        }
 
         var subDirs = new List<FileEntry>();
         var largeFiles = new List<FileEntry>();
@@ -227,12 +233,6 @@ public static class OrganizeTreeCache
                 largeFiles.Add(child);
         }
 
-        if (depth >= MaxDepth || remaining <= 0)
-        {
-            node.Partial = subDirs.Count > 0 || largeFiles.Count > 0 || dir.FolderCount > 0 || dir.FileCount > 0;
-            return node;
-        }
-
         if (subDirs.Count == 0 && largeFiles.Count == 0)
         {
             node.Partial = dir.FolderCount > 0 || (dir.FileCount > 0 && dir.Size > 0);
@@ -240,21 +240,33 @@ public static class OrganizeTreeCache
         }
 
         subDirs.Sort(static (a, b) => b.Size.CompareTo(a.Size));
-        int takeDirs = Math.Min(subDirs.Count, Math.Min(depth == 0 ? 120 : 60, remaining));
+        // 有限预算下也要留下大文件线索，避免子目录挤占所有名额。
+        int fileSlots = Math.Min(largeFiles.Count, Math.Min(MaxFilesPerDir, remaining / 2));
+        int takeDirs = Math.Min(subDirs.Count, Math.Min(depth == 0 ? 120 : 60, remaining - fileSlots));
         remaining -= takeDirs;
 
         largeFiles.Sort(static (a, b) => b.Size.CompareTo(a.Size));
         int takeFiles = remaining > 0 ? Math.Min(largeFiles.Count, Math.Min(MaxFilesPerDir, remaining)) : 0;
         remaining -= takeFiles;
 
-        node.Partial = takeDirs < subDirs.Count || takeFiles < largeFiles.Count || remaining <= 0;
+        node.Partial = takeDirs < subDirs.Count || takeFiles < largeFiles.Count;
 
         int totalChildren = takeDirs + takeFiles;
         if (totalChildren == 0) return node;
 
         node.Children = new List<CachedDirNode>(totalChildren);
+        // 为后面的盘根目录保留一层摘要，避免前几个大目录耗完 8000 项预算。
+        int reserved = 0;
+        if (depth == 0)
+            for (int i = 0; i < takeDirs; i++) reserved += Math.Min(64, subDirs[i].ChildCount);
         for (int i = 0; i < takeDirs; i++)
-            node.Children.Add(CaptureDir(subDirs[i], depth + 1, ref remaining, ct));
+        {
+            if (depth == 0) reserved -= Math.Min(64, subDirs[i].ChildCount);
+            int budget = Math.Max(0, remaining - reserved);
+            int available = budget;
+            node.Children.Add(CaptureDir(subDirs[i], depth + 1, ref budget, ct));
+            remaining -= available - budget;
+        }
         for (int i = 0; i < takeFiles; i++)
         {
             var f = largeFiles[i];

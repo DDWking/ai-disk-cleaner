@@ -857,11 +857,11 @@ public partial class MainWindow : Window
             if (!silentRefresh)
             {
                 _root = outcome.Root;
-                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: false, ct);
+                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: false, ct, comparePrevious: true);
             }
             else
             {
-                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: true, ct, replaceRoot: true);
+                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: true, ct, replaceRoot: true, comparePrevious: true);
             }
 
             if (myGeneration != _scanGeneration || ct.IsCancellationRequested || !ReferenceEquals(_root, outcome.Root)) return;

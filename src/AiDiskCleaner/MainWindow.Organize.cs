@@ -171,7 +171,7 @@ public partial class MainWindow
     private BuiltOrganizeSnapshot BuildOrganizeSnapshotCore(
         FileEntry root, int nodeGen, string aiSig, HashSet<string>? preserveCheckedPaths,
         IReadOnlyDictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)>? annotations,
-        CancellationToken ct = default)
+        CancellationToken ct = default, ScanSnapshot? previous = null)
     {
         ct.ThrowIfCancellationRequested();
         var rs = FolderOrganize.BuildRoots(root);
@@ -223,6 +223,12 @@ public partial class MainWindow
                 && preserveCheckedPaths.Contains(node.FullPath))
                 node.IsChecked = true;
 
+            long? oldBytes = null;
+            if (previous?.Folders != null && ReferenceEquals(dir.Parent, root) &&
+                string.Equals(previous.Drive, root.FullPath, StringComparison.OrdinalIgnoreCase) &&
+                previous.Folders.TryGetValue(dir.Name, out long bytes))
+                oldBytes = bytes;
+            FolderSuggestionRules.Prepare(node, oldBytes, _systemPathSnapshot.DownloadsPath);
             return node;
         }
 
@@ -311,6 +317,26 @@ public partial class MainWindow
             }
         }
 
+        foreach (var (dir, depth) in FolderSuggestionRules.FindNestedCaches(rs.Roots, byDir, ct).Take(96))
+        {
+            if (all.Count >= FolderOrganize.AutoMaterializeObjectCap) break;
+            var node = new OrganizeNode(dir, new FolderId(dir.FullPath, nodeGen), depth, RelativeFor(dir))
+            {
+                IsCacheDiscovery = true,
+                IsKeptByUser = _keepStore.IsKept(dir.FullPath),
+            };
+            node.SetLevel(Math.Max(depth + 1, FolderOrganize.AutoLevels + 1));
+            int directDirs = dir.ChildList.Count(d => d.IsDirectory && !d.IsReparsePoint && !d.IsFilesGroup);
+            node.SetChildDirCount(directDirs == 0 && dir.IsCachePartial ? dir.FolderCount : directDirs);
+            if (annotations != null && annotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann))
+                node.ApplyAiAnnotation(ann.Tone, ann.Badge, ann.Summary, ann.Brief);
+            FolderSuggestionRules.Prepare(node);
+            if (preserveCheckedPaths?.Contains(node.FullPath) == true && !node.IsSelectionProtected && !node.IsKeptByUser)
+                node.IsChecked = true;
+            byDir[dir] = node;
+            all.Add(node);
+        }
+
         return new BuiltOrganizeSnapshot
         {
             Roots = roots,
@@ -381,7 +407,8 @@ public partial class MainWindow
         try { _folderPurpose.ResetForScan(); } catch (Exception ex) { AppLog.Record("Organize", ex, "reset purpose for scan"); }
     }
 
-    private async Task RebuildOrganizeAsync(FileEntry root, int expectedScanGen, bool preserveChecks, CancellationToken ct, bool replaceRoot = false)
+    private async Task RebuildOrganizeAsync(FileEntry root, int expectedScanGen, bool preserveChecks, CancellationToken ct,
+        bool replaceRoot = false, bool comparePrevious = false)
     {
         if (OrganizeGrid == null || root == null) return;
         ResetPurposeForNewScan();
@@ -426,7 +453,9 @@ public partial class MainWindow
             {
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 ct.ThrowIfCancellationRequested();
-                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, prevChecked, annotations, ct);
+                // 只有新扫描与旧快照比较，缓存预览不对自身做差。
+                var previous = comparePrevious ? ScanSnapshot.Load(root.FullPath) : null;
+                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, prevChecked, annotations, ct, previous);
             }
             finally
             {
@@ -644,6 +673,7 @@ public partial class MainWindow
         if (_aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
             || _aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(tailDir.FullPath), out ann))
             node.ApplyAiAnnotation(ann.Tone, ann.Badge, ann.Summary, ann.Brief);
+        FolderSuggestionRules.Prepare(node, downloadsPath: _systemPathSnapshot.DownloadsPath);
         return node;
     }
 
@@ -735,7 +765,7 @@ public partial class MainWindow
         var directFiles = new List<FileEntry>();
         foreach (var child in node.ExpandDir.ChildList)
         {
-            if (child.IsDirectory || child.IsReparsePoint || child.IsFilesGroup) continue;
+            if (!OrganizeNode.IsListableFile(child)) continue;
             directFiles.Add(child);
         }
         if (directFiles.Count == 0) return;
@@ -869,7 +899,12 @@ public partial class MainWindow
         {
             if (FolderOrganize.ObjectBudgetReached(_organizeAll.Count)) break;
             // 已经是顶层对象的目录不再挂到父节点下面：同一个真实目录只出现一次
-            if (_organizeByDir.ContainsKey(d)) { alreadyTop++; continue; }
+            if (_organizeByDir.TryGetValue(d, out var existing))
+            {
+                if (existing.IsCacheDiscovery) kids.Add(existing);
+                else alreadyTop++;
+                continue;
+            }
             bool isEntry = FolderOrganize.IsEntryPoint(d.FullPath, _organizeEntryPoints);
             kids.Add(CreateOrganizeNode(d, node.Depth + 1,
                 FolderOrganize.ForChild(parentPolicy, d, isEntry, parentIsEntry)));
@@ -1072,7 +1107,7 @@ public partial class MainWindow
         var directFiles = new List<FileEntry>();
         foreach (var child in parent.ExpandDir.ChildList)
         {
-            if (child.IsDirectory || child.IsReparsePoint || child.IsFilesGroup) continue;
+            if (!OrganizeNode.IsListableFile(child)) continue;
             if (seenEntries.Add(child)) directFiles.Add(child);
         }
         directFiles.Sort(static (a, b) =>
@@ -1187,6 +1222,7 @@ public partial class MainWindow
 
         node.SetChildDirCount(FolderOrganize.DirectChildDirs(dir, 0).Total);
         node.InvalidateContentMetrics();
+        FolderSuggestionRules.Prepare(node, downloadsPath: _systemPathSnapshot.DownloadsPath);
         if (addedNew) _filterDrillChildren.Remove(node);
         return addedNew;
     }
@@ -1461,7 +1497,11 @@ public partial class MainWindow
                 var merged = new List<OrganizeNode>(node.Children);
                 foreach (var d in set.Dirs)
                 {
-                    if (_organizeByDir.ContainsKey(d)) continue;
+                    if (_organizeByDir.TryGetValue(d, out var existing))
+                    {
+                        if (existing.IsCacheDiscovery && !merged.Contains(existing)) merged.Add(existing);
+                        continue;
+                    }
                     if (FolderOrganize.ObjectBudgetReached(_organizeAll.Count)) break;
                     bool isEntry = FolderOrganize.IsEntryPoint(d.FullPath, _organizeEntryPoints);
                     merged.Add(CreateOrganizeNode(d, node.Depth + 1,

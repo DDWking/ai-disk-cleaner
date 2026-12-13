@@ -136,7 +136,23 @@ public partial class MainWindow
         }
         foreach (var entry in _keepStore.ListAll()) IncludeParents(entry.Path);
         foreach (var n in _organizeAll)
+        {
+            if (n.IsCacheDiscovery)
+            {
+                bool blocked = false;
+                for (var dir = n.Dir.Parent; dir != null; dir = dir.Parent)
+                {
+                    if (!_organizeByDir.TryGetValue(dir, out var parent)) continue;
+                    if (parent.IsKeptByUser || parent.IsSelectionProtected || parent.ColorTone == FolderColorTone.Red)
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+                n.SetUnderProtectedFolder(blocked);
+            }
             if (n.IsSelectionProtected || n.ColorTone == FolderColorTone.Red) IncludeParents(n.FullPath);
+        }
         foreach (var n in _organizeAll)
         {
             n.ContainsProtectedItem = protectedParents.Contains(OrganizeNormalizePath(n.FullPath));
@@ -145,7 +161,8 @@ public partial class MainWindow
     }
 
     private static FolderColorTone AdviceFor(OrganizeNode n) => n.IsKeptByUser || n.IsSelectionProtected || n.ContainsProtectedItem
-        ? FolderColorTone.Red : n.ColorTone == FolderColorTone.Neutral ? FolderColorTone.Yellow : n.ColorTone;
+        ? FolderColorTone.Red : n.HasSuggestion ? FolderColorTone.Suggested
+        : n.ColorTone == FolderColorTone.Neutral ? FolderColorTone.Yellow : n.ColorTone;
 
     private string CategoryFor(OrganizeNode n)
     {
@@ -158,7 +175,8 @@ public partial class MainWindow
         return id;
     }
 
-    private bool IsFilterCandidate(OrganizeNode n) => !_filterDrillOnlyNodes.Contains(n) && !n.IsClassifyGroupHeader;
+    // 展开或预览创建的文件行只属于父目录，不能成为全局分类和搜索的独立入口。
+    private bool IsFilterCandidate(OrganizeNode n) => n.IsDirectoryNode && !_filterDrillOnlyNodes.Contains(n) && !n.IsClassifyGroupHeader;
 
     private bool MatchesAdvice(OrganizeNode n) => MatchesAdvice(n, _organizeColorFilter);
 
@@ -176,7 +194,9 @@ public partial class MainWindow
         string q = _classifyView.Search;
         return q.Length == 0 || n.FullPath.Contains(q, StringComparison.OrdinalIgnoreCase)
             || n.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || n.DisplayOrClassifyReasonLine.Contains(q, StringComparison.OrdinalIgnoreCase);
+            || n.DisplayOrClassifyReasonLine.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || (n.HasSuggestion && (OrganizeNode.SuggestionLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || n.ReviewSummary.Contains(q, StringComparison.OrdinalIgnoreCase)));
     }
 
     // Collapse overlapping results by path, without comparing every pair of nodes.
@@ -323,6 +343,10 @@ public partial class MainWindow
         }
         Advice("all", Loc.IsEn ? "All" : "全部", "IconApps", null);
         Advice("green", Loc.IsEn ? "Clean" : "可清理", "IconTrash", FolderColorTone.Green);
+        Advice("suggested", OrganizeNode.SuggestionLabel, "IconFolderOpen", FolderColorTone.Suggested);
+        _sideRows["suggested"].Button.ToolTip = Loc.IsEn
+            ? "Total folder size. Only some contents may need attention."
+            : "显示相关文件夹的总占用，实际可释放空间取决于保留哪些内容。";
         Advice("yellow", Loc.IsEn ? "Review" : "待看", "IconEye", FolderColorTone.Yellow);
         Advice("red", Loc.IsEn ? "Protected" : "保护", "IconShieldOutline", FolderColorTone.Red);
         var counts = candidates.Where(MatchesAdvice).GroupBy(CategoryFor, StringComparer.OrdinalIgnoreCase)

@@ -50,7 +50,8 @@ public partial class MainWindow
         DetailUsageText.Text = $"占 {drive} 盘已用空间的 {ratio}";
 
         const int limit = 24;
-        var children = node.ExpandDir.ChildList.Where(c => !c.IsFilesGroup && !c.IsReparsePoint && !string.IsNullOrWhiteSpace(c.FullPath));
+        var children = node.ExpandDir.ChildList.Where(c => !c.IsFilesGroup && !c.IsReparsePoint &&
+            !OrganizeNode.IsProgramComponent(c) && !string.IsNullOrWhiteSpace(c.FullPath));
         int count = children.Count();
         DetailEntriesList.ItemsSource = children.OrderByDescending(c => c.Size).ThenBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).Take(limit).ToArray();
         DetailCountMetricText.Text = count > limit ? $"包含 {count:N0} 项 · 按大小显示前 {limit} 项" : $"包含 {count:N0} 项";
@@ -129,7 +130,8 @@ public partial class MainWindow
     private void OnDetailNodePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(OrganizeNode.IsChecked) or nameof(OrganizeNode.IsKeptByUser)
-            or nameof(OrganizeNode.ContainsProtectedItem) or nameof(OrganizeNode.ColorTone))
+            or nameof(OrganizeNode.ContainsProtectedItem) or nameof(OrganizeNode.ColorTone)
+            or nameof(OrganizeNode.ColorBadgeTip))
         {
             if (Dispatcher.CheckAccess())
                 RefreshOrganizeItemDetail();
@@ -153,6 +155,7 @@ public partial class MainWindow
         DetailRiskTextBadge.Text = kept ? "白名单" : node.ContainsProtectedItem ? "含保护项" : tone switch
         {
             FolderColorTone.Green => "可清理",
+            FolderColorTone.Suggested => OrganizeNode.SuggestionLabel,
             FolderColorTone.Red => "保护",
             _ => "待看"
         };
@@ -172,13 +175,13 @@ public partial class MainWindow
         string advice = kept ? "此项已加入白名单，不参与清理。"
             : node.ContainsProtectedItem ? "包含受保护的子项，请展开目录后单独检查。"
             : node.IsSelectionProtected ? node.SelectionNote
-            : node.HasAiSummary ? node.AiSummaryText : node.ColorBadgeTip;
+            : node.ColorBadgeTip;
         if (string.IsNullOrWhiteSpace(advice) || advice == DetailPurposeText.Text)
             advice = protectedItem ? "建议保留此项。" : "请核对用途及内容，确认不再需要后再清理。";
         DetailSummaryText.Text = advice;
         DetailKeepBtn.Content = action.Label;
         DetailKeepBtn.ToolTip = action.Tip;
-        DetailCheckBtn.Content = node.IsChecked ? "取消勾选" : "勾选此项";
+        DetailCheckBtn.Content = node.IsChecked ? "取消勾选" : node.HasSuggestion ? "勾选整个目录" : "勾选此项";
         DetailCheckBtn.IsEnabled = !protectedItem && !_folderDeleteService.IsBusy;
         DetailCheckBtn.ToolTip = protectedItem ? advice : null;
     }
