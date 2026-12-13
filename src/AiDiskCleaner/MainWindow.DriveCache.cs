@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
@@ -9,7 +10,7 @@ using AiDiskCleaner.Services.CleanRules;
 
 namespace AiDiskCleaner;
 
-public sealed class DriveCardItem
+public sealed class DriveCardItem : INotifyPropertyChanged
 {
     public string DriveName { get; init; } = "";
     public string DriveLetter { get; init; } = "";
@@ -18,7 +19,15 @@ public sealed class DriveCardItem
     public string UsageSummary { get; init; } = "";
     public string StatusText { get; init; } = "";
     public double UsagePercent { get; init; }
-    public bool IsActive { get; init; }
+    public bool IsActive { get; internal set; }
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void SetActive(bool active)
+    {
+        if (IsActive == active) return;
+        IsActive = active;
+        PropertyChanged?.Invoke(this, new(nameof(IsActive)));
+    }
     public bool IsHighUsage { get; init; }
     public bool IsCached { get; init; }
     public bool IsPreloading { get; init; }
@@ -47,23 +56,43 @@ public partial class MainWindow
 
         public ScanSession? AgentSession { get; set; }
         public AgentReport? AgentReport { get; set; }
-        public Dictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)> AiAnnotations { get; set; }
-            = new(StringComparer.OrdinalIgnoreCase);
-
-        public bool HasClassifyPlan { get; set; }
-        public bool ClassifySortActive { get; set; }
-        public List<ClassifyItem> ClassifyItems { get; set; } = new();
-        public List<ClassifyCategoryRule> ClassifyCategories { get; set; } = new();
-        public HashSet<string> ClassifyCollapsedGroups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-        public bool LeftReportShown { get; set; }
-
-        public List<OrganizeNode>? OrganizeAll { get; set; }
-        public List<OrganizeNode>? OrganizeRoots { get; set; }
-        public Dictionary<FileEntry, OrganizeNode>? OrganizeByDir { get; set; }
-        public IReadOnlyList<string> OrganizeEntryPoints { get; set; } = Array.Empty<string>();
-        public int OrganizeUnlistedTotal { get; set; }
-        public HashSet<OrganizeNode>? DirectFilesMaterialized { get; set; }
+        public DriveView? View { get; set; }
+        public bool ClassificationChecked { get; set; }
     }
+
+    // 一块盘独占一组行和索引。离开时仅交接引用；不保存 DataGrid、行控件或动画时钟。
+    private sealed class DriveView
+    {
+        public required ObservableCollection<OrganizeNode> Rows { get; init; }
+        public required List<OrganizeNode> All { get; init; }
+        public required List<OrganizeNode> Roots { get; init; }
+        public required Dictionary<FileEntry, OrganizeNode> ByDir { get; init; }
+        public required IReadOnlyList<string> EntryPoints { get; init; }
+        public int Unlisted { get; init; }
+        public string Note { get; init; } = "";
+        public Dictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)> Annotations { get; init; }
+            = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<OrganizeNode> DirectFiles { get; init; } = new();
+        public HashSet<OrganizeNode> FilterExpanded { get; init; } = new();
+        public Dictionary<OrganizeNode, List<OrganizeNode>> DrillChildren { get; init; } = new();
+        public HashSet<OrganizeNode> DrillOnly { get; init; } = new();
+        public FolderColorTone? Filter { get; init; }
+        public bool PendingOnly { get; init; }
+        public HashSet<OrganizeNode>? FilterSet { get; init; }
+        public ClassifyView Classification { get; init; } = new();
+        public bool HasPlan { get; init; }
+        public bool Sorted { get; init; }
+        public bool KeepHeader { get; init; }
+        public DateTime? RestoredUtc { get; init; }
+        public string Warning { get; init; } = "";
+        public bool ReportShown { get; init; }
+        public double Offset { get; init; }
+        public OrganizeNode? Selected { get; init; }
+        public StorageTotals? Storage { get; init; }
+    }
+
+    private CancellationTokenSource? _driveSwitchCts;
+    private bool _loadingDrive;
 
     private readonly Dictionary<string, DriveScanCacheEntry> _driveCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Task<DriveScanCacheEntry?>> _bgScanTasks = new(StringComparer.OrdinalIgnoreCase);
@@ -94,12 +123,12 @@ public partial class MainWindow
 
     private void SaveActiveDriveToCache()
     {
-        if (_root == null) return;
+        if (_root == null || _loadingDrive || _organizeBuiltForScan != _scanGeneration) return;
         string key = NormalizeDriveKey(_activeDriveKey.Length > 0 ? _activeDriveKey : Path.GetPathRoot(_root.FullPath));
         if (key.Length == 0) return;
         _activeDriveKey = key;
 
-        if (!_driveCache.TryGetValue(key, out var entry))
+        if (!_driveCache.TryGetValue(key, out var entry) || !ReferenceEquals(entry.Root, _root))
         {
             entry = new DriveScanCacheEntry { Drive = key };
             _driveCache[key] = entry;
@@ -117,27 +146,21 @@ public partial class MainWindow
         entry.DupIncomplete = _dupIncomplete;
         entry.AgentSession = _agentSession;
         entry.AgentReport = _lastAgentReport;
-        entry.AiAnnotations = new Dictionary<string, (FolderColorTone, string, string, string)>(_aiReportAnnotations, StringComparer.OrdinalIgnoreCase);
-        var cls = CaptureClassifyStateForCache();
-        entry.HasClassifyPlan = cls.HasPlan;
-        entry.ClassifySortActive = cls.SortActive;
-        entry.ClassifyItems = cls.Items;
-        entry.ClassifyCategories = cls.Categories;
-        entry.ClassifyCollapsedGroups = cls.CollapsedGroups;
-        entry.LeftReportShown = OrganizeReportPanel?.Visibility == Visibility.Visible;
-        SaveOrganizeSnapshotInto(entry);
-        RefreshDriveCards();
-    }
-
-    private void SaveOrganizeSnapshotInto(DriveScanCacheEntry entry)
-    {
-        if (_organizeBuiltForScan != _scanGeneration || _organizeRoots.Count == 0) return;
-        entry.OrganizeAll = new List<OrganizeNode>(_organizeAll);
-        entry.OrganizeRoots = new List<OrganizeNode>(_organizeRoots);
-        entry.OrganizeByDir = new Dictionary<FileEntry, OrganizeNode>(_organizeByDir);
-        entry.OrganizeEntryPoints = _organizeEntryPoints;
-        entry.OrganizeUnlistedTotal = _organizeUnlistedTotal;
-        entry.DirectFilesMaterialized = new HashSet<OrganizeNode>(_directFilesMaterialized);
+        entry.View = new DriveView
+        {
+            Rows = _organizeRows, All = _organizeAll, Roots = _organizeRoots, ByDir = _organizeByDir,
+            EntryPoints = _organizeEntryPoints, Unlisted = _organizeUnlistedTotal, Note = _organizeNote,
+            Annotations = _aiReportAnnotations, DirectFiles = _directFilesMaterialized,
+            FilterExpanded = _filterExpandedNodes, DrillChildren = _filterDrillChildren,
+            DrillOnly = _filterDrillOnlyNodes, Filter = _organizeColorFilter,
+            PendingOnly = _organizePendingOnly, FilterSet = _organizeFilterSet,
+            Classification = _classifyView, HasPlan = _classifyHasAiPlan && _classifyBuiltForScan == _scanGeneration,
+            Sorted = _classifySortActive, KeepHeader = _classifyKeepHeaderVisible,
+            RestoredUtc = _classifyRestoredFromDiskAtUtc, Warning = _classifyAiWarning,
+            ReportShown = OrganizeReportPanel?.Visibility == Visibility.Visible,
+            Offset = FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0,
+            Selected = OrganizeGrid?.SelectedItem as OrganizeNode, Storage = _storageTotals,
+        };
     }
 
     private void UpdateDriveCacheAnalysis(FileEntry root)
@@ -153,17 +176,72 @@ public partial class MainWindow
         }
     }
 
+    private DriveView PrepareDriveView(FileEntry root, int generation, string aiSig, CancellationToken ct)
+    {
+        var tree = BuildOrganizeSnapshotCore(root, generation, aiSig, null, null, ct);
+        var rows = new ObservableCollection<OrganizeNode>();
+        long largest = 0;
+        foreach (var node in tree.Roots)
+        {
+            if (FolderOrganize.RowBudgetReached(rows.Count)) break;
+            rows.Add(node);
+            largest = Math.Max(largest, node.Size);
+        }
+        foreach (var node in rows)
+            node.SetSizeShare(largest > 0 ? (double)node.Size / largest : 0);
+        MarkCoveredRows(rows);
+        ct.ThrowIfCancellationRequested();
+        return new DriveView
+        {
+            Rows = rows, All = tree.All, Roots = tree.Roots, ByDir = tree.ByDir,
+            EntryPoints = tree.EntryPoints, Unlisted = tree.UnlistedTotal,
+            Note = tree.Skipped > 0 ? Loc.OrganizeSkippedNoAccess(tree.Skipped) : "",
+            Storage = CalculateStorageTotals(SnapshotStorage(tree.All)),
+        };
+    }
+
+    private void AttachDriveView(DriveView view)
+    {
+        _organizeGeneration++;
+        _organizeBuiltForScan = _scanGeneration;
+        _organizeRows = view.Rows;
+        _organizeAll = view.All;
+        _organizeRoots = view.Roots;
+        _organizeByDir = view.ByDir;
+        _organizeEntryPoints = view.EntryPoints;
+        _organizeUnlistedTotal = view.Unlisted;
+        _organizeNote = view.Note;
+        _aiReportAnnotations = view.Annotations;
+        _directFilesMaterialized = view.DirectFiles;
+        _filterExpandedNodes = view.FilterExpanded;
+        _filterDrillChildren = view.DrillChildren;
+        _filterDrillOnlyNodes = view.DrillOnly;
+        _organizeColorFilter = view.Filter;
+        _organizePendingOnly = view.PendingOnly;
+        _organizeFilterSet = view.FilterSet;
+        _organizeMenuNode = _lastJumpNode = null;
+        _classifyView = view.Classification;
+        _classifyHasAiPlan = view.HasPlan;
+        _classifyBuiltForScan = view.HasPlan ? _scanGeneration : -1;
+        _classifyBuiltForDrive = view.HasPlan ? _activeDriveKey : "";
+        _classifySortActive = view.Sorted;
+        _classifyKeepHeaderVisible = view.KeepHeader;
+        _classifyRestoredFromDiskAtUtc = view.RestoredUtc;
+        _classifyAiWarning = view.Warning;
+        _classifyAnimInFlight = false;
+        _activeFlightEndTick.Clear();
+        _storageRevision++;
+        _storageTotals = view.Storage;
+        if (_storageTotals == null && view.All.Count > 0) UpdateStorageBreakdownBar();
+        OrganizeGrid.ShowRows(view.Rows);
+        if (view.Selected != null) OrganizeGrid.SelectedItem = view.Selected;
+        if (view.Offset > 0) RestoreOrganizeViewport(null, view.Offset);
+        else FindScrollViewer(OrganizeGrid)?.ScrollToTop();
+    }
+
     private void RestoreDriveFromCache(DriveScanCacheEntry entry)
     {
-        InvalidateFollowUpStages();
-        if (_agentBusy)
-            CancelQuietly(_agentCts);
-
-        _scanning = false;
-        _activeDriveKey = entry.Drive;
-        _scanGeneration++;
-        _layerGeneration++;
-
+        var view = entry.View!;
         _root = entry.Root;
         _scanQuality = entry.Quality;
         _scanUsedFallback = entry.UsedFallback;
@@ -173,188 +251,153 @@ public partial class MainWindow
         _report = entry.CleanReport;
         _layered = entry.Layered ?? CleanLayeredResult.Empty;
         _dupIncomplete = entry.DupIncomplete;
-        _cleanScopeRoot = null;
-
-        ScanProgressPanel.Visibility = Visibility.Collapsed;
-        ScanProgressBar.IsIndeterminate = false;
-        HideCleanProgress();
-
-        if (entry.OrganizeRoots is { Count: > 0 } && entry.OrganizeAll != null && entry.OrganizeByDir != null)
-        {
-            _organizeGeneration++;
-            _organizeBuiltForScan = _scanGeneration;
-            _organizeRows.Clear();
-            _organizeAll.Clear();
-            _organizeAll.AddRange(entry.OrganizeAll);
-            _organizeByDir.Clear();
-            foreach (var kv in entry.OrganizeByDir)
-                _organizeByDir[kv.Key] = kv.Value;
-            _organizeRoots.Clear();
-            _organizeRoots.AddRange(entry.OrganizeRoots);
-            _organizeEntryPoints = entry.OrganizeEntryPoints;
-            _organizeUnlistedTotal = entry.OrganizeUnlistedTotal;
-            _directFilesMaterialized.Clear();
-            if (entry.DirectFilesMaterialized != null)
-                foreach (var n in entry.DirectFilesMaterialized) _directFilesMaterialized.Add(n);
-            _filterExpandedNodes.Clear();
-            _filterDrillChildren.Clear();
-            _filterDrillOnlyNodes.Clear();
-            _organizeColorFilter = null;
-            _organizePendingOnly = false;
-            _lastJumpNode = null;
-            _organizeNote = "";
-            ShowOrganizeState(OrganizeStateKind.None);
-            RefreshOrganizeRows();
-        }
-        else
-        {
-            RebuildOrganize();
-            SaveOrganizeSnapshotInto(entry);
-        }
-
-        RestoreCachedAgentReport(entry);
-        RestoreClassifyStateFromCache(
-            entry.HasClassifyPlan,
-            entry.ClassifySortActive,
-            entry.ClassifyItems,
-            entry.ClassifyCategories,
-            entry.ClassifyCollapsedGroups);
-        if (!entry.HasClassifyPlan)
-            _ = TryRestorePersistedVirtualClassifyAsync(entry.Root, _scanGeneration, entry.Drive);
-        UpdateVolumeInfo();
-        ShowScanQuality();
-        RefreshCleanUi();
-        UpdateAiReportButton();
-        UpdateStopButton();
-        RefreshDriveCards();
-
-        bool hasSavedAi = entry.AgentReport != null || entry.HasClassifyPlan;
-        string cachedTip = hasSavedAi
-            ? $"{entry.Drive} 已恢复本次会话 AI 分析与分类结果"
-            : $"{entry.Drive} 已从缓存秒切";
-        SetStatus(cachedTip);
-        SetOrganizeNote("");
-        CloseOrganizeItemDetail();
-        AnimateSlideFadeIn(OrganizeGridHost, offsetY: 8, durationMs: 190, fromOpacity: 0.55);
-        if (OrganizeReportPanel?.Visibility != Visibility.Visible)
-            AnimateSpringPop(RadialRingCanvas, fromScale: 0.94, offsetY: 0, durationMs: 240);
-        StaggerRevealVisibleRows(OrganizeGrid);
-
-        if (entry.CleanReport == null && CleanPane != null && CleanPane.Visibility == Visibility.Visible)
-            _ = RunCleanPipelineAsync(entry.Root);
-    }
-
-    private void RestoreCachedAgentReport(DriveScanCacheEntry entry)
-    {
         _agentSession = entry.AgentSession;
         _lastAgentReport = entry.AgentReport;
-        _lastAgentError = "";
-        _agentProgressText = "";
-        _aiReportAnnotations.Clear();
-        foreach (var node in _organizeAll) node.ClearAiAnnotation();
-
-        foreach (var kv in entry.AiAnnotations)
-            _aiReportAnnotations[kv.Key] = kv.Value;
-
-        if (_lastAgentReport != null)
-        {
-            ApplyReportToOrganizeTree(_lastAgentReport);
-            ShowDockedAgentReport(_lastAgentReport);
-        }
-        else
-        {
-            if (OrganizeReportHeaderTitle != null)
-                OrganizeReportHeaderTitle.Text = Loc.AiReportTitle;
-            if (OrganizeReportExpandBtn != null)
-                OrganizeReportExpandBtn.Visibility = Visibility.Collapsed;
-            SetDockedReportVisible(false);
-            RefreshOrganizeRows();
-            RefreshDockedReportPlaceholder();
-            UpdateAiReportDockToggle();
-        }
+        _lastAgentError = _agentProgressText = "";
+        _loadingDrive = false;
+        SetTopScanBeam(false);
+        AttachDriveView(view);
+        ShowOrganizeState(view.Roots.Count == 0 ? OrganizeStateKind.Empty : OrganizeStateKind.None);
+        UpdateOrganizeHeader();
+        UpdateVolumeInfo();
+        RefreshFolderDeleteBar(animate: false);
+        ShowScanQuality();
+        if (CleanPane?.Visibility == Visibility.Visible) RefreshCleanUi();
+        else RefreshOrganizeClassifyShortcutBar();
+        UpdateAiReportButton();
+        UpdateStopButton();
+        bool showReport = view.ReportShown && entry.AgentReport != null;
+        if (showReport) ShowDockedAgentReport(entry.AgentReport!, animate: false);
+        else SetDockedReportVisible(false, animate: false);
+        SetStatus($"{entry.Drive} 已就绪");
+        if (entry.CleanReport == null && CleanPane?.Visibility == Visibility.Visible)
+            _ = RunCleanPipelineAsync(entry.Root);
     }
 
     private async Task HandleDriveSelectionChangedAsync()
     {
-        UpdateVolumeInfo();
         if (!IsUiReady) return;
-
-        string targetDrive = NormalizeDriveKey(DriveBox.SelectedItem?.ToString());
-        if (targetDrive.Length == 0 || string.Equals(targetDrive, _activeDriveKey, StringComparison.OrdinalIgnoreCase))
-            return;
-
+        string target = NormalizeDriveKey(DriveBox.SelectedItem?.ToString());
+        if (target.Length == 0 || target == _activeDriveKey) return;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        CancelQuietly(_driveSwitchCts);
+        using var request = new CancellationTokenSource();
+        _driveSwitchCts = request;
+        var ct = request.Token;
         CancelStartupChoreographyAndFlush();
-        if (_root != null)
-            SaveActiveDriveToCache();
-
-        if (_scanning)
-            CancelQuietly(_scanCts);
-
-        if (_driveCache.TryGetValue(targetDrive, out var cached))
+        if (!_loadingDrive) SaveActiveDriveToCache();
+        CancelQuietly(_scanCts);
+        CancelQuietly(_classifyCts);
+        CancelQuietly(_agentCts);
+        InvalidateFollowUpStages();
+        int generation = ++_scanGeneration;
+        _layerGeneration++;
+        _scanning = false;
+        _activeDriveKey = target;
+        _cleanScopeRoot = null;
+        ScanProgressPanel.Visibility = Visibility.Collapsed;
+        ScanProgressBar.IsIndeterminate = false;
+        HideCleanProgress();
+        CloseOrganizeItemDetail();
+        if (_scanRingActive) CompleteRadialScanGrowthImmediate();
+        if (_agentBusy) SetRadialAiRotating(false);
+        bool Current() => !ct.IsCancellationRequested && generation == _scanGeneration && target == _activeDriveKey;
+        try
         {
-            RestoreDriveFromCache(cached);
-            return;
-        }
-
-        // 若内存尚未缓存（比如用户刚开软件就立刻切到 D:），先瞬时读出上次目录快照，再后台无感校准
-        var diskRoot = await Task.Run(() => OrganizeTreeCache.TryLoad(targetDrive, out _));
-        string selectedAfterLoad = NormalizeDriveKey(DriveBox.SelectedItem?.ToString());
-        if (diskRoot != null && string.Equals(selectedAfterLoad, targetDrive, StringComparison.OrdinalIgnoreCase))
-        {
-            _activeDriveKey = targetDrive;
-            InvalidateFollowUpStages();
-            _report = null;
-            CancelAgentReport();
-            ClearCleanLayers();
-            _root = diskRoot;
-            _allFiles = new();
-            _scanQuality = null;
-            _scanGeneration++;
-            _layerGeneration++;
-            UpdateVolumeInfo();
-            await RebuildOrganizeAsync(diskRoot, _scanGeneration, preserveChecks: false, _preloadCts?.Token ?? default);
-            bool restoredClassify = await TryRestorePersistedVirtualClassifyAsync(diskRoot, _scanGeneration, targetDrive);
-            SaveActiveDriveToCache();
-            UpdateAiReportButton();
-            UpdateStopButton();
-            RefreshDriveCards();
-            SetStatus(restoredClassify
-                ? $"{targetDrive} 秒开快照并恢复彩色分类，后台静默校准中"
-                : $"{targetDrive} 秒开快照，后台静默校准中");
-            _ = RunScanCoreAsync(silentRefresh: true);
-            return;
-        }
-
-        if (_bgScanTasks.TryGetValue(targetDrive, out var bgTask))
-        {
-            _activeDriveKey = targetDrive;
-            InvalidateFollowUpStages();
-            _report = null;
-            CancelAgentReport();
-            ClearCleanLayers();
-            SetTopScanBeam(true);
-            SetStatus($"正在完成 {targetDrive} 扫描…");
-            ShowOrganizeState(OrganizeStateKind.Scanning);
-
-            var entry = await bgTask;
-            string nowSelected = NormalizeDriveKey(DriveBox.SelectedItem?.ToString());
-            if (!string.Equals(nowSelected, targetDrive, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            SetTopScanBeam(false);
-            if (entry != null && _driveCache.TryGetValue(targetDrive, out var loaded))
+            bool diskSnapshot = false;
+            _driveCache.TryGetValue(target, out var entry);
+            bool hot = entry?.View != null;
+            if (!hot)
             {
-                RestoreDriveFromCache(loaded);
-                return;
+                // 从此处到提交期间，旧盘的节点和勾选都不能通过当前盘的操作入口访问。
+                _loadingDrive = true;
+                _root = null;
+                _report = null;
+                _agentSession = null;
+                _lastAgentReport = null;
+                _scanQuality = null;
+                _allFiles = new();
+                ClearCleanLayers();
+                AttachDriveView(new DriveView { Rows = new(), All = new(), Roots = new(), ByDir = new(), EntryPoints = [] });
+                SetDockedReportVisible(false, animate: false);
+                UpdateVolumeInfo();
+                UpdateOrganizeHeader();
+                RefreshOrganizeClassifyShortcutBar();
+                RefreshFolderDeleteBar(animate: false);
+                UpdateAiReportButton();
+                UpdateStopButton();
+                SetTopScanBeam(true);
+                SetStatus($"正在加载 {target}…");
+                ShowOrganizeState(OrganizeStateKind.Scanning);
+                if (entry == null)
+                {
+                    var root = await Task.Run(() => OrganizeTreeCache.TryLoad(target, out _), ct);
+                    if (!Current()) return;
+                    if (!_driveCache.TryGetValue(target, out entry))
+                    {
+                        if (root != null)
+                        {
+                            entry = new DriveScanCacheEntry { Drive = target, Root = root };
+                            diskSnapshot = true;
+                        }
+                        else if (_bgScanTasks.TryGetValue(target, out var pending))
+                            entry = await pending.WaitAsync(ct);
+                    }
+                }
+                if (!Current()) return;
+                if (entry == null)
+                {
+                    _loadingDrive = false;
+                    SetTopScanBeam(false);
+                    RunScan();
+                    return;
+                }
+                if (entry.View == null)
+                {
+                    string signature = AiConfigSignature();
+                    var prepared = await Task.Run(() => PrepareDriveView(entry.Root, generation, signature, ct), ct);
+                    if (!Current()) return;
+                    entry.View = prepared;
+                }
+                _driveCache[target] = entry;
             }
+            double preparedMs = watch.Elapsed.TotalMilliseconds;
+            RestoreDriveFromCache(entry!);
+            double appliedMs = watch.Elapsed.TotalMilliseconds;
+            _ = TraceDriveSwitchAsync(watch, generation, hot, preparedMs, appliedMs);
+            if (!entry!.ClassificationChecked && !entry.View!.HasPlan && !_agentBusy)
+            {
+                await TryRestorePersistedVirtualClassifyAsync(entry.Root, generation, target);
+                if (!Current()) return;
+                entry.ClassificationChecked = true;
+            }
+            if (diskSnapshot && !_agentBusy && !_bgScanTasks.ContainsKey(target))
+                _ = RunScanCoreAsync(silentRefresh: true);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            AppLog.Record("Scan", ex, "drive switch");
+            _loadingDrive = false;
+            SetTopScanBeam(false);
+            ShowOrganizeState(OrganizeStateKind.Failed);
+            SetStatus(Loc.ScanFailed);
+            UpdateStopButton();
+        }
+        finally
+        {
+            if (ReferenceEquals(_driveSwitchCts, request)) _driveSwitchCts = null;
+        }
+    }
 
-        _activeDriveKey = targetDrive;
-        for (int wait = 0; wait < 40 && _scanning; wait++)
-            await Task.Delay(25);
-        if (!string.Equals(NormalizeDriveKey(DriveBox.SelectedItem?.ToString()), targetDrive, StringComparison.OrdinalIgnoreCase))
-            return;
-        RunScan();
+    private async Task TraceDriveSwitchAsync(System.Diagnostics.Stopwatch watch, int generation,
+        bool hot, double preparedMs, double appliedMs)
+    {
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+        if (generation != _scanGeneration) return;
+        double elapsedMs = watch.Elapsed.TotalMilliseconds;
+        await Task.Run(() => AppLog.Info("Perf", $"drive-switch hot={hot} prepareMs={preparedMs:0.0} applyMs={appliedMs - preparedMs:0.0} dispatcherMs={elapsedMs:0.0}"));
     }
 
     private void ShowBgPreloadBanner(string message, bool busy)
@@ -415,7 +458,7 @@ public partial class MainWindow
             return;
 
         string active = NormalizeDriveKey(_activeDriveKey.Length > 0 ? _activeDriveKey : DriveBox.SelectedItem?.ToString());
-        _driveCards.Clear();
+        int index = 0;
         foreach (var raw in drives)
         {
             string key = NormalizeDriveKey(raw);
@@ -428,33 +471,16 @@ public partial class MainWindow
             string usageSummary = key;
             double pct = 0;
 
-            try
+            if (_driveInfoMemo.TryGetValue(key, out var memo) && memo.Total > 0)
             {
-                long nowTick = Environment.TickCount64;
-                if (!_driveInfoMemo.TryGetValue(key, out var memo) || nowTick - memo.Tick > 15_000)
-                {
-                    var info = new DriveInfo(key);
-                    if (info.IsReady)
-                    {
-                        memo = (info.VolumeLabel ?? "", Math.Max(1, info.TotalSize), Math.Max(0, info.TotalFreeSpace), nowTick);
-                        _driveInfoMemo[key] = memo;
-                    }
-                }
-                if (memo.Total > 0)
-                {
-                    if (!isSystem && !string.IsNullOrWhiteSpace(memo.Label))
-                        title = memo.Label.Trim();
-                    long total = Math.Max(1, memo.Total);
-                    long free = Math.Max(0, memo.Free);
-                    long used = Math.Max(0, total - free);
-                    pct = Math.Clamp(100.0 * used / total, 0, 100);
-                    freeText = Loc.IsEn ? $"Free {FileEntry.FormatSize(free)}" : $"余 {FileEntry.FormatSize(free)}";
-                    usageSummary = $"{FileEntry.FormatSize(used)} / {FileEntry.FormatSize(total)}";
-                }
+                if (!isSystem && !string.IsNullOrWhiteSpace(memo.Label)) title = memo.Label.Trim();
+                long used = Math.Max(0, memo.Total - memo.Free);
+                pct = Math.Clamp(100.0 * used / memo.Total, 0, 100);
+                freeText = Loc.IsEn ? $"Free {FileEntry.FormatSize(memo.Free)}" : $"余 {FileEntry.FormatSize(memo.Free)}";
+                usageSummary = $"{FileEntry.FormatSize(used)} / {FileEntry.FormatSize(memo.Total)}";
             }
-            catch
-            {
-            }
+            if ((memo.Tick == 0 || Environment.TickCount64 - memo.Tick > 15_000) && _readingVolumes.Add(key))
+                _ = ReadVolumeAsync(key);
 
             bool isActive = string.Equals(key, active, StringComparison.OrdinalIgnoreCase);
             bool isPreloading = _bgScanTasks.ContainsKey(key);
@@ -465,7 +491,16 @@ public partial class MainWindow
                     ? Loc.DriveCachedTag
                     : $"{pct:0.#}%";
 
-            _driveCards.Add(new DriveCardItem
+            if (index < _driveCards.Count && _driveCards[index] is var current && current.DriveName == raw
+                && current.Title == title && current.UsageSummary == usageSummary && current.FreeText == freeText
+                && current.StatusText == statusText && current.UsagePercent == pct && current.IsCached == isCached
+                && current.IsPreloading == isPreloading && current.RescanTip == Loc.DriveRescanTip)
+            {
+                current.SetActive(isActive);
+                index++;
+                continue;
+            }
+            var card = new DriveCardItem
             {
                 DriveName = raw,
                 DriveLetter = letter,
@@ -479,8 +514,36 @@ public partial class MainWindow
                 IsCached = isCached,
                 IsPreloading = isPreloading,
                 RescanTip = Loc.DriveRescanTip,
-            });
+            };
+            if (index >= _driveCards.Count) _driveCards.Add(card);
+            else _driveCards[index] = card;
+            index++;
         }
+        while (_driveCards.Count > index) _driveCards.RemoveAt(_driveCards.Count - 1);
+    }
+
+    private readonly HashSet<string> _readingVolumes = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task ReadVolumeAsync(string key)
+    {
+        try
+        {
+            var data = await Task.Run(() =>
+            {
+                var drive = new DriveInfo(key);
+                return drive.IsReady ? (drive.VolumeLabel, Math.Max(1, drive.TotalSize), drive.TotalFreeSpace)
+                    : ("", 0L, 0L);
+            });
+            _driveInfoMemo[key] = (data.Item1, data.Item2, data.Item3, Environment.TickCount64);
+            if (key == NormalizeDriveKey(DriveBox.SelectedItem?.ToString())) UpdateVolumeInfo();
+            else RefreshDriveCards();
+        }
+        catch (Exception ex)
+        {
+            _driveInfoMemo[key] = ("", 0, 0, Environment.TickCount64);
+            AppLog.Write(new LogEntry(DateTime.UtcNow, LogLevel.Debug, "UI", "", "volume-info", ex.GetType().Name));
+        }
+        finally { _readingVolumes.Remove(key); }
     }
 
     private void DriveCardBtn_Click(object sender, RoutedEventArgs e)
@@ -656,7 +719,8 @@ public partial class MainWindow
             ct.ThrowIfCancellationRequested();
             sw.Stop();
 
-            if (_scanning && string.Equals(_activeDriveKey, driveKey, StringComparison.OrdinalIgnoreCase))
+            if (_driveCache.TryGetValue(driveKey, out var existing)) return existing;
+            if ((_scanning || _root != null) && string.Equals(_activeDriveKey, driveKey, StringComparison.OrdinalIgnoreCase))
                 return null;
 
             var entry = new DriveScanCacheEntry
@@ -726,6 +790,9 @@ public partial class MainWindow
 
     protected override void OnClosed(EventArgs e)
     {
+        CancelQuietly(_driveSwitchCts);
+        _scanGeneration++;
+        _storageRevision++;
         CancelQuietly(_scanCts);
         CancelQuietly(_analyzeCts);
         CancelQuietly(_dupCts);

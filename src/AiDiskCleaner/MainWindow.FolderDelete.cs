@@ -48,7 +48,8 @@ public partial class MainWindow
     private static List<FolderPick> PicksOf(IEnumerable<OrganizeNode> nodes)
     {
         var picks = new List<FolderPick>();
-        foreach (var n in nodes) picks.Add(new FolderPick(n.IsChecked, n.FullPath, n.Name, n.Size, n.Dir.IsDirectory));
+        foreach (var n in nodes)
+            if (n.IsChecked) picks.Add(new FolderPick(n.IsChecked, n.FullPath, n.Name, n.Size, n.Dir.IsDirectory));
         return picks;
     }
 
@@ -188,7 +189,7 @@ public partial class MainWindow
     // ==================== 底部栏刷新 ====================
 
     /// <summary>重建/展开/筛选/勾选之后都要调一次（界面在那些流程末尾调用）。</summary>
-    private void RefreshFolderDeleteBar()
+    private void RefreshFolderDeleteBar(bool animate = true)
     {
         if (OrganizeGrid == null) return;
         var selection = FolderSelectionService.Build(PicksOf(_organizeAll));
@@ -197,7 +198,7 @@ public partial class MainWindow
         FolderDelete.Refresh(selection.SelectedCount, selection.KeptCount, selection.NestedCount, selection.TotalBytes);
         UpdateRadialCenterText();
         bool hasSel = selection.SelectedCount > 0;
-        if (!_hadFolderSelection && hasSel)
+        if (animate && !_hadFolderSelection && hasSel)
             AnimateSpringPop(FolderDeleteBarCard, fromScale: 0.96, offsetY: 4, durationMs: 220);
         _hadFolderSelection = hasSel;
     }

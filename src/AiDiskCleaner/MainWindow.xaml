@@ -2368,7 +2368,7 @@
                       </DockPanel>
                     </Border>
 
-                    <DataGrid x:Name="OrganizeGrid" AutoGenerateColumns="False" CanUserSortColumns="False"
+                    <local:DriveGrid x:Name="OrganizeGrid" AutoGenerateColumns="False" CanUserSortColumns="False"
                           HeadersVisibility="None" GridLinesVisibility="Horizontal"
                           BorderThickness="0" RowHeight="NaN" MinRowHeight="46" Margin="0"
                           RowBackground="{DynamicResource Bg}" Background="{DynamicResource Bg}"
@@ -2529,21 +2529,39 @@
                             </Border>
 
                             <!-- 极简轻量可折叠分组小标题（点击整行可折叠/展开该色组） -->
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
-                                        Background="Transparent" Cursor="Hand"
-                                        Visibility="{Binding IsClassifyGroupHeader, Converter={StaticResource BoolToVisible}}">
-                              <Path Data="{Binding ClassifyGroupCollapseGlyphKey, Converter={StaticResource IconKey}}"
-                                    Width="9" Height="9" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
-                                    Fill="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
-                              <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold"
-                                         Foreground="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}" VerticalAlignment="Center"/>
-                              <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                              <TextBlock Text="{Binding ClassifyGroupCountText}" FontSize="11.5"
-                                         Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                              <TextBlock Text="{Binding ClassifyGroupTarget}" FontSize="11" Margin="8,0,0,0"
-                                         FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextDim}"
-                                         VerticalAlignment="Center"/>
-                            </StackPanel>
+                            <ContentControl Grid.Column="1" Focusable="False" IsTabStop="False">
+                              <ContentControl.Style>
+                                <Style TargetType="ContentControl">
+                                  <Setter Property="Visibility" Value="Collapsed"/>
+                                  <Setter Property="Template" Value="{x:Null}"/>
+                                  <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsClassifyGroupHeader}" Value="True">
+                                      <Setter Property="Visibility" Value="Visible"/>
+                                      <Setter Property="Template">
+                                        <Setter.Value>
+                                          <ControlTemplate TargetType="ContentControl">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                                        Background="Transparent" Cursor="Hand">
+                                              <Path Data="{Binding ClassifyGroupCollapseGlyphKey, Converter={StaticResource IconKey}}"
+                                                    Width="9" Height="9" Stretch="Uniform" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                    Fill="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}"/>
+                                              <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold"
+                                                         Foreground="{Binding ClassifyAccentHex, Converter={StaticResource HexBrush}}" VerticalAlignment="Center"/>
+                                              <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                              <TextBlock Text="{Binding ClassifyGroupCountText}" FontSize="11.5"
+                                                         Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                              <TextBlock Text="{Binding ClassifyGroupTarget}" FontSize="11" Margin="8,0,0,0"
+                                                         FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextDim}"
+                                                         VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                          </ControlTemplate>
+                                        </Setter.Value>
+                                      </Setter>
+                                    </DataTrigger>
+                                  </Style.Triggers>
+                                </Style>
+                              </ContentControl.Style>
+                            </ContentControl>
 
                             <!-- 普通目录行标题（树缩进 + 图标 + 名称 + 路径线索） -->
                             <Grid Grid.Column="1" VerticalAlignment="Center"
@@ -2738,44 +2756,80 @@
                               </Grid>
                               <TextBlock Text="{Binding PurposeDetail}" Visibility="Collapsed"/>
                               <TextBlock Text="{Binding AiSummaryText}" Visibility="Collapsed"/>
-                              <Border Margin="0,8,0,2" Padding="10,8" CornerRadius="8"
-                                      Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                                      Visibility="{Binding IsDetailOpen, Converter={StaticResource BoolToVisible}}">
-                                <TextBlock Text="{Binding DetailText}" FontSize="11" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource TextDim}"/>
-                              </Border>
-                              <Border Margin="0,8,0,2" Padding="10,8" CornerRadius="8"
-                                      Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                                      Visibility="{Binding IsFilesOpen, Converter={StaticResource BoolToVisible}}">
-                                <StackPanel>
-                                  <TextBlock Text="{Binding FilesNote}" FontSize="11" TextWrapping="Wrap"
-                                             Foreground="{DynamicResource TextDim}"/>
-                                  <ItemsControl ItemsSource="{Binding VisibleFiles}" Margin="0,4,0,0">
-                                    <ItemsControl.ItemTemplate>
-                                      <DataTemplate>
-                                        <Grid Height="22">
-                                          <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                          </Grid.ColumnDefinitions>
-                                          <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="11"
-                                                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                     ToolTip="{Binding Hint}"
-                                                     Foreground="{DynamicResource Text}"/>
-                                          <TextBlock Grid.Column="1" Text="{Binding ModifiedText}" FontSize="10"
-                                                     Margin="0,0,10,0" MinWidth="98" TextAlignment="Right"
-                                                     VerticalAlignment="Center"
-                                                     Foreground="{DynamicResource TextMuted}"/>
-                                          <TextBlock Grid.Column="2" Text="{Binding SizeText}" FontSize="10.5"
-                                                     MinWidth="70" TextAlignment="Right" VerticalAlignment="Center"
-                                                     Foreground="{DynamicResource AccentDim}"/>
-                                        </Grid>
-                                      </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                  </ItemsControl>
-                                </StackPanel>
-                              </Border>
+                              <ContentControl Focusable="False" IsTabStop="False">
+                                <ContentControl.Style>
+                                  <Style TargetType="ContentControl">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Setter Property="Template" Value="{x:Null}"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsDetailOpen}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Setter Property="Template">
+                                          <Setter.Value>
+                                            <ControlTemplate TargetType="ContentControl">
+                                              <Border Margin="0,8,0,2" Padding="10,8" CornerRadius="8"
+                                                      Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1">
+                                                <TextBlock Text="{Binding DetailText}" FontSize="11" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource TextDim}"/>
+                                              </Border>
+                                            </ControlTemplate>
+                                          </Setter.Value>
+                                        </Setter>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </ContentControl.Style>
+                              </ContentControl>
+                              <ContentControl Focusable="False" IsTabStop="False">
+                                <ContentControl.Style>
+                                  <Style TargetType="ContentControl">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Setter Property="Template" Value="{x:Null}"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsFilesOpen}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Setter Property="Template">
+                                          <Setter.Value>
+                                            <ControlTemplate TargetType="ContentControl">
+                                              <Border Margin="0,8,0,2" Padding="10,8" CornerRadius="8"
+                                                      Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}" BorderThickness="1">
+                                                <StackPanel>
+                                                  <TextBlock Text="{Binding FilesNote}" FontSize="11" TextWrapping="Wrap"
+                                                             Foreground="{DynamicResource TextDim}"/>
+                                                  <ItemsControl ItemsSource="{Binding VisibleFiles}" Margin="0,4,0,0">
+                                                    <ItemsControl.ItemTemplate>
+                                                      <DataTemplate>
+                                                        <Grid Height="22">
+                                                          <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                          </Grid.ColumnDefinitions>
+                                                          <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="11"
+                                                                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                                     ToolTip="{Binding Hint}"
+                                                                     Foreground="{DynamicResource Text}"/>
+                                                          <TextBlock Grid.Column="1" Text="{Binding ModifiedText}" FontSize="10"
+                                                                     Margin="0,0,10,0" MinWidth="98" TextAlignment="Right"
+                                                                     VerticalAlignment="Center"
+                                                                     Foreground="{DynamicResource TextMuted}"/>
+                                                          <TextBlock Grid.Column="2" Text="{Binding SizeText}" FontSize="10.5"
+                                                                     MinWidth="70" TextAlignment="Right" VerticalAlignment="Center"
+                                                                     Foreground="{DynamicResource AccentDim}"/>
+                                                        </Grid>
+                                                      </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                  </ItemsControl>
+                                                </StackPanel>
+                                              </Border>
+                                            </ControlTemplate>
+                                          </Setter.Value>
+                                        </Setter>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </ContentControl.Style>
+                              </ContentControl>
                             </StackPanel>
                           </Grid>
                         </DataTemplate>
@@ -2811,7 +2865,7 @@
                     </DataGridTemplateColumn>
 
                   </DataGrid.Columns>
-                </DataGrid>
+                    </local:DriveGrid>
                   </DockPanel>
                 </Grid>
               </Border>

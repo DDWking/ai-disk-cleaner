@@ -76,6 +76,7 @@ public partial class MainWindow
         UpdateAiReportButton();
         SetOrganizeNote(Loc.AiReportBusy);
         if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+        int generation = _scanGeneration;
         var sw = Stopwatch.StartNew();
         try
         {
@@ -136,6 +137,7 @@ public partial class MainWindow
             });
             var progress = new Progress<AgentReportProgress>(p =>
             {
+                if (generation != _scanGeneration || !ReferenceEquals(_agentCts, cts) || cts.IsCancellationRequested) return;
                 string step = !string.IsNullOrWhiteSpace(p.Message)
                     ? p.Message
                     : (p.Total > 0 ? Loc.AiReportProgress(Math.Min(p.Completed, p.Total), p.Total) : Loc.AiReportBusy);
@@ -202,10 +204,11 @@ public partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            SetOrganizeNote(Loc.AiReportNeedScan);
+            if (generation == _scanGeneration) SetOrganizeNote(Loc.AiReportNeedScan);
         }
         catch (Exception ex)
         {
+            if (generation != _scanGeneration) return;
             string errText = AppError.From(ex, "ai-report").UserMessage;
             ShowDockedAgentError(errText, ChatErrorKind.Unknown);
             SetOrganizeNote(Loc.AiReportFailed(errText));
@@ -216,10 +219,10 @@ public partial class MainWindow
             _agentBusy = false;
             _agentCts = null;
             _agentProgressText = "";
-            SetRadialAiRotating(false);
+            if (generation == _scanGeneration) SetRadialAiRotating(false);
             if (AiReportBtnText != null) AiReportBtnText.Text = Loc.AiReportBtn;
             UpdateAiReportButton();
-            if (_lastAgentReport == null) RefreshDockedReportPlaceholder();
+            if (generation == _scanGeneration && _lastAgentReport == null) RefreshDockedReportPlaceholder();
         }
     }
 
@@ -360,7 +363,7 @@ public partial class MainWindow
     }
 
     /// <summary>AI 分析完成后，在左侧主栏丝滑展示清理建议报告（替代圆环舞台，右侧始终保持宽敞双栏）。</summary>
-    private void ShowDockedAgentReport(AgentReport report)
+    private void ShowDockedAgentReport(AgentReport report, bool animate = true)
     {
         _lastAgentReport = report;
         if (OrganizeReportHeaderTitle != null)
@@ -378,10 +381,10 @@ public partial class MainWindow
         _dockedReportRenderedFor = null;
         if (OrganizeReportContent != null)
         {
-            PopulateReportPanel(OrganizeReportContent, report, isDocked: true);
+            PopulateReportPanel(OrganizeReportContent, report, isDocked: true, animate: animate);
             _dockedReportRenderedFor = report;
         }
-        SetDockedReportVisible(true);
+        SetDockedReportVisible(true, animate);
         UpdateAiReportDockToggle();
     }
 
@@ -660,7 +663,7 @@ public partial class MainWindow
         OrganizeReportContent.Children.Add(stack);
     }
 
-    private void SetDockedReportVisible(bool visible)
+    private void SetDockedReportVisible(bool visible, bool animate = true)
     {
         if (OrganizeReportPanel == null) return;
 
@@ -678,7 +681,7 @@ public partial class MainWindow
             }
 
             OrganizeReportPanel.Visibility = Visibility.Visible;
-            if (wasHidden && CanAnimate)
+            if (animate && wasHidden && CanAnimate)
             {
                 // 左侧圆环舞台轻柔上浮淡出，AI 清理报告面板从下方丝滑滑入接管左侧栏
                 if (RadialRingStageContainer != null && RadialRingStageContainer.Visibility == Visibility.Visible)
@@ -735,7 +738,7 @@ public partial class MainWindow
                 }
                 RadialRingStageContainer.Visibility = Visibility.Visible;
                 RadialRingStageContainer.Opacity = 1.0;
-                if (wasReportVisible && CanAnimate)
+                if (animate && wasReportVisible && CanAnimate)
                     AnimateSlideFadeIn(RadialRingStageContainer, offsetX: 0, offsetY: -12, durationMs: 280, fromOpacity: 0.0);
             }
         }

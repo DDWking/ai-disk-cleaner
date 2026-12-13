@@ -35,20 +35,34 @@ public partial class MainWindow
 
     private static readonly ConcurrentDictionary<string, Brush> _opaqueSlideBrushCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly List<ClassifyItem> _classifyAllItems = new();
+    // 分组行、索引和原始顺序必须随同一块盘的目录节点一起切换。
+    private sealed class ClassifyView
+    {
+        public readonly List<ClassifyItem> AllItems = new();
+        public readonly Dictionary<string, ClassifyItem> ItemsById = new(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, OrganizeNode> NodesByItemId = new(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, OrganizeNode> ParentAnchorByItemId = new(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, OrganizeNode> GroupHeaders = new(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> CollapsedGroups = new(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> SettledIds = new(StringComparer.OrdinalIgnoreCase);
+        public readonly List<OrganizeNode> OriginalOrder = new();
+        public readonly List<OrganizeNode> ExtraKeepNodes = new();
+        public List<ClassifyCategoryRule> CachedCats = new();
+    }
+
+    private ClassifyView _classifyView = new();
+    private List<ClassifyItem> _classifyAllItems => _classifyView.AllItems;
+    private Dictionary<string, ClassifyItem> _classifyItemsById => _classifyView.ItemsById;
+    private Dictionary<string, OrganizeNode> _classifyNodesByItemId => _classifyView.NodesByItemId;
+    private Dictionary<string, OrganizeNode> _classifyParentAnchorByItemId => _classifyView.ParentAnchorByItemId;
+    private Dictionary<string, OrganizeNode> _classifyGroupHeaders => _classifyView.GroupHeaders;
+    private HashSet<string> _classifyCollapsedGroups => _classifyView.CollapsedGroups;
+    private HashSet<string> _classifySettledIds => _classifyView.SettledIds;
+    private List<OrganizeNode> _classifyOriginalOrder => _classifyView.OriginalOrder;
+    private List<OrganizeNode> _classifyExtraKeepNodes => _classifyView.ExtraKeepNodes;
+    private List<ClassifyCategoryRule> _classifyCachedCats { get => _classifyView.CachedCats; set => _classifyView.CachedCats = value; }
     private readonly FolderClassificationService _classifyService = new();
-
-    private readonly Dictionary<string, ClassifyItem> _classifyItemsById = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, OrganizeNode> _classifyNodesByItemId = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, OrganizeNode> _classifyParentAnchorByItemId = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, OrganizeNode> _classifyGroupHeaders = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _classifyCollapsedGroups = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _classifySettledIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<OrganizeNode> _classifyOriginalOrder = new();
-    private readonly List<OrganizeNode> _classifyExtraKeepNodes = new();
     private readonly Dictionary<OrganizeNode, long> _activeFlightEndTick = new(ReferenceEqualityComparer.Instance);
-
-    private List<ClassifyCategoryRule> _classifyCachedCats = new();
 
     private CancellationTokenSource? _classifyCts;
     private bool _classifySortActive;
@@ -246,6 +260,7 @@ public partial class MainWindow
                 fullPaths,
                 progress: new Progress<ClassifyProgress>(p =>
                 {
+                    if (sortCts.IsCancellationRequested || !ReferenceEquals(_classifyCts, sortCts)) return;
                     if (OrganizeClassifyBarText != null && p.Phase == "calling")
                     {
                         OrganizeClassifyBarText.Foreground = ThemeService.Brush("TextDim");
@@ -256,6 +271,7 @@ public partial class MainWindow
                 ct: sortCts.Token,
                 onBatchReady: async slice =>
                 {
+                    sortCts.Token.ThrowIfCancellationRequested();
                     foreach (var settled in slice.Where(x => _classifySettledIds.Contains(x.Id)))
                     {
                         if (_classifyNodesByItemId.TryGetValue(settled.Id, out var sNode))
@@ -287,8 +303,10 @@ public partial class MainWindow
                         await RelayGlideMovableItemsAsync(
                             batchMovables, animate: CanAnimate, relayMs: 360, glideMs: 1200, sortCts.Token);
                     }
+                    sortCts.Token.ThrowIfCancellationRequested();
                     RefreshOrganizeClassifyShortcutBar(isSortingNow: true);
                 });
+            sortCts.Token.ThrowIfCancellationRequested();
 
             // 补齐任何尚未起飞的已归类目录，确保 100% 飞入对应色组
             var remainingMovables = built
@@ -302,6 +320,7 @@ public partial class MainWindow
 
             await WaitForActiveFlightsAsync(sortCts.Token);
             await RevealKeepSectionHeaderSmoothAsync(animate: CanAnimate, sortCts.Token);
+            sortCts.Token.ThrowIfCancellationRequested();
 
             string driveRoot = CurrentClassifyDriveRoot();
             if (!aiRes.Ok && !string.IsNullOrWhiteSpace(aiRes.Error))
@@ -1421,20 +1440,6 @@ public partial class MainWindow
         ExitClassifySortMode(clearState: true);
     }
 
-    private (bool HasPlan, bool SortActive, List<ClassifyItem> Items, List<ClassifyCategoryRule> Categories, HashSet<string> CollapsedGroups) CaptureClassifyStateForCache()
-    {
-        bool hasPlan = _classifyHasAiPlan && _classifyBuiltForScan == _scanGeneration && _classifyAllItems.Count > 0;
-        if (!hasPlan)
-            return (false, false, new List<ClassifyItem>(), new List<ClassifyCategoryRule>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-
-        return (
-            true,
-            _classifySortActive,
-            new List<ClassifyItem>(_classifyAllItems),
-            new List<ClassifyCategoryRule>(_classifyCachedCats),
-            new HashSet<string>(_classifyCollapsedGroups, StringComparer.OrdinalIgnoreCase));
-    }
-
     private void ApplyInstantColorGroupLayout()
     {
         RefreshClassifyCategoryMemo();
@@ -1451,43 +1456,6 @@ public partial class MainWindow
         var desired = BuildInPlaceProgressiveOrder(includeKeepHeader: true);
         ApplyMinimalCollectionDiff(_organizeRows, desired);
         RefreshAllSortHeaderNodes();
-    }
-
-    private void RestoreClassifyStateFromCache(
-        bool hasPlan,
-        bool sortActive,
-        List<ClassifyItem> items,
-        List<ClassifyCategoryRule> categories,
-        HashSet<string>? collapsedGroups = null)
-    {
-        CancelQuietly(_classifyCts);
-        ExitClassifySortMode(clearState: false);
-        _classifyCollapsedGroups.Clear();
-        if (collapsedGroups != null)
-        {
-            foreach (var g in collapsedGroups)
-                _classifyCollapsedGroups.Add(g);
-        }
-
-        if (!hasPlan || items == null || items.Count == 0)
-        {
-            ExitClassifySortMode(clearState: true);
-            return;
-        }
-
-        _classifyCachedCats = categories != null && categories.Count > 0
-            ? new List<ClassifyCategoryRule>(categories)
-            : App.Settings.EffectiveClassifyCategories();
-
-        ReplaceClassifyItems(new List<ClassifyItem>(items));
-        _classifyHasAiPlan = true;
-        _classifyBuiltForScan = _scanGeneration;
-        _classifyBuiltForDrive = CurrentClassifyDriveRoot();
-
-        if (sortActive)
-            ApplyInstantColorGroupLayout();
-
-        RefreshOrganizeClassifyShortcutBar(isSortingNow: false);
     }
 
     private void RefreshOrganizeClassifyShortcutBar(bool isSortingNow = false)

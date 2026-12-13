@@ -187,7 +187,7 @@ public partial class MainWindow : Window
     // 协调模块：窗口只管 UI 绑定和事件转发，流程都在这些类里（可独立测试）
     private readonly CleanupWorkflowService _cleanupWorkflow;
     private readonly DeletionCoordinator _deleteCoordinator = new();
-    private FileEntry _root = null!;
+    private FileEntry? _root;
     private List<FileEntry> _allFiles = new(); // 缓存：根目录下所有文件（避免重复递归收集）
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _analyzeCts;
@@ -289,7 +289,7 @@ public partial class MainWindow : Window
     void Window_Loaded(object sender, RoutedEventArgs e)
     {
         UpdateAdminStatusChip();
-        if (!_scanning && _root == null)
+        if (!_scanning && !_loadingDrive && _root == null)
             _ = StartZeroFeelStartupAsync();
     }
 
@@ -416,6 +416,7 @@ public partial class MainWindow : Window
                     return;
 
                 bool restoredClassify = await TryRestorePersistedVirtualClassifyAsync(cachedRoot, gen, key);
+                if (ct.IsCancellationRequested || gen != _scanGeneration) return;
                 UpdateAiReportButton();
                 RefreshDockedReportPlaceholder();
                 SaveActiveDriveToCache();
@@ -443,7 +444,7 @@ public partial class MainWindow : Window
 
         // 无本地快照（首次打开）：平滑转入真实扫盘，保留机甲装配按钮待扫完弹出
         RestoreMechaAssemblyVisualsImmediate();
-        if (!_scanning && _root == null)
+        if (!ct.IsCancellationRequested && !_scanning && !_loadingDrive && _root == null)
             RunScan();
     }
 
@@ -758,7 +759,7 @@ public partial class MainWindow : Window
         StopButton.Visibility = canStop ? Visibility.Visible : Visibility.Collapsed;
         StopButton.IsEnabled = _work.CanStop;
         StopButton.Content = _work.CancelRequested && canStop ? Loc.Canceling : Loc.Stop;
-        ScanButton.IsEnabled = !_scanning;
+        ScanButton.IsEnabled = !_scanning && !_loadingDrive;
     }
 
     private void Work_Changed(object? sender, EventArgs e)
@@ -775,7 +776,7 @@ public partial class MainWindow : Window
 
     private async Task RunScanCoreAsync(bool silentRefresh)
     {
-        if (_scanning || DriveBox.SelectedItem == null) return;
+        if (_scanning || _loadingDrive || DriveBox.SelectedItem == null) return;
         _scanning = true;
         InvalidateFollowUpStages();
         _work.ResetCancel();
@@ -837,6 +838,7 @@ public partial class MainWindow : Window
 
         var progress = new Progress<ScanProgress>(p =>
         {
+            if (myGeneration != _scanGeneration || ct.IsCancellationRequested || !_scanning) return;
             long now = Environment.TickCount64;
             if (now - lastProgressTick < 80 && p.Percent < 95)
                 return;
@@ -877,19 +879,20 @@ public partial class MainWindow : Window
             _activeDriveKey = NormalizeDriveKey(drive);
             var outcome = await _cleanupWorkflow.ScanAsync(drive, progress, ct, reason =>
             {
+                if (myGeneration != _scanGeneration || ct.IsCancellationRequested) return;
                 _scanUsedFallback = true;
                 _scanFallbackReason = reason;
                 SetStatus(Loc.MftFallbackStarting(reason));
             });
-            _scanUsedFallback = outcome.UsedFallback;
-            _scanFallbackReason = outcome.FallbackReason;
-            _scanQuality = outcome.Quality;
             if (myGeneration != _scanGeneration)
             {
                 AppLog.Info("Scan", $"dropping stale scan result gen={myGeneration} current={_scanGeneration}");
                 return;
             }
 
+            _scanUsedFallback = outcome.UsedFallback;
+            _scanFallbackReason = outcome.FallbackReason;
+            _scanQuality = outcome.Quality;
             if (silentRefresh) SetTopScanBeam(true, 96);
             var scrollPos = silentRefresh ? (FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0) : 0;
 
@@ -902,9 +905,9 @@ public partial class MainWindow : Window
                 return;
             }
 
-            _root = outcome.Root;
             if (!silentRefresh)
             {
+                _root = outcome.Root;
                 await RebuildOrganizeWithScanChoreographyAsync(
                     outcome.Root, myGeneration, scanChoreoWatch,
                     ringGrowMs: 5200, alreadyChoreographedRing: false,
@@ -912,9 +915,10 @@ public partial class MainWindow : Window
             }
             else
             {
-                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: true, ct);
+                await RebuildOrganizeAsync(outcome.Root, myGeneration, preserveChecks: true, ct, replaceRoot: true);
             }
 
+            if (myGeneration != _scanGeneration || ct.IsCancellationRequested || !ReferenceEquals(_root, outcome.Root)) return;
             if (silentRefresh && scrollPos > 0)
                 FindScrollViewer(OrganizeGrid)?.ScrollToVerticalOffset(scrollPos);
 
@@ -928,6 +932,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
+            if (myGeneration != _scanGeneration) return;
             SetTopScanBeam(false);
             CompleteRadialScanGrowth();
             HideCleanProgress();
@@ -938,6 +943,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (myGeneration != _scanGeneration) return;
             SetTopScanBeam(false);
             CompleteRadialScanGrowth();
             HideCleanProgress();
@@ -952,12 +958,15 @@ public partial class MainWindow : Window
         }
         finally
         {
-            _scanning = false;
-            CompleteRadialScanGrowth();
-            UpdateAiReportButton();
-            UpdateStopButton();
-            ScanProgressPanel.Visibility = Visibility.Collapsed;
-            ScanProgressBar.IsIndeterminate = false;
+            if (myGeneration == _scanGeneration)
+            {
+                _scanning = false;
+                CompleteRadialScanGrowth();
+                UpdateAiReportButton();
+                UpdateStopButton();
+                ScanProgressPanel.Visibility = Visibility.Collapsed;
+                ScanProgressBar.IsIndeterminate = false;
+            }
         }
     }
 
@@ -971,10 +980,12 @@ public partial class MainWindow : Window
     private async Task FinishScanAsync(FileEntry root)
     {
         var perf = new PerfTrace("finish-scan");
+        int generation = _scanGeneration;
         await Task.Yield();
-        _root = root;
+        if (generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
         if (_organizeBuiltForScan != _scanGeneration)
             await RebuildOrganizeAsync(root, _scanGeneration, preserveChecks: true, _preloadCts?.Token ?? default);
+        if (generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
         UpdateAiReportButton();
         RefreshDockedReportPlaceholder();
         if (!_agentBusy && !_classifySortActive && !_classifyHasAiPlan)
@@ -1270,35 +1281,16 @@ public partial class MainWindow : Window
 
     private void UpdateVolumeInfo()
     {
-        try
-        {
-            if (DriveBox.SelectedItem is not string name) return;
-            var d = new DriveInfo(name);
-            if (!d.IsReady) return;
-            _volumeTotal = d.TotalSize;
-            _volumeUsed = d.TotalSize - d.TotalFreeSpace;
-            long used = _volumeUsed;
-            double pct = d.TotalSize > 0 ? 100.0 * used / d.TotalSize : 0;
-
-            string letter = name.TrimEnd('\\');
-            if (TitleDriveSub != null) TitleDriveSub.Text = " · " + letter;
-            if (VolumeText != null)
-            {
-                VolumeText.Text = Loc.Volume(
-                    FileEntry.FormatSize(d.TotalSize),
-                    FileEntry.FormatSize(used),
-                    pct,
-                    FileEntry.FormatSize(d.TotalFreeSpace));
-            }
-            RefreshDriveCards();
-            UpdateStorageBreakdownBar();
-        }
-        catch (Exception ex)
-        {
-            // 拿不到卷信息（盘被拔了 / 没权限）：顶部空间显示留空，不弹错误。
-            AppLog.Write(new LogEntry(DateTime.UtcNow, LogLevel.Debug, "UI", "", "volume-info",
-                ex.GetType().Name));
-        }
+        if (DriveBox.SelectedItem is not string name) return;
+        _driveInfoMemo.TryGetValue(NormalizeDriveKey(name), out var info);
+        _volumeTotal = info.Total;
+        _volumeUsed = Math.Max(0, info.Total - info.Free);
+        if (TitleDriveSub != null) TitleDriveSub.Text = " · " + name.TrimEnd(Path.DirectorySeparatorChar);
+        if (VolumeText != null)
+            VolumeText.Text = info.Total == 0 ? "" : Loc.Volume(FileEntry.FormatSize(info.Total),
+                FileEntry.FormatSize(_volumeUsed), 100.0 * _volumeUsed / info.Total, FileEntry.FormatSize(info.Free));
+        RefreshDriveCards();
+        RenderStorageBreakdown();
     }
 
     private void MinButton_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

@@ -29,16 +29,16 @@ namespace AiDiskCleaner;
 public partial class MainWindow
 {
     /// <summary>列表数据源（扁平：展开时把子对象插到父对象后面）。</summary>
-    private readonly ObservableCollection<OrganizeNode> _organizeRows = new();
+    private ObservableCollection<OrganizeNode> _organizeRows = new();
 
     /// <summary>所有已经材料化出来的对象（自动识别的范围就是它）。</summary>
-    private readonly List<OrganizeNode> _organizeAll = new();
+    private List<OrganizeNode> _organizeAll = new();
 
     /// <summary>按真实目录索引，保证同一个目录只有一个对象（不重复建节点）。</summary>
-    private readonly Dictionary<FileEntry, OrganizeNode> _organizeByDir = new();
+    private Dictionary<FileEntry, OrganizeNode> _organizeByDir = new();
 
     /// <summary>顶层对象（扁平顺序从这里出发）。</summary>
-    private readonly List<OrganizeNode> _organizeRoots = new();
+    private List<OrganizeNode> _organizeRoots = new();
 
     /// <summary>系统解析出来的识别入口（一次解析，批量识别复用，不再逐行碰磁盘）。</summary>
     private IReadOnlyList<string> _organizeEntryPoints = Array.Empty<string>();
@@ -71,20 +71,20 @@ public partial class MainWindow
     private OrganizeNode? _lastJumpNode;
 
     /// <summary>按规范化完整路径索引的 AI 报告标色与摘要，供延迟材料化的节点自动同步。</summary>
-    private readonly Dictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)> _aiReportAnnotations
+    private Dictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)> _aiReportAnnotations
         = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>已把直接子文件材料化进展开列表的目录节点，避免重复添加。</summary>
-    private readonly HashSet<OrganizeNode> _directFilesMaterialized = new();
+    private HashSet<OrganizeNode> _directFilesMaterialized = new();
 
     /// <summary>在颜色筛选平铺视图中被用户点开的节点（切换筛选即清空）。</summary>
-    private readonly HashSet<OrganizeNode> _filterExpandedNodes = new();
+    private HashSet<OrganizeNode> _filterExpandedNodes = new();
 
     /// <summary>筛选视图下按父节点缓存的实际直属子项（不跳过系统入口节点，避免点进容器没头）。</summary>
-    private readonly Dictionary<OrganizeNode, List<OrganizeNode>> _filterDrillChildren = new();
+    private Dictionary<OrganizeNode, List<OrganizeNode>> _filterDrillChildren = new();
 
     /// <summary>仅因在筛选模式逐级点开才临时创建的深层节点；禁止在刷新筛选列表时反向挤掉原有顶层大文件夹。</summary>
-    private readonly HashSet<OrganizeNode> _filterDrillOnlyNodes = new();
+    private HashSet<OrganizeNode> _filterDrillOnlyNodes = new();
 
     private const int MaxDirectFilesPerFolder = 400;
 
@@ -162,8 +162,11 @@ public partial class MainWindow
     }
 
     private BuiltOrganizeSnapshot BuildOrganizeSnapshotCore(
-        FileEntry root, int nodeGen, string aiSig, HashSet<string>? preserveCheckedPaths)
+        FileEntry root, int nodeGen, string aiSig, HashSet<string>? preserveCheckedPaths,
+        IReadOnlyDictionary<string, (FolderColorTone Tone, string Badge, string Summary, string Brief)>? annotations,
+        CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var rs = FolderOrganize.BuildRoots(root);
         var entryPoints = rs.EntryPoints;
         var roots = new List<OrganizeNode>();
@@ -181,6 +184,7 @@ public partial class MainWindow
 
         OrganizeNode CreateNode(FileEntry dir, int depth, OrganizeLevelPolicy policy)
         {
+            ct.ThrowIfCancellationRequested();
             if (byDir.TryGetValue(dir, out var existing)) return existing;
 
             var (tailDir, chainName, chainDirs) = ResolveSingleChildChainCore(dir, byDir, entryPoints);
@@ -204,8 +208,8 @@ public partial class MainWindow
             node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
             all.Add(node);
             LocalRecognizeCore(node, entryPoints, aiSig);
-            if (_aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
-                || _aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(tailDir.FullPath), out ann))
+            if (annotations != null && (annotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
+                || annotations.TryGetValue(CleanListSnapshot.NormPath(tailDir.FullPath), out ann)))
                 node.ApplyAiAnnotation(ann.Tone, ann.Badge, ann.Summary, ann.Brief);
 
             if (preserveCheckedPaths != null && !node.IsSelectionProtected
@@ -372,7 +376,7 @@ public partial class MainWindow
             {
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 outerCt.ThrowIfCancellationRequested();
-                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, null);
+                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, null, null, outerCt);
             }
             finally
             {
@@ -587,7 +591,7 @@ public partial class MainWindow
         try { _folderPurpose.ResetForScan(); } catch (Exception ex) { AppLog.Record("Organize", ex, "reset purpose for scan"); }
     }
 
-    private async Task RebuildOrganizeAsync(FileEntry root, int expectedScanGen, bool preserveChecks, CancellationToken ct)
+    private async Task RebuildOrganizeAsync(FileEntry root, int expectedScanGen, bool preserveChecks, CancellationToken ct, bool replaceRoot = false)
     {
         if (OrganizeGrid == null || root == null) return;
         ResetPurposeForNewScan();
@@ -623,6 +627,8 @@ public partial class MainWindow
 
         int nodeGen = expectedScanGen;
         string aiSig = AiConfigSignature();
+        var annotations = _aiReportAnnotations.Count == 0 ? null : new Dictionary<string,
+            (FolderColorTone, string, string, string)>(_aiReportAnnotations, StringComparer.OrdinalIgnoreCase);
         var snap = await Task.Run(() =>
         {
             var prevPrio = Thread.CurrentThread.Priority;
@@ -630,7 +636,7 @@ public partial class MainWindow
             {
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                 ct.ThrowIfCancellationRequested();
-                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, prevChecked);
+                return BuildOrganizeSnapshotCore(root, nodeGen, aiSig, prevChecked, annotations, ct);
             }
             finally
             {
@@ -638,9 +644,10 @@ public partial class MainWindow
             }
         }, ct);
 
-        if (ct.IsCancellationRequested || expectedScanGen != _scanGeneration || !ReferenceEquals(_root, root))
+        if (ct.IsCancellationRequested || expectedScanGen != _scanGeneration || (!replaceRoot && !ReferenceEquals(_root, root)))
             return;
 
+        if (replaceRoot) _root = root;
         CommitOrganizeSnapshot(snap, expectedScanGen, resetFilter: !preserveChecks, animateReveal: !preserveChecks);
         if (preserveChecks)
         {
@@ -806,7 +813,7 @@ public partial class MainWindow
 
         try
         {
-            var snap = BuildOrganizeSnapshotCore(_root, NodeGeneration, AiConfigSignature(), null);
+            var snap = BuildOrganizeSnapshotCore(_root, NodeGeneration, AiConfigSignature(), null, _aiReportAnnotations);
             CommitOrganizeSnapshot(snap, _scanGeneration, resetFilter: true, animateReveal: true);
             AppLog.Info("Organize", $"op=build roots={_organizeRoots.Count} objects={_organizeAll.Count} "
                 + $"rows={_organizeRows.Count} entries={_organizeEntryPoints.Count} skipped={snap.Skipped} "
@@ -1268,9 +1275,10 @@ public partial class MainWindow
         if (scrollOffset <= 0) return;
         var sv = FindScrollViewer(OrganizeGrid);
         sv?.ScrollToVerticalOffset(scrollOffset);
+        int generation = _organizeGeneration;
         OrganizeGrid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
         {
-            if (OrganizeGrid == null) return;
+            if (OrganizeGrid == null || generation != _organizeGeneration) return;
             var laterSv = FindScrollViewer(OrganizeGrid);
             if (laterSv != null && Math.Abs(laterSv.VerticalOffset - scrollOffset) > 1.0)
                 laterSv.ScrollToVerticalOffset(Math.Min(scrollOffset, laterSv.ScrollableHeight));
@@ -1287,16 +1295,33 @@ public partial class MainWindow
         UpdateStorageBreakdownBar();
     }
 
-    private static List<OrganizeNode> DedupTopLevelByAncestor(IEnumerable<OrganizeNode> source)
+    private readonly record struct StorageItem(string FullPath, long Size, FolderColorTone Tone, bool Annotated);
+    private readonly record struct StorageTotals(long Green, long Yellow);
+    private StorageTotals? _storageTotals;
+    private int _storageRevision;
+
+    // 后台只读值快照，不枚举 UI 正在修改的目录集合。
+    private static StorageItem[] SnapshotStorage(List<OrganizeNode> nodes)
+    {
+        var result = new StorageItem[nodes.Count];
+        for (int i = 0; i < result.Length; i++)
+        {
+            var node = nodes[i];
+            result[i] = new(node.FullPath, node.Size, node.ColorTone, node.IsAiAnnotated);
+        }
+        return result;
+    }
+
+    private static List<StorageItem> DedupTopLevelByAncestor(IEnumerable<StorageItem> source)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var candidates = new List<OrganizeNode>();
+        var candidates = new List<StorageItem>();
         foreach (var n in source)
         {
             if (paths.Add(n.FullPath))
                 candidates.Add(n);
         }
-        var top = new List<OrganizeNode>(candidates.Count);
+        var top = new List<StorageItem>(candidates.Count);
         foreach (var n in candidates)
         {
             if (!OrganizeBucket.HasAncestorIn(n.FullPath, paths))
@@ -1305,26 +1330,15 @@ public partial class MainWindow
         return top;
     }
 
-    private void UpdateStorageBreakdownBar()
+    private static StorageTotals CalculateStorageTotals(StorageItem[] items)
     {
-        if (_root == null && _volumeTotal <= 0)
-        {
-            UpdateRadialRing(0, 0, 0, 0);
-            return;
-        }
-
-        long used = _volumeUsed > 0 ? _volumeUsed : (_root?.Size ?? 0);
-        long total = _volumeTotal > 0 ? _volumeTotal : Math.Max(1, used);
-        if (total < used) total = used;
-        long free = Math.Max(0, total - used);
-
         var greenNodes = DedupTopLevelByAncestor(
-            _organizeAll.Where(n => n.ColorTone == FolderColorTone.Green && n.Size > 0));
-        long greenBytes = Math.Min(used, greenNodes.Sum(n => Math.Max(0L, n.Size)));
+            items.Where(n => n.Tone == FolderColorTone.Green && n.Size > 0));
+        long greenBytes = greenNodes.Sum(n => n.Size);
 
         var yellowNodes = DedupTopLevelByAncestor(
-            _organizeAll.Where(n => n.ColorTone == FolderColorTone.Yellow && n.Size > 0
-                && (n.IsAiAnnotated || !IsSystemContainerPath(n.FullPath))));
+            items.Where(n => n.Tone == FolderColorTone.Yellow && n.Size > 0
+                && (n.Annotated || !IsSystemContainerPath(n.FullPath))));
 
         var yellowByPath = new Dictionary<string, long>(yellowNodes.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var y in yellowNodes) yellowByPath[y.FullPath] = Math.Max(0L, y.Size);
@@ -1348,10 +1362,37 @@ public partial class MainWindow
 
         long yellowBytes = 0;
         foreach (var rem in yellowByPath.Values) yellowBytes += rem;
-        yellowBytes = Math.Min(Math.Max(0L, used - greenBytes), yellowBytes);
-        long redBytes = Math.Max(0L, used - greenBytes - yellowBytes);
+        return new(greenBytes, yellowBytes);
+    }
 
-        UpdateRadialRing(greenBytes, yellowBytes, redBytes, free);
+    private void UpdateStorageBreakdownBar()
+    {
+        _storageTotals = null;
+        _ = RefreshStorageAsync(++_storageRevision);
+    }
+
+    private async Task RefreshStorageAsync(int revision)
+    {
+        try
+        {
+            // 同一轮展开、刷新或校准只提交最后一次统计。
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            if (revision != _storageRevision) return;
+            var snapshot = SnapshotStorage(_organizeAll);
+            var totals = await Task.Run(() => CalculateStorageTotals(snapshot));
+            if (revision != _storageRevision) return;
+            _storageTotals = totals;
+            RenderStorageBreakdown();
+        }
+        catch (Exception ex) { AppLog.Record("UI", ex, "storage breakdown"); }
+    }
+
+    private void RenderStorageBreakdown()
+    {
+        long used = _volumeUsed > 0 ? _volumeUsed : (_root?.Size ?? 0);
+        long green = Math.Min(used, _storageTotals?.Green ?? 0);
+        long yellow = Math.Min(used - green, _storageTotals?.Yellow ?? 0);
+        UpdateRadialRing(green, yellow, used - green - yellow, Math.Max(0L, _volumeTotal - used));
     }
 
     private void StorageSegGreen_Click(object sender, MouseButtonEventArgs e) => SetColorFilter(FolderColorTone.Green);
@@ -1565,11 +1606,13 @@ public partial class MainWindow
     /// 算法：把这一屏的路径收进集合，再让每一行顺着自己的父目录往上查 —— O(行数×深度)，
     /// 不做两两比较（2645 行两两比是 700 万次）。
     /// </summary>
-    void MarkCoveredRows()
+    void MarkCoveredRows() => MarkCoveredRows(_organizeRows);
+
+    private static void MarkCoveredRows(IEnumerable<OrganizeNode> rows)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var n in _organizeRows) paths.Add(n.FullPath);
-        foreach (var n in _organizeRows)
+        foreach (var n in rows) paths.Add(n.FullPath);
+        foreach (var n in rows)
             n.IsCoveredByAncestor = OrganizeBucket.HasAncestorIn(n.FullPath, paths);
     }
 
@@ -1965,7 +2008,11 @@ public partial class MainWindow
             row = OrganizeGrid.ItemContainerGenerator.ContainerFromItem(node) as DataGridRow;
         }
 
-        // 已生成但被顶出视口：做最小滚动让它露出来，子行就紧跟在它下面。
+        // 父行恰好占满视口下沿时，虚拟化面板可能还没有生成第一个子行。
+        int index = _organizeRows.IndexOf(node);
+        if (index >= 0 && index + 1 < _organizeRows.Count && node.Children.Contains(_organizeRows[index + 1])
+            && OrganizeGrid.ItemContainerGenerator.ContainerFromIndex(index + 1) == null)
+            OrganizeGrid.ScrollIntoView(_organizeRows[index + 1]);
         row?.BringIntoView();
 
         // off=展开前->DataGrid 自己甩到哪->补位之后。中间那个数离第一个很远，

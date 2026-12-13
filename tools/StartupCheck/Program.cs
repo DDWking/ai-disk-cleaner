@@ -227,6 +227,7 @@ public static class Program
 
         Console.WriteLine("== 9b. 纯软件内虚拟分类：AI 识别 / 彩色分组折叠 / 本地持久化 / 零磁盘移动 ==");
         if (win != null) ClassifyReorganizeTests(win);
+        if (win != null) DriveSwitchTests(win);
 
         // 进程内的「正常关闭」回归。**这不是 EXE 端到端关闭实测**：
         // 本会话 shell 不是管理员，而 AiDiskCleaner.exe 带 requireAdministrator，
@@ -856,6 +857,88 @@ public static class Program
             args = full;
         }
         return m.Invoke(o, args);
+    }
+
+    static void DriveSwitchTests(MainWindow win)
+    {
+        const string first = @"P:\", second = @"Q:\", third = @"R:\";
+        var drives = Fld<ComboBox>(win, "DriveBox");
+        var grid = Fld<DataGrid>(win, "OrganizeGrid");
+        var cache = Fld<System.Collections.IDictionary>(win, "_driveCache");
+        var volumes = Fld<System.Collections.IDictionary>(win, "_driveInfoMemo");
+        var entryType = cache.GetType().GetGenericArguments()[1];
+        var keys = new[] { first, second, third };
+        foreach (string key in keys)
+        {
+            var root = MakeDir(key, key, 2_000_000_000, childDirs: 80);
+            for (int i = 0; i < 80; i++) MakeDir("Project" + i, key + "Project" + i, 25_000_000, root);
+            var entry = Activator.CreateInstance(entryType)!;
+            entryType.GetProperty("Drive")!.SetValue(entry, key);
+            entryType.GetProperty("Root")!.SetValue(entry, root);
+            entryType.GetProperty("ClassificationChecked")!.SetValue(entry, true);
+            cache[key] = entry;
+            volumes[key] = ("", 4_000_000_000L, 2_000_000_000L, Environment.TickCount64);
+        }
+        SetFld(win, "_root", null);
+        SetFld(win, "_activeDriveKey", "");
+        drives.ItemsSource = keys;
+
+        void WaitForView()
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (Fld<bool>(win, "_loadingDrive") && sw.ElapsedMilliseconds < 5000)
+                win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            win.UpdateLayout();
+        }
+        drives.SelectedItem = first;
+        WaitForView();
+        var rows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
+        Check("切盘：后台从扫描结果构建第一盘目录", rows.Count > 0 && rows.All(n => n.FullPath.StartsWith(first)));
+        if (rows.Count == 0) return;
+        var chosen = rows[0];
+        chosen.ToggleSelect();
+        grid.SelectedItem = chosen;
+        var classification = NamedField(win, "_classifyView");
+        int changes = 0;
+        rows.CollectionChanged += (_, _) => changes++;
+        drives.SelectedItem = second;
+        WaitForView();
+        var other = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
+        Check("切盘：第二盘无跨盘勾选或分组", other.Count > 0 && other.All(n => !n.IsChecked && n.FullPath.StartsWith(second))
+            && !ReferenceEquals(classification, NamedField(win, "_classifyView")));
+
+        drives.SelectedItem = third;
+        drives.SelectedItem = first;
+        WaitForView();
+        Check("切盘：未完成的第三盘不能覆盖第一盘", ReferenceEquals(grid.ItemsSource, rows)
+            && Fld<FileEntry>(win, "_root").FullPath == first && ReferenceEquals(grid.SelectedItem, chosen));
+        var timings = new List<double>();
+        var commits = new List<double>();
+        int loaded = 0;
+        void OnRow(object? sender, DataGridRowEventArgs e) => loaded++;
+        grid.LoadingRow += OnRow;
+        bool correct = true;
+        for (int i = 0; i < 50; i++)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            bool toSecond = i % 2 == 0;
+            drives.SelectedItem = toSecond ? second : first;
+            commits.Add(timer.Elapsed.TotalMilliseconds);
+            win.UpdateLayout();
+            timings.Add(timer.Elapsed.TotalMilliseconds);
+            var top = grid.ItemContainerGenerator.ContainerFromIndex(0) as DataGridRow;
+            correct &= top != null && ReferenceEquals(top.DataContext, toSecond ? other[0] : chosen)
+                && top.IsSelected == !toSecond;
+            correct &= ReferenceEquals(grid.ItemsSource, toSecond ? other : rows)
+                && Fld<FileEntry>(win, "_root").FullPath == (toSecond ? second : first);
+        }
+        timings.Sort();
+        commits.Sort();
+        grid.LoadingRow -= OnRow;
+        Console.WriteLine($"drive-switch 50 cached, offscreen layout: median={timings[24]:0.0}ms p95={timings[47]:0.0}ms max={timings[49]:0.0}ms apply={commits[24]:0.0}ms rows={loaded/50.0:0.0}");
+        Check("切盘：50 次往返复用原行集合、选中项和分类索引", correct && changes == 0 && chosen.IsChecked
+            && ReferenceEquals(grid.SelectedItem, chosen) && ReferenceEquals(classification, NamedField(win, "_classifyView")));
+        chosen.ToggleSelect();
     }
 
     static void ResetOrganizeCollections(MainWindow win)
