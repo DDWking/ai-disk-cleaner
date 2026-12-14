@@ -41,6 +41,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         _startupFolder = startupFolder;
         _session = new ExplorerSession(_settings);
+        Workspace.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => DismissPanel()), true);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico"));
         _typing.Tick += (_, _) => { _typing.Stop(); RenderPage(); };
         Closed += (_, _) => { _closed = true; _typing.Stop(); _operation.Cancel(); };
@@ -145,7 +146,7 @@ public sealed partial class MainWindow : Window
         var token = owner.Token;
         _root = root; _path = ""; _disk = null; _selected.Clear(); _page = []; _tokens = "0 Token";
         _visibleClean = [];
-        Rows.ItemsSource = null; Crumbs.Children.Clear(); Drawer.IsPaneOpen = false; MessageBar.IsOpen = false;
+        Rows.ItemsSource = null; Crumbs.Children.Clear(); DismissPanel(); MessageBar.IsOpen = false;
         _scanning = true; SetBusy(true, "正在扫描 " + root);
         foreach (var tab in _driveTabs) Highlight(tab.Value, root == tab.Key);
         if (refresh) { _disks.Remove(root); _locations.Remove(root); }
@@ -187,7 +188,7 @@ public sealed partial class MainWindow : Window
             _operation = new CancellationTokenSource();
         }
         var token = _operation.Token;
-        SaveView(); Drawer.IsPaneOpen = false;
+        SaveView(); DismissPanel();
         SetBusy(true,"正在读取目录…");
         try
         {
@@ -251,7 +252,7 @@ public sealed partial class MainWindow : Window
         {
             if (version == _renderVersion && !_closed) FindScroll(Rows)?.ChangeView(null,offset,null,true);
         });
-        if (_detail != null && Drawer.IsPaneOpen) ShowItem(_detail);
+        if (_detail != null && PanelOpen) ShowItem(_detail);
         UpdateSelection();
     }
     private void SetBusy(bool busy, string message)

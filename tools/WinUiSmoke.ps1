@@ -51,7 +51,7 @@ function Wait-Ui([scriptblock]$probe, $description) {
         Start-Sleep -Milliseconds 125
     } while ($watch.Elapsed.TotalSeconds -lt 18)
     if ($window -and !$desktopStartup) {
-        $values = $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.AutomationId + ':' + $_.Current.Name } | Select-Object -First 65
+        $values = $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.AutomationId + ':' + $_.Current.Name + ':' + $_.Current.IsOffscreen } | Select-Object -Last 45
         Write-Output ($values -join ' | ') | Out-Host
     }
     throw "Timeout: $description"
@@ -159,9 +159,31 @@ try {
     if ($preview.Current.IsEnabled) {throw 'Selection must start empty'}
     if ((Find-Ui $element::NameProperty 'hidden.exe') -or (Find-Ui $element::NameProperty 'hidden.dll')) {throw 'Binaries leaked into the directory listing'}
     if ($Scenario -eq 'UiRegressionCheck') {
-        $travel = ByName 'Travel'
-        $row = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($travel)
-        while ($row -and $row.Current.ControlType -ne [Windows.Automation.ControlType]::ListItem) { $row = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($row) }
+        function Item-Row($name) {
+            $row = ByName $name
+            while ($row -and $row.Current.ControlType -ne [Windows.Automation.ControlType]::ListItem) {
+                $row = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($row)
+            }
+            return $row
+        }
+        foreach ($itemName in 'Travel','sample.tmp','Travel') {
+            $row = Item-Row $itemName
+            $purpose = $row.FindFirst($scope,[Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,[Windows.Automation.ControlType]::Button))
+            if (!$purpose -or $purpose.Current.IsOffscreen) { throw 'Purpose action missing' }
+            Invoke-Ui $purpose
+            [void](Wait-Ui {
+                $title = Find-Ui $element::AutomationIdProperty 'PanelTitle'
+                $path = Find-Ui $element::NameProperty (Join-Path $sample $itemName)
+                $title -and !$title.Current.IsOffscreen -and $path -and !$path.Current.IsOffscreen
+            } "visible item details for $itemName")
+            if ((ById 'BackButton').Current.IsEnabled -or $preview.Current.IsEnabled) { throw 'Opening details navigated or selected an item' }
+            Invoke-Ui (ById 'CloseDetail')
+            [void](Wait-Ui {
+                $title = Find-Ui $element::AutomationIdProperty 'PanelTitle'
+                !$title -or $title.Current.IsOffscreen
+            } 'dismissed details')
+        }
+        $row = Item-Row 'Travel'
         Invoke-Ui $row
         [void](ByName 'notes.txt')
         Invoke-Ui (ById 'BackButton')

@@ -10,28 +10,30 @@ public sealed partial class MainWindow
 {
     private void WindowKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape && Drawer.IsPaneOpen) { Drawer.IsPaneOpen = false; e.Handled = true; }
+        if (e.Key == VirtualKey.Escape && PanelOpen) { DismissPanel(); e.Handled = true; }
         if (e.Key == VirtualKey.F5 && RefreshButton.IsEnabled) { Refresh(sender,e); e.Handled = true; }
     }
-    private void ClosePanel(object sender, RoutedEventArgs e) => Drawer.IsPaneOpen = false;
-    private void ClosedDrawer(SplitView sender, object args)
+    private bool PanelOpen => Drawer.Visibility == Visibility.Visible;
+    private void ClosePanel(object sender, RoutedEventArgs e) => DismissPanel();
+    private void DismissPanel()
     {
-        if (sender.IsPaneOpen) return;
-        _detail = null; Drawer.Width = 0; PanelBody.Children.Clear();
+        if (!PanelOpen) return;
+        Drawer.Visibility = Visibility.Collapsed;
+        _detail = null;
+        PanelBody.Children.Clear();
     }
     private void ResizePane(object sender, ManipulationDeltaRoutedEventArgs e)
-        => Drawer.Width = Drawer.OpenPaneLength = Math.Clamp(Drawer.Width - e.Delta.Translation.X, 285, Math.Max(285,LayoutRoot.ActualWidth * .66));
-    private void ResetPane(object sender, DoubleTappedRoutedEventArgs e) => Drawer.Width = Drawer.OpenPaneLength = 344;
+        => Drawer.Width = Math.Clamp(Drawer.Width - e.Delta.Translation.X, 285, Math.Max(285,LayoutRoot.ActualWidth * .66));
+    private void ResetPane(object sender, DoubleTappedRoutedEventArgs e) => Drawer.Width = 344;
     private void Details(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: ExplorerRow row }) ShowItem(row);
+        if (!_busy && sender is FrameworkElement { DataContext: ExplorerRow row }) ShowItem(row);
     }
     private void OpenPanel(string title)
     {
         PanelTitle.Text = title;
         PanelBody.Children.Clear();
-        Drawer.Width = Drawer.OpenPaneLength;
-        Drawer.IsPaneOpen = true;
+        Drawer.Visibility = Visibility.Visible;
     }
     private void Fact(string label, string value)
     {
@@ -74,7 +76,7 @@ public sealed partial class MainWindow
         if (row.IsFolder && row.CanSelect)
         {
             var analyze = new Button { Content = "分析此文件夹", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-            analyze.Click += async (_,_) => { if (!_busy) { Drawer.IsPaneOpen = false; await AnalyzeAsync(row); } };
+            analyze.Click += async (_,_) => { if (!_busy) { DismissPanel(); await AnalyzeAsync(row); } };
             PanelBody.Children.Add(analyze);
         }
     }

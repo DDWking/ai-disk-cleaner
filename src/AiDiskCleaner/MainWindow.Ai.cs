@@ -234,7 +234,7 @@ public sealed partial class MainWindow
             long input = (long)report.Usage.InputTokens + classification.Usage.InputTokens;
             long output = (long)report.Usage.OutputTokens + classification.Usage.OutputTokens;
             _tokens = disk.LastAnalysisUsage = $"{input + output:N0} Token（输入 {input:N0}，输出 {output:N0}） · {report.Calls + classification.Calls} 次请求";
-            if (_detail == null && Drawer.IsPaneOpen) ShowInfo(this, null!);
+            if (_detail == null && PanelOpen) ShowInfo(this, null!);
             if (report.Ok && report.Report != null)
             {
                 var annotations = new Dictionary<FileEntry, ReportItem>();

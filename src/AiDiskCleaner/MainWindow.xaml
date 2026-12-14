@@ -59,7 +59,7 @@
                     <TextBox Grid.Column="2" x:Name="Search" PlaceholderText="搜索当前目录" Width="176" FontSize="13" VerticalAlignment="Center" TextChanged="QueryChanged"/>
                 </Grid>
                 <Grid Grid.Row="2" Background="#FAFAF9" Padding="45,0,18,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,1">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="145"/><ColumnDefinition Width="100"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="11*"/><ColumnDefinition Width="9*" MinWidth="152"/><ColumnDefinition Width="100"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
                     <Button x:Name="NameHead" Click="Sort" Tag="名称" Content="名称" Style="{StaticResource ToolButton}"/>
                     <Button x:Name="UseHead" Grid.Column="1" Click="Sort" Tag="用途" Content="用途" Style="{StaticResource ToolButton}"/>
                     <Button x:Name="DateHead" Grid.Column="2" Click="Sort" Tag="最近修改" Content="最近修改" Padding="0" Style="{StaticResource ToolButton}"/>
@@ -72,14 +72,18 @@
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid Padding="12,0,18,0" Height="38" BorderBrush="#F1F0EE" BorderThickness="0,0,0,1">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="33"/><ColumnDefinition Width="*"/><ColumnDefinition Width="145"/><ColumnDefinition Width="100"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="33"/><ColumnDefinition Width="11*"/><ColumnDefinition Width="9*" MinWidth="152"/><ColumnDefinition Width="100"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
                                 <CheckBox MinWidth="0" Width="32" IsEnabled="{Binding CanSelect}" IsChecked="{Binding Selected, Mode=OneWay}" Click="ToggleRow" AutomationProperties.Name="{Binding Name}"/>
                                 <Grid Grid.Column="1" Padding="6,0,10,0" ColumnSpacing="8" ToolTipService.ToolTip="{Binding Name}">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <FontIcon FontSize="16" Glyph="{Binding Glyph}" Foreground="{Binding IconColor}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
-                                <Button Grid.Column="2" Style="{StaticResource ToolButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="Details" ToolTipService.ToolTip="{Binding Advice}">
+                                <Button Grid.Column="2" Style="{StaticResource ToolButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="Details" AutomationProperties.Name="{Binding Purpose}">
+                                    <ToolTipService.ToolTip><ToolTip><StackPanel MaxWidth="420" Spacing="4">
+                                        <TextBlock Text="{Binding Purpose}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding Advice}" Style="{StaticResource MutedText}"/>
+                                    </StackPanel></ToolTip></ToolTipService.ToolTip>
                                     <Grid ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="7"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                         <Ellipse Width="6" Height="6" Fill="{Binding DotColor}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Purpose}" FontSize="12" Foreground="#52514F" TextTrimming="CharacterEllipsis"/>
@@ -107,18 +111,16 @@
                 </Grid>
             </Grid>
         </Grid>
-        <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="344" PaneBackground="White" IsTabStop="False" HorizontalAlignment="Right" Width="0" PaneClosed="ClosedDrawer">
-            <SplitView.Pane>
+        <Border x:Name="Drawer" HorizontalAlignment="Right" Background="White" Width="344" Visibility="Collapsed">
                 <Grid BorderThickness="1,0,0,0" BorderBrush="{StaticResource LineBrush}">
                     <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <Grid Padding="17,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
                         <TextBlock x:Name="PanelTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <Button HorizontalAlignment="Right" Style="{StaticResource ToolButton}" Click="ClosePanel" AutomationProperties.Name="关闭"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
+                        <Button x:Name="CloseDetail" HorizontalAlignment="Right" Style="{StaticResource ToolButton}" Click="ClosePanel" AutomationProperties.Name="关闭"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
                     </Grid>
                     <ScrollViewer Grid.Row="1"><StackPanel x:Name="PanelBody" Padding="20" Spacing="12"/></ScrollViewer>
                     <Border Grid.RowSpan="2" HorizontalAlignment="Left" Width="7" Background="Transparent" ManipulationMode="TranslateX" ManipulationDelta="ResizePane" DoubleTapped="ResetPane"/>
                 </Grid>
-            </SplitView.Pane>
-        </SplitView>
+        </Border>
     </Grid>
 </Window>
