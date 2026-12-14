@@ -23,7 +23,7 @@ public sealed class FolderDeleteService
     private readonly IFileSystemProbe _probe;
     private readonly IFolderRecycleOperation _recycle;
     private readonly DeletionPreflight _preflight;
-    private bool _busy;
+    private volatile bool _busy;
 
     public FolderDeleteService(
         IFileSystemProbe? probe = null,
@@ -150,7 +150,8 @@ public sealed class FolderDeleteService
         FolderDeleteConsent? consent,
         Func<FolderDeletePreview, bool>? confirm,
         IProgress<FolderDeleteItemResult>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<string, int, int, double?>? current = null)
     {
         var result = new FolderDeleteResult { StartedAt = DateTime.Now };
         var total = Stopwatch.StartNew();
@@ -202,7 +203,12 @@ public sealed class FolderDeleteService
                 }
                 else
                 {
-                    r = ExecuteRow(row, consent);
+                    current?.Invoke(row.Path, done, count, null);
+                    bool aborted = false;
+                    r = ExecuteRow(row, consent, (totalUnits, completedUnits) =>
+                        current?.Invoke(row.Path, done, count, totalUnits > 0 ? Math.Clamp(100d * completedUnits / totalUnits, 0d, 100d) : null),
+                        () => aborted = true, ct);
+                    canceled = aborted;
                     done++;
                 }
                 result.Items.Add(r);
@@ -238,7 +244,8 @@ public sealed class FolderDeleteService
     }
 
     /// <summary>按预览行的状态执行（需要真正删除时才重新探测）。</summary>
-    private FolderDeleteItemResult ExecuteRow(FolderDeletePreviewItem row, FolderDeleteConsent consent)
+    private FolderDeleteItemResult ExecuteRow(FolderDeletePreviewItem row, FolderDeleteConsent consent,
+        Action<uint, uint> report, Action aborted, CancellationToken ct)
     {
         switch (row.State)
         {
@@ -259,14 +266,15 @@ public sealed class FolderDeleteService
             case FolderDeleteItemState.NeedsConfirm when !consent.AllowSensitive:
                 return Done(row, FolderDeleteOutcome.SkippedByUser, FolderDeleteText.SensitiveNotConfirmed, "sensitive not confirmed");
             default:
-                return ExecuteOne(row);
+                return ExecuteOne(row, report, aborted, ct);
         }
     }
 
     /// <summary>
     /// 真正执行一项：**再探一次、再过一遍防护、再比一次身份**，然后调用必须回收的 shell 删除。
     /// </summary>
-    private FolderDeleteItemResult ExecuteOne(FolderDeletePreviewItem row)
+    private FolderDeleteItemResult ExecuteOne(FolderDeletePreviewItem row, Action<uint, uint> report,
+        Action aborted, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         var path = row.Path;
@@ -309,7 +317,12 @@ public sealed class FolderDeleteService
         RecycleShellResult shell;
         try
         {
-            shell = _recycle.Recycle(path);
+            if (ct.IsCancellationRequested)
+            {
+                aborted();
+                return Skipped(row, FolderDeleteText.CanceledNotProcessed);
+            }
+            shell = _recycle.Recycle(path, report);
         }
         catch (Exception ex)
         {
@@ -328,6 +341,7 @@ public sealed class FolderDeleteService
                 return Done(row, FolderDeleteOutcome.Failed, "系统报告完成，但这个文件夹还在", "path still exists after shell op", sw);
 
             case RecycleShellStatus.Aborted:
+                aborted();
                 if (gone)
                     return Done(row, FolderDeleteOutcome.Uncertain, UncertainMessage,
                         "aborted but path gone; " + shell.Message, sw);

@@ -169,8 +169,7 @@ public static class Program
             {
                 Check("RowHeight 是自动（double.NaN），允许行按内容增高",
                     double.IsNaN(grid.RowHeight), grid.RowHeight.ToString());
-                Check("MinRowHeight >= 46（不会压扁两行内容）",
-                    grid.MinRowHeight >= 46, grid.MinRowHeight.ToString());
+                Check("紧凑列表保留可读的单行高度", grid.MinRowHeight is >= 36 and <= 40, grid.MinRowHeight.ToString());
                 Check("RowHeight 不是非法字面量（能算出实际像素）",
                     grid.RowHeight is double.NaN || grid.RowHeight > 0);
             }
@@ -236,6 +235,105 @@ public static class Program
         Console.WriteLine("== 9b. 纯软件内虚拟分类：AI 识别 / 彩色分组折叠 / 本地持久化 / 零磁盘移动 ==");
         if (win != null) ClassifyReorganizeTests(win);
         if (win != null) DriveSwitchTests(win);
+        if (win != null)
+        {
+            var worker = typeof(MainWindow).GetMethod("OnShellThread", BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(typeof(bool));
+            var uiThread = Environment.CurrentManagedThreadId;
+            var shell = (Task<bool>)worker.Invoke(null, new object[] { (Func<bool>)(() =>
+                Environment.CurrentManagedThreadId != uiThread && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) })!;
+            Check("回收：工作线程独立于 WPF 且为 STA", shell.Wait(2000) && shell.Result);
+            Check("正式列表仅四个数据列和选择框", Fld<DataGrid>(win, "OrganizeGrid").Columns.Count == 5);
+            const string drive = @"C:\", second = @"D:\", third = @"E:\";
+            var scan = new PausedStartupScan();
+            SetFld(win, "_cleanupWorkflow", new CleanupWorkflowService(scan, scan));
+            var drives = Fld<ComboBox>(win, "DriveBox");
+            var cache = Fld<System.Collections.IDictionary>(win, "_driveCache");
+            var volumes = Fld<System.Collections.IDictionary>(win, "_driveInfoMemo");
+            cache.Clear();
+            var keys = new[] { drive, second, third };
+            foreach (string key in keys) volumes[key] = ("", 4_000_000_000L, 2_000_000_000L, Environment.TickCount64);
+            SetFld(win, "_activeDriveKey", drive);
+            drives.ItemsSource = keys;
+            drives.SelectedItem = drive;
+            var cached = MakeDir(drive, drive, 2000, childDirs: 1);
+            MakeDir("OldFolder", drive + "OldFolder", 2000, cached);
+            OrganizeTreeCache.Save(cached);
+            Check("启动：测试盘有旧目录缓存", OrganizeTreeCache.TryLoad(drive, out _)?.ChildList.Any(c => c.Name == "OldFolder") == true);
+            SetFld(win, "_root", null);
+            Call(win, "PrepareLaunch");
+            win.ShowInTaskbar = false;
+            win.ShowActivated = false;
+            win.Opacity = 0;
+            win.Show();
+            win.UpdateLayout();
+            Check("启动：只有小进度窗口可见", win.Width < 500 && Fld<FrameworkElement>(win, "AppRootDock").Visibility == Visibility.Collapsed);
+            bool PumpUntil(Func<bool> ready)
+            {
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!ready() && timeout.ElapsedMilliseconds < 5000)
+                    win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                return ready();
+            }
+            try
+            {
+                Check("启动：已有缓存时，扫描到 49% 仍只显示进度窗口",
+                    PumpUntil(() => Fld<ProgressBar>(win, "LaunchProgress").Value == 49) &&
+                    Fld<FrameworkElement>(win, "LaunchPanel").Visibility == Visibility.Visible &&
+                    Fld<FrameworkElement>(win, "AppRootDock").Visibility == Visibility.Collapsed &&
+                    Fld<FrameworkElement>(win, "ScanProgressPanel").Visibility == Visibility.Collapsed);
+            }
+            finally { scan.Resume.Set(); }
+            Check("启动：本次扫描完成后才展开，显示新目录且不二次扫描",
+                PumpUntil(() => Fld<FrameworkElement>(win, "LaunchPanel").Visibility == Visibility.Collapsed) &&
+                win.Width >= win.MinWidth && win.MinWidth == 800 && Fld<FrameworkElement>(win, "AppRootDock").IsHitTestVisible &&
+                scan.Calls == 1 && !Fld<bool>(win, "_scanning") &&
+                Fld<DataGrid>(win, "OrganizeGrid").ItemsSource.Cast<OrganizeNode>().Select(n => n.Name).SequenceEqual(new[] { "NewFolder" }));
+
+            // 让调度器跨过旧版的 1.2 秒预扫延时，期间用户停留在首盘。
+            var idle = new System.Windows.Threading.DispatcherFrame();
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
+            timer.Tick += (_, _) => { timer.Stop(); idle.Continue = false; };
+            timer.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(idle);
+            bool Ready(string key) => !Fld<bool>(win, "_scanning") && !Fld<bool>(win, "_loadingDrive") &&
+                NamedField(win, "_root") is FileEntry root && root.FullPath == key && root.ChildList.Any(n => n.Name == "NewFolder");
+            Check("按需扫描：展开后停留在首盘，其他盘不扫描、不建内存目录", Ready(drive) &&
+                scan.Calls == 1 && cache.Count == 1 && cache.Contains(drive));
+            var firstRoot = NamedField(win, "_root");
+            var preview = MakeDir(second, second, 2000, childDirs: 1);
+            var oldFolder = MakeDir("OldFolder", second + "OldFolder", 2000, preview);
+            OrganizeTreeCache.Save(preview);
+            VirtualClassifyCache.Save(second, new[] { new ClassifyItem
+            {
+                Id = "old", SourceEntry = oldFolder, DriveRoot = second, SourcePath = oldFolder.FullPath,
+                SourceName = oldFolder.Name, SizeBytes = oldFolder.Size, ContentDigest = "", FromAi = true,
+            } }, App.Settings.EffectiveClassifyCategories(), Array.Empty<string>(), hasAiResults: true);
+            scan.Resume.Reset();
+            try
+            {
+                drives.SelectedItem = second;
+                Check("按需扫描：首次点击第二盘时显示旧目录并发起一次更新", PumpUntil(() => scan.Calls == 2) &&
+                    Fld<bool>(win, "_scanning") && Fld<FileEntry>(win, "_root").ChildList.Any(n => n.Name == "OldFolder"));
+                drives.SelectedItem = drive;
+                Check("按需扫描：更新途中切回首盘会取消第二盘且保留首盘结果", PumpUntil(() => scan.Canceled == 1) &&
+                    Ready(drive) && ReferenceEquals(firstRoot, NamedField(win, "_root")));
+            }
+            finally { scan.Resume.Set(); }
+            drives.SelectedItem = second;
+            Check("按需扫描：中断后再进第二盘会重新更新，旧分类不会卡住目录", PumpUntil(() => Ready(second)) && scan.Calls == 3);
+            var secondRoot = NamedField(win, "_root");
+            drives.SelectedItem = drive;
+            drives.SelectedItem = second;
+            Check("按需扫描：已完成的第二盘直接复用本次结果", Ready(second) && scan.Calls == 3 &&
+                ReferenceEquals(secondRoot, NamedField(win, "_root")));
+            var rescan = Fld<Button>(win, "ScanButton");
+            rescan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rescan));
+            Check("按需扫描：手动重扫仍能替换缓存", PumpUntil(() => Ready(second) && scan.Calls == 4) &&
+                !ReferenceEquals(secondRoot, NamedField(win, "_root")));
+            drives.SelectedItem = third;
+            Check("按需扫描：无历史快照的盘首次打开只扫描一次", PumpUntil(() => Ready(third)) && scan.Calls == 5);
+            Check("日期不含分钟", new FileEntry { Modified = new DateTime(2026, 1, 2, 14, 43, 0) }.ModifiedDate == "2026-01-02");
+        }
 
         // 进程内的「正常关闭」回归。**这不是 EXE 端到端关闭实测**：
         // 本会话 shell 不是管理员，而 AiDiskCleaner.exe 带 requireAdministrator，
@@ -544,7 +642,7 @@ public static class Program
         if (container == null) return;
 
         double before = container.ActualHeight;
-        Check("折叠时行高 >= MinRowHeight(46)", before >= 46, before.ToString("0.#"));
+        Check("普通行保持紧凑，详情仍可按需增高", before >= grid.MinRowHeight && before <= 42, before.ToString("0.#"));
         var nameColumn = (DataGridTemplateColumn)NamedField(win, "ColOrgName")!;
         var nameText = (TextBlock)nameColumn.CellTemplate.FindName("OrgNameText", nameColumn.GetCellContent(container));
         var oldMenu = NamedField(win, "_organizeMenuNode");
@@ -552,7 +650,7 @@ public static class Program
         {
             grid.SelectedItem = node;
             var runs = nameText.Inlines.OfType<System.Windows.Documents.Run>().ToList();
-            Check("名称及路径后缀来自实际列表的文本节点", runs.Count == 2);
+            Check("名称只显示当前文件夹，不附带路径", nameText.Text == node.Name && runs.Count == 1);
             foreach (var run in runs)
             {
                 MouseButtonEventArgs Click(MouseButton button, RoutedEvent routedEvent) =>
@@ -911,6 +1009,42 @@ public static class Program
         return m.Invoke(o, args);
     }
 
+    static string SidebarSize(Button button) => ((DockPanel)button.Content).Children.OfType<TextBlock>()
+        .Single(t => DockPanel.GetDock(t) == Dock.Right).Text;
+
+    static void CaptureWindow(MainWindow win, string name, int width = 1240, int height = 740)
+    {
+        if (Environment.GetEnvironmentVariable("DSH_SCREENSHOT_DIR") is not { Length: > 0 } dir || win.Content is not FrameworkElement page) return;
+        win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        page.Measure(new Size(width, height));
+        page.Arrange(new Rect(0, 0, width, height));
+        page.UpdateLayout();
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        image.Render(page);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using var stream = System.IO.File.Create(System.IO.Path.Combine(dir, name + ".png"));
+        encoder.Save(stream);
+    }
+
+    sealed class PausedStartupScan : IScanService
+    {
+        public readonly ManualResetEventSlim Resume = new(false);
+        public int Calls;
+        public int Canceled;
+
+        public FileEntry Scan(string rootPath, IProgress<ScanProgress>? progress = null, CancellationToken ct = default)
+        {
+            using var registration = ct.Register(() => Interlocked.Increment(ref Canceled));
+            Interlocked.Increment(ref Calls);
+            progress?.Report(new ScanProgress(100, rootPath, 49));
+            if (!Resume.Wait(TimeSpan.FromSeconds(10), ct)) throw new TimeoutException();
+            var root = MakeDir(rootPath, rootPath, 3000, childDirs: 1);
+            MakeDir("NewFolder", rootPath + "NewFolder", 3000, root);
+            return root;
+        }
+    }
+
     static void DriveSwitchTests(MainWindow win)
     {
         const string first = @"P:\", second = @"Q:\", third = @"R:\";
@@ -936,6 +1070,28 @@ public static class Program
                 MakeDir("tmp", assets.FullPath + @"\tmp", assets.Size, assets);
                 root.Size += project.Size;
             }
+            if (key == second)
+            {
+                static void AddChatCache(FileEntry parent, long bytes)
+                {
+                    var chat = MakeDir("xwechat_files", parent.FullPath + @"\xwechat_files", bytes, parent, 1);
+                    var profile = MakeDir("profile", chat.FullPath + @"\profile", bytes, chat, 1);
+                    MakeDir("cache", profile.FullPath + @"\cache", bytes, profile);
+                }
+                var video = MakeDir("视频项目", key + "视频项目", 300_000_000, root, 3);
+                AddChatCache(video, 120_000_000);
+                var kept = MakeDir("家庭录像", video.FullPath + @"\家庭录像", 100_000_000, video, 1);
+                AddChatCache(kept, kept.Size);
+                MakeDir("录屏", video.FullPath + @"\录屏", 80_000_000, video);
+                var outside = MakeDir("视频项目-旧", key + "视频项目-旧", 200_000_000, root, 1);
+                AddChatCache(outside, 199_000_000);
+                var deep = outside;
+                for (int i = 0; i < 7; i++) deep = MakeDir("Part" + i, deep.FullPath + @"\Part" + i, 1_000_000, deep);
+                deep.Children.Add(new FileEntry { Name = "preview.tmp", FullPath = deep.FullPath + @"\preview.tmp",
+                    Kind = EntryKind.File, Parent = deep, Size = 1_000_000 });
+                root.Size += video.Size + outside.Size;
+                root.FolderCount += 2;
+            }
             var entry = Activator.CreateInstance(entryType)!;
             entryType.GetProperty("Drive")!.SetValue(entry, key);
             entryType.GetProperty("Root")!.SetValue(entry, root);
@@ -958,6 +1114,31 @@ public static class Program
         WaitForView();
         var rows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
         Check("切盘：后台从扫描结果构建第一盘目录", rows.Count > 0 && rows.All(n => n.FullPath.StartsWith(first)));
+        if (rows.Count == 0) return;
+        Call(win, "HideOverlay");
+        var browserRoot = rows.First(n => n.Dir.ChildList.Any(c => c.IsDirectory && c.Name == "src"));
+        var open = new Button { DataContext = browserRoot };
+        Call(win, "FolderName_Click", open, ClickArgs());
+        var children = grid.ItemsSource.Cast<OrganizeNode>().ToList();
+        Check("目录：单击进入真实一层，不保留父行，不勾选", !browserRoot.IsChecked && !children.Contains(browserRoot) &&
+            children.Count > 0 && children.All(n => ReferenceEquals(n.Dir.Parent, browserRoot.Dir)));
+        var srcNode = children.Single(n => n.Name == "src");
+        srcNode.IsChecked = true;
+        Call(win, "OpenFolderEntry", srcNode);
+        CaptureWindow(win, "inside", 900, 600);
+        Check("目录：路径包含磁盘和两层目录", Fld<StackPanel>(win, "FolderPath").Children.OfType<Button>().Count() == 3);
+        var parentCrumb = Fld<StackPanel>(win, "FolderPath").Children.OfType<Button>().Single(b => Equals(b.Content, browserRoot.Name));
+        parentCrumb.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, parentCrumb));
+        Check("目录：上一级保留原先的勾选", grid.ItemsSource.Cast<OrganizeNode>().Contains(srcNode) && srcNode.IsChecked);
+        srcNode.IsChecked = false;
+        var backArrow = Fld<Button>(win, "FolderBack");
+        backArrow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, backArrow));
+        Check("目录：返回与上一级分别对应历史和真实父级", grid.ItemsSource.Cast<OrganizeNode>().Any(n => n.Name == "assets"));
+        Call(win, "FolderBack_Click", grid, ClickArgs());
+        Call(win, "FolderBack_Click", grid, ClickArgs());
+        rows = Fld<System.Collections.ObjectModel.ObservableCollection<OrganizeNode>>(win, "_organizeRows");
+        Check("目录：回到根目录并保留同一对象", rows.Contains(browserRoot) && !browserRoot.IsChecked);
+        CaptureWindow(win, "explorer");
         if (rows.Count == 0) return;
         var filters = Fld<StackPanel>(win, "OrganizeFilterBar").Children.OfType<Button>().ToList();
         var suggestions = filters.Single(b => Equals(b.Tag, "suggested"));
@@ -983,7 +1164,9 @@ public static class Program
         suggestions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, suggestions));
         Check("建议整理按目录折叠，容量不重复叠加", rows.Count == 1 && rows[0].Name == "WebProject" &&
             rows[0].HasSuggestion && rows[0].ReviewSummary.Contains("开发依赖") &&
-            Fld<TextBlock>(win, "TreeStats").Text.Contains(FileEntry.FormatSize(450_000_000)));
+            Fld<TextBlock>(win, "TreeStats").Text.Contains(FileEntry.FormatSize(450_000_000)) &&
+            SidebarSize(suggestions) == FileEntry.FormatSize(450_000_000) &&
+            SidebarSize(filters.Single(b => Equals(b.Tag, "all"))) == FileEntry.FormatSize(2_450_000_000));
         if (rows.Count == 0) return;
         var chosen = rows[0];
         var select = Fld<CheckBox>(win, "SelectListed");
@@ -1057,6 +1240,91 @@ public static class Program
         Check("切盘：50 次往返复用原行集合、选中项和分类索引", correct && changes == 0 && chosen.IsChecked
             && ReferenceEquals(grid.SelectedItem, chosen) && ReferenceEquals(classification, NamedField(win, "_classifyView")));
         chosen.ToggleSelect();
+        drives.SelectedItem = second;
+        WaitForView();
+        FolderScopeTests(win, second);
+        drives.SelectedItem = first;
+        WaitForView();
+    }
+
+    static void FolderScopeTests(MainWindow win, string drive)
+    {
+        var grid = Fld<DataGrid>(win, "OrganizeGrid");
+        var filters = Fld<StackPanel>(win, "OrganizeFilterBar").Children.OfType<Button>().ToList();
+        Button Filter(string key) => filters.Single(b => Equals(b.Tag, key));
+        static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, b));
+        IEnumerable<OrganizeNode> Rows() => grid.ItemsSource.Cast<OrganizeNode>();
+        var store = Fld<PersistentKeepStore>(win, "_keepStore");
+        string folder = drive + "视频项目", kept = folder + @"\家庭录像";
+        string cleanPath = folder + @"\xwechat_files\profile\cache";
+        string cleanSize = FileEntry.FormatSize(120_000_000);
+        bool OnlyLocalCache() => Rows().Select(n => n.FullPath).SequenceEqual(new[] { cleanPath }) &&
+            Rows().All(n => !n.IsChecked && !n.IsSelectionProtected && !n.IsKeptByUser);
+        store.Add(kept);
+        try
+        {
+            Call(win, "RefreshWhitelistUi");
+            Click(Filter("red"));
+            var video = Rows().SingleOrDefault(n => n.FullPath == folder);
+            Check("目录范围：白名单子目录阻止整目录删除，仍提示其余可清理容量", video is
+                { ContainsProtectedItem: true, CanOpenCleanHint: true, IsChecked: false } && video.BrowseHint.Contains(cleanSize));
+            if (video == null) return;
+            grid.SelectedItem = video;
+            grid.UpdateLayout();
+            CaptureWindow(win, "protected-folder", 1040, 640);
+            var row = grid.ItemContainerGenerator.ContainerFromItem(video) as DataGridRow;
+            Check("目录范围：受保护的目录可在列表上双击", row != null);
+            if (row == null) return;
+            Call(win, "OrganizeGrid_MouseDoubleClick", grid, new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent, Source = row });
+            Check("目录范围：双击后侧栏统计当前目录，白名单显示在直接子项", Rows().Count() == 3 &&
+                Rows().Any(n => n.FullPath == kept && n.IsKeptByUser && n.BrowseHint == "白名单") &&
+                SidebarSize(Filter("all")) == FileEntry.FormatSize(video.Size) && SidebarSize(Filter("green")) == cleanSize);
+            CaptureWindow(win, "folder-scope", 1040, 640);
+            CaptureWindow(win, "folder-small", 800, 500);
+            Click(Filter("green"));
+            Check("目录范围：只列本目录深层缓存，排除白名单和相似前缀的相邻目录", OnlyLocalCache());
+            CaptureWindow(win, "folder-clean", 1040, 640);
+            Click(Filter("all"));
+            Check("目录范围：全部还原本目录直接子项", Rows().Count() == 3 && Rows().All(n => n.Dir.Parent == video.Dir));
+            Click(Fld<Button>(win, "FolderBack"));
+            Check("目录范围：返回恢复保护筛选及原选中行", Equals(NamedField(win, "_organizeColorFilter"), FolderColorTone.Red)
+                && grid.SelectedItem == video && Rows().Contains(video));
+            Call(win, "OpenCleanHint_Click", new Button { DataContext = video }, ClickArgs());
+            Check("目录范围：点汇总标签直接查看当前目录的可清理项", OnlyLocalCache() &&
+                Equals(NamedField(win, "_organizeColorFilter"), FolderColorTone.Green));
+            var driveCrumb = Fld<StackPanel>(win, "FolderPath").Children.OfType<Button>().FirstOrDefault();
+            if (driveCrumb != null) Click(driveCrumb);
+            Check("目录范围：盘符路径返回全盘浏览", Rows().Contains(video) &&
+                Rows().Any(n => n.Name == "视频项目-旧") && NamedField(win, "_organizeColorFilter") == null);
+            var sibling = Rows().Single(n => n.Name == "视频项目-旧");
+            string blocked = sibling.FullPath + @"\Part0";
+            void WaitForScope()
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (NamedField(win, "_indexingFolder") != null && watch.ElapsedMilliseconds < 5000)
+                    win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            store.Add(blocked);
+            try
+            {
+                Call(win, "RefreshWhitelistUi");
+                Call(win, "OpenFolderEntry", sibling);
+                Click(Filter("green"));
+                WaitForScope();
+                Check("目录范围：深层临时文件不能绕过白名单", Rows().All(n => n.Name != "preview.tmp"));
+            }
+            finally { store.Remove(blocked); Call(win, "RefreshWhitelistUi"); }
+            WaitForScope();
+            Check("目录范围：移出白名单后能直接找到七层以下的临时文件，不默认勾选",
+                Rows().Any(n => n.Name == "preview.tmp" && !n.IsChecked) && Rows().All(n => n.FullPath.StartsWith(sibling.FullPath + @"\")));
+            Click(Fld<Button>(win, "FolderBack"));
+        }
+        finally
+        {
+            store.Remove(kept);
+            Call(win, "RefreshWhitelistUi");
+        }
     }
 
     static void ResetOrganizeCollections(MainWindow win)
@@ -1916,7 +2184,7 @@ public static class Program
             File.WriteAllBytes(Path.Combine(unityDevDir, "Unity.exe"), new byte[512]);
             File.WriteAllBytes(Path.Combine(aiWeightsDir, "flux.safetensors"), new byte[512]);
 
-            var rootEntry = MakeDir("TempRoot", tempDrive, 4096, null, 7);
+            var rootEntry = MakeDir("TempRoot", tempDrive, 0, null, 7);
             var eAnime = MakeDir("[Skymoon-Raws][Anime]", animeDir, 100_000_000, rootEntry, 0);
             MakeFile("ep01.mkv", Path.Combine(animeDir, "ep01.mkv"), 99_000_000, eAnime);
             MakeFile("ep01.ass", Path.Combine(animeDir, "ep01.ass"), 1_000_000, eAnime);
@@ -1937,6 +2205,7 @@ public static class Program
 
             var eRecycle = MakeDir("$RECYCLE.BIN", recycleDir, 60_000_000, rootEntry, 0);
             _ = eSteam; _ = eDocs; _ = eRecycle;
+            rootEntry.Size = rootEntry.ChildList.Sum(item => item.Size);
 
             var customCats = ClassifyCategoryRule.DefaultPresets();
             customCats.Add(new ClassifyCategoryRule
@@ -2035,12 +2304,16 @@ public static class Program
                 initial.Count > 1 && initial.SequenceEqual(stageRows) &&
                 stageRows.All(r => !r.IsClassifyGroupHeader && !r.HasClassifyTint && !r.IsChecked) &&
                 NamedField(win, "OrganizeReportPanel") == null);
+            Call(win, "HideOverlay");
+            CaptureWindow(win, "categories", 1240, 900);
             var weights = Fld<StackPanel>(win, "CategoryFilters").Children.OfType<Button>()
                 .Single(b => Equals(b.Tag, "cat:ai_weights"));
             weights.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, weights));
             var aiRow = stageRows.FirstOrDefault(r => r.Name == "LoraModels");
             Check("点击左侧自定义分类只筛选对应目录", weights.IsEnabled && aiRow != null && stageRows.Count < initial.Count &&
                 stageRows.All(r => items.Any(i => i.SourcePath == r.FullPath && i.CategoryId == "ai_weights")));
+            Check("用途分类显示筛选目录的总大小", aiRow != null &&
+                SidebarSize(weights) == FileEntry.FormatSize(stageRows.Sum(r => r.Size)));
             if (aiRow != null)
             {
                 Call(win, "ShowOrganizeItemDetail", aiRow);

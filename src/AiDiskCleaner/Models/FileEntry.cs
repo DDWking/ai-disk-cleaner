@@ -81,6 +81,7 @@ public class FileEntry
     public string ItemText => IsDirectory ? FileCount.ToString("N0") : "";
 
     public string ModifiedText => Modified == DateTime.MinValue ? "" : Modified.ToString("yyyy-MM-dd HH:mm");
+    public string ModifiedDate => Modified == DateTime.MinValue ? "—" : Modified.ToString("yyyy-MM-dd");
     public string KindText => IsDirectory ? "文件夹" : Category;
 
     public int AgeDays => (int)(DateTime.Now - Modified).TotalDays;

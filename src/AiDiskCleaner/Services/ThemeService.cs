@@ -194,12 +194,13 @@ public static class ThemeService
     public static AppTheme CurrentTheme { get; private set; } = AppTheme.Light;
     public static ThemePalette Current { get; private set; } = SwissLight;
 
+    public static bool IsAvailable(AppTheme theme) => theme == AppTheme.Light;
     public static void Apply() => Apply(CurrentTheme);
 
     public static void Apply(AppTheme theme)
     {
-        CurrentTheme = theme;
-        Current = theme == AppTheme.Dark ? CarbonDark : SwissLight;
+        CurrentTheme = IsAvailable(theme) ? theme : AppTheme.Light;
+        Current = CurrentTheme == AppTheme.Dark ? CarbonDark : SwissLight;
         var p = Current;
         var app = Application.Current;
         if (app == null) return;

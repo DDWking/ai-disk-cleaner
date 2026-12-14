@@ -110,6 +110,8 @@ public partial class MainWindow
 
     private void ApplyTreeFilter()
     {
+        ++_folderRequest;
+        _organizeNote = "";
         foreach (var n in _organizeAll)
             if (n.IsExpanded) n.Collapse();
         _filterExpandedNodes.Clear();
@@ -175,8 +177,43 @@ public partial class MainWindow
         return id;
     }
 
-    // 展开或预览创建的文件行只属于父目录，不能成为全局分类和搜索的独立入口。
-    private bool IsFilterCandidate(OrganizeNode n) => n.IsDirectoryNode && !_filterDrillOnlyNodes.Contains(n) && !n.IsClassifyGroupHeader;
+    // 磁盘视图只收录已索引的文件夹。进入目录后允许显示该目录内按需创建的行。
+    private bool IsFilterCandidate(OrganizeNode n)
+    {
+        if (n.IsClassifyGroupHeader || n.Dir.IsReparsePoint) return false;
+        if (_navigation.Folder is not { } scope)
+            return n.IsDirectoryNode && !_filterDrillOnlyNodes.Contains(n);
+        return !ReferenceEquals(n, scope) && !OrganizePathIsSame(n.FullPath, scope.FullPath)
+            && OrganizePathIsUnder(n.FullPath, scope.FullPath);
+    }
+
+    private void UpdateBrowseHints(List<OrganizeNode> candidates)
+    {
+        // 自底向上汇总。有可清理的父项时，向更高层只传父项大小，防止重复计数。
+        var totals = new Dictionary<FileEntry, long>();
+        foreach (var n in candidates)
+        {
+            if (AdviceFor(n) != FolderColorTone.Green || n.Size <= 0) continue;
+            for (var parent = n.Dir.Parent; parent != null && parent != _root; parent = parent.Parent)
+            {
+                if (!_organizeByDir.TryGetValue(parent, out var ancestor)) continue;
+                if (ancestor == _navigation.Folder || AdviceFor(ancestor) == FolderColorTone.Green) break;
+                totals[parent] = totals.GetValueOrDefault(parent) + n.Size;
+            }
+        }
+        foreach (var node in _organizeRows)
+        {
+            if (node.IsKeptByUser) node.SetBrowseHint(Loc.IsEn ? "Allowlisted" : "白名单");
+            else if (AdviceFor(node) == FolderColorTone.Green) node.SetBrowseHint(Loc.IsEn ? "Cleanable" : "可清理");
+            else if (totals.TryGetValue(node.Dir, out long bytes))
+            {
+                string size = FileEntry.FormatSize(bytes);
+                node.SetBrowseHint(Loc.IsEn ? $"{size} cleanable" : $"含 {size} 可清理", true);
+            }
+            else if (node.IsLongUnchanged) node.SetBrowseHint(Loc.IsEn ? "Unchanged" : "久未改动");
+            else node.SetBrowseHint(node.HasSuggestion ? OrganizeNode.SuggestionLabel : "");
+        }
+    }
 
     private bool MatchesAdvice(OrganizeNode n) => MatchesAdvice(n, _organizeColorFilter);
 
@@ -228,37 +265,10 @@ public partial class MainWindow
 
     private void UpdateSortLabels()
     {
-        string arrow = _classifyView.Ascending ? " ↑" : " ↓";
-        SortTreeName.Content = (Loc.IsEn ? "Name" : "名称") + (_classifyView.SortByName ? arrow : " ↕");
-        SortTreeSize.Content = (Loc.IsEn ? "Size" : "大小") + (_classifyView.SortByName ? " ↕" : arrow);
-    }
-
-    private void FoldTree_Click(object sender, RoutedEventArgs e)
-    {
-        if (_organizeRows.Any(n => n.IsExpanded))
-        {
-            ApplyTreeFilter();
-            return;
-        }
-        int budget = _organizeRows.Count;
-        foreach (var n in _organizeRows.Where(n => n.CanExpand).ToList())
-        {
-            if (FolderOrganize.RowBudgetReached(budget)) break;
-            if (!n.ChildrenLoaded) Materialize(n, FolderOrganize.MaxMaterializePerNode);
-            if (n.Children.Count == 0) continue;
-            if (HasTreeFilter) _filterExpandedNodes.Add(n);
-            n.Expand();
-            budget += n.Children.Count;
-        }
-        RefreshOrganizeRows();
-    }
-
-    private void Density_Click(object sender, RoutedEventArgs e)
-    {
-        bool compact = !Equals(OrganizeGrid.Tag, "compact");
-        OrganizeGrid.Tag = compact ? "compact" : null;
-        OrganizeGrid.MinRowHeight = compact ? 36 : 56;
-        DensityButton.ToolTip = compact ? (Loc.IsEn ? "Normal rows" : "标准行距") : (Loc.IsEn ? "Compact rows" : "紧凑行距");
+        string arrow = _classifyView.Ascending ? "↑" : "↓";
+        SortTreeName.Content = (Loc.IsEn ? "Name" : "名称") + " " + (_classifyView.SortByName ? arrow : "↕");
+        SizeSortLabel.Text = Loc.IsEn ? "Size" : "大小";
+        SizeSortArrow.Text = _classifyView.SortByName ? "↕" : arrow;
     }
 
     private void RowMenu_Click(object sender, RoutedEventArgs e)
@@ -281,47 +291,42 @@ public partial class MainWindow
 
     private void SelectListed_Click(object sender, RoutedEventArgs e)
     {
-        if (_folderDeleteService.IsBusy) return;
+        if (FolderDelete.IsBusy) return;
         foreach (var n in _organizeRows)
             if (AdviceFor(n) == FolderColorTone.Green) n.IsChecked = SelectListed.IsChecked == true;
         OrganizeSelect_Click(sender, e);
     }
 
-    private sealed record SideRow(Button Button, TextBlock Caption, TextBlock Count, TextBlock Capacity);
+    private sealed record SideRow(Button Button, TextBlock Caption, TextBlock Size);
     private readonly Dictionary<string, SideRow> _sideRows = new(StringComparer.OrdinalIgnoreCase);
 
     private void UpdateSideRow(StackPanel parent, string key, string caption, string icon,
-        int count, long? bytes, bool active, Action select)
+        int count, long bytes, bool active, Action select)
     {
         if (!_sideRows.TryGetValue(key, out var row))
         {
             var body = new DockPanel();
             var glyph = new System.Windows.Shapes.Path
             {
-                Data = (Geometry)FindResource(icon), Stretch = Stretch.Uniform,
-                Width = 15, Height = 15, Margin = new Thickness(0, 0, 9, 0)
+                Style = (Style)FindResource("LineIcon"), Data = (Geometry)FindResource(icon),
+                Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center
             };
-            glyph.SetBinding(System.Windows.Shapes.Shape.FillProperty, new System.Windows.Data.Binding("Foreground")
-                { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) });
             body.Children.Add(glyph);
-            var capacity = new TextBlock { Style = (Style)FindResource("ToolLabel") };
-            DockPanel.SetDock(capacity, Dock.Right);
-            body.Children.Add(capacity);
-            var number = new TextBlock { Style = (Style)FindResource("ToolLabel"), Margin = new Thickness(5, 0, 0, 0) };
-            DockPanel.SetDock(number, bytes == null ? Dock.Right : Dock.Left);
-            var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-            if (bytes != null) body.Children.Add(title);
+            var number = new TextBlock { Style = (Style)FindResource("ToolLabel"), FontWeight = FontWeights.Normal, Margin = new Thickness(6, 0, 0, 0) };
+            DockPanel.SetDock(number, Dock.Right);
             body.Children.Add(number);
-            if (bytes == null) body.Children.Add(title);
+            var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            body.Children.Add(title);
             var button = new Button { Style = (Style)FindResource("SideFilter"), Content = body, Tag = key };
             button.Click += (_, _) => select();
             parent.Children.Add(button);
-            _sideRows.Add(key, row = new SideRow(button, title, number, capacity));
+            _sideRows.Add(key, row = new SideRow(button, title, number));
         }
         row.Caption.Text = caption;
-        row.Count.Text = count.ToString("N0");
-        row.Capacity.Text = bytes is long size ? FileEntry.FormatSize(size) : "";
-        row.Button.ToolTip = $"{caption}  {count:N0}  {row.Capacity.Text}";
+        row.Size.Text = FileEntry.FormatSize(bytes);
+        row.Size.SetResourceReference(ForegroundProperty, active ? "BrandAccent" : "TextDim");
+        string items = Loc.IsEn ? $"{count:N0} items" : $"{count:N0} 项";
+        row.Button.ToolTip = $"{caption}  {items}  ·  {row.Size.Text}";
         row.Button.IsEnabled = active || count > 0 || key == "all";
         if (active) row.Button.SetResourceReference(BackgroundProperty, "BrandAccentSoft");
         else row.Button.ClearValue(BackgroundProperty);
@@ -334,23 +339,28 @@ public partial class MainWindow
         if (CategoryFilters == null) return;
         if (_classifyCachedCats.Count == 0) RefreshClassifyCategoryMemo();
         var candidates = _organizeAll.Where(IsFilterCandidate).ToList();
+        UpdateBrowseHints(candidates);
+        var scope = _navigation.Folder;
+        var children = scope == null ? _organizeRoots : _filterDrillChildren.GetValueOrDefault(scope) ?? [];
         void Advice(string key, string caption, string icon, FolderColorTone? tone)
         {
-            var roots = tone == null ? _organizeRoots : TopLevelMatches(candidates.Where(n => MatchesAdvice(n, tone))).ToList();
-            long bytes = tone == null ? _root?.Size ?? 0 : roots.Sum(n => n.Size);
+            var roots = tone == null ? children : TopLevelMatches(candidates.Where(n => MatchesAdvice(n, tone))).ToList();
+            long bytes = tone == null ? scope?.Size ?? _root?.Size ?? 0 : roots.Sum(n => n.Size);
             UpdateSideRow(OrganizeFilterBar, key, caption, icon, roots.Count, bytes,
                 _organizeColorFilter == tone, () => SetColorFilter(tone));
         }
-        Advice("all", Loc.IsEn ? "All" : "全部", "IconApps", null);
-        Advice("green", Loc.IsEn ? "Clean" : "可清理", "IconTrash", FolderColorTone.Green);
-        Advice("suggested", OrganizeNode.SuggestionLabel, "IconFolderOpen", FolderColorTone.Suggested);
-        _sideRows["suggested"].Button.ToolTip = Loc.IsEn
-            ? "Total folder size. Only some contents may need attention."
-            : "显示相关文件夹的总占用，实际可释放空间取决于保留哪些内容。";
-        Advice("yellow", Loc.IsEn ? "Review" : "待看", "IconEye", FolderColorTone.Yellow);
-        Advice("red", Loc.IsEn ? "Protected" : "保护", "IconShieldOutline", FolderColorTone.Red);
-        var counts = candidates.Where(MatchesAdvice).GroupBy(CategoryFor, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => TopLevelMatches(g).Count(), StringComparer.OrdinalIgnoreCase);
+        Advice("all", Loc.IsEn ? "All" : "全部", "LineLayoutGrid", null);
+        Advice("green", Loc.IsEn ? "Clean" : "可清理", "LineTrash2", FolderColorTone.Green);
+        Advice("suggested", OrganizeNode.SuggestionLabel, "LineFolderOpen", FolderColorTone.Suggested);
+        _sideRows["suggested"].Button.ToolTip += Loc.IsEn ? " (total folder size)" : "（目录总大小）";
+        Advice("yellow", Loc.IsEn ? "Review" : "待看", "LineEye", FolderColorTone.Yellow);
+        Advice("red", Loc.IsEn ? "Protected" : "保护", "LineShield", FolderColorTone.Red);
+        var totals = candidates.Where(MatchesAdvice).GroupBy(CategoryFor, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g =>
+            {
+                var roots = TopLevelMatches(g).ToList();
+                return (Count: roots.Count, Bytes: roots.Sum(n => n.Size));
+            }, StringComparer.OrdinalIgnoreCase);
         var categories = _classifyCachedCats.Where(c => c.Enabled).Select(c => (c.Id, c.Name))
             .Append((Id: ClassifyCategoryRule.KeepId, Name: Loc.IsEn ? "Other" : "未归类")).ToList();
         if (!CategoryFilters.Children.OfType<Button>().Select(b => b.Tag as string).SequenceEqual(categories.Select(c => "cat:" + c.Id)))
@@ -360,9 +370,10 @@ public partial class MainWindow
         }
         foreach (var (id, name) in categories)
         {
-            string icon = id switch { "games" => "IconApps", "media" => "IconEye", "dev" => "IconDriveOutline",
-                "docs" => "IconFileLines", "installers" => "IconFolderOpen", _ => "IconFolderOutline" };
-            UpdateSideRow(CategoryFilters, "cat:" + id, name, icon, counts.GetValueOrDefault(id), null,
+            string icon = id switch { "games" => "LineGamepad2", "media" => "LineFilm", "dev" => "LineCodeXml",
+                "docs" => "LineFileText", "installers" => "LinePackageOpen", _ => "LineFolder" };
+            var total = totals.GetValueOrDefault(id);
+            UpdateSideRow(CategoryFilters, "cat:" + id, name, icon, total.Count, total.Bytes,
                 _classifyView.Category == id, () => SetCategoryFilter(id));
         }
         ResetCategory.Visibility = _classifyView.Category == null ? Visibility.Collapsed : Visibility.Visible;
@@ -370,7 +381,6 @@ public partial class MainWindow
         TreeTitle.Text = Loc.IsEn ? "Folders" : "目录树";
         var visible = _organizeRows.Where(n => !n.IsCoveredByAncestor).ToList();
         TreeStats.Text = (Loc.IsEn ? $"{_organizeRows.Count:N0} items" : $"{_organizeRows.Count:N0} 项") + "  ·  " + FileEntry.FormatSize(visible.Sum(n => n.Size));
-        FoldTree.IsEnabled = _organizeRows.Any(n => n.CanExpand || n.IsExpanded);
-        FoldTree.ToolTip = _organizeRows.Any(n => n.IsExpanded) ? (Loc.IsEn ? "Collapse all" : "全部收起") : (Loc.IsEn ? "Expand one level" : "展开一级");
+        UpdateFolderPath();
     }
 }

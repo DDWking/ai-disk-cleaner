@@ -201,8 +201,8 @@ public static class Program
         Check("OrganizeGrid.RowHeight 仍是 NaN（自动行高）",
             orgGrid != null && double.IsNaN(orgGrid.RowHeight),
             orgGrid?.RowHeight.ToString() ?? "null");
-        Check("OrganizeGrid.MinRowHeight >= 46",
-            orgGrid != null && orgGrid.MinRowHeight >= 46);
+        Check("OrganizeGrid uses compact rows with room for text and actions",
+            orgGrid != null && orgGrid.MinRowHeight is >= 36 and <= 40);
         Check("OrganizeGrid 虚拟化开启",
             orgGrid != null && orgGrid.EnableRowVirtualization
             && VirtualizingPanel.GetIsVirtualizing(orgGrid));

@@ -39,7 +39,7 @@ public partial class MainWindow
     private CancellationTokenSource? _classifyCts;
     private bool _classifyHasAiPlan;
     private int _classifyBuiltForScan = -1;
-    private Dictionary<string, string>? _classifyFastInstalled;
+    private readonly Lazy<Dictionary<string, string>> _classifyFastInstalled;
 
     private void RefreshClassifyCategoryMemo() =>
         _classifyView.Categories = App.Settings.EffectiveClassifyCategories();
@@ -98,12 +98,12 @@ public partial class MainWindow
         var baseIgnored = App.Settings.ClassifyIgnoredPaths.ToList();
         var built = await Task.Run(() =>
         {
-            _classifyFastInstalled ??= FolderClassificationService.ReadInstalledLocationsFast();
+            var installed = _classifyFastInstalled.Value;
             var ignored = new HashSet<string>(baseIgnored, StringComparer.OrdinalIgnoreCase);
             foreach (var k in _keepStore.ListAll())
                 ignored.Add(k.Path);
             var context = FolderClassificationService.BuildContext(
-                _folderPurpose.Evidence, _classifyFastInstalled, ignored);
+                _folderPurpose.Evidence, installed, ignored);
             return FolderClassificationService.BuildCandidates(root, cats, context, includeDl);
         });
 

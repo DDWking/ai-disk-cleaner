@@ -294,6 +294,14 @@ public sealed class FolderDeleteBar : INotifyPropertyChanged
     }
 
     /// <summary>执行结束：如实写入汇总，失败/不确定项留在提示里。</summary>
+    public void ResetWork()
+    {
+        _busy = _cancelable = _hasResult = false;
+        _stateText = _progressText = "";
+        SetNote("");
+        RaiseAll();
+    }
+
     public void Finish(FolderDeleteResult result)
     {
         _busy = false;

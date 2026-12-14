@@ -105,28 +105,27 @@ Assert-True 'legacy CleanPane stays collapsed in merged cleanup mode' `
     ($xaml -match '(?s)x:Name="CleanPane"[^>]*Visibility="Collapsed"')
 
 # --- 3. tidy-up workspace structure -----------------------------------------
-Assert-True 'tree columns keep folder, purpose, advice, modified date and size in order' `
-    ($xaml -match '(?s)x:Name="ColOrgName".*?x:Name="ColOrgPurpose".*?x:Name="ColOrgAdvice".*?x:Name="ColOrgDate".*?x:Name="ColOrgSize"' -and
-     $xaml -notmatch 'ColOrgAction')
+Assert-True 'folder browser keeps exactly four data columns and a date without time' `
+    ($orgPane -match '(?s)x:Name="ColOrgName".*?x:Name="ColOrgPurpose".*?x:Name="ColOrgDate".*?Dir.ModifiedDate.*?x:Name="ColOrgSize"' -and
+     $orgPane -notmatch 'ColOrgAction|ColOrgAdvice|SizeBarWidth')
 Assert-True 'tree keeps full paths in name tooltips and the detail dialog, not in a duplicate line' `
-    ($xaml -match 'x:Name="OrgNameText"[^>]*ToolTip="\{Binding FullPath\}"' -and
+    ($xaml -match 'x:Name="OpenEntry"[^>]*ToolTip="\{Binding FullPath\}"' -and
      $xaml -notmatch 'Style="\{StaticResource SubLine\}" Text="\{Binding FullPath\}"' -and
      $xaml -match 'x:Name="DetailPathText"')
 Assert-True 'tidy-up does not copy the clean candidate space or clean buttons' `
     ($orgPane.Length -gt 0 -and $orgPane -notmatch 'CheckAndCleanBtn' -and
      $orgPane -notmatch 'CleanSelectionSummary' -and $orgPane -notmatch 'CleanActionBar')
-Assert-True 'tree rows support normal and compact density and use recycled containers' `
-    ($xaml -match 'RowHeight="NaN"' -and $xaml -match 'MinRowHeight="56"' -and
-     $xaml -match 'Click="Density_Click"' -and $orgPane -match 'VirtualizingPanel.VirtualizationMode="Recycling"')
+Assert-True 'fixed density and recycled containers without expansion tools' `
+    ($orgPane -notmatch 'Density_Click|FoldTree_Click|OrganizeExpand_Click|ExpandGlyphKey' -and
+     $orgPane -match 'VirtualizingPanel.VirtualizationMode="Recycling"')
 Assert-True 'purpose text opens the detail pane without a separate action column' `
     ($xaml -match '(?s)x:Name="ColOrgPurpose".*?Click="OrganizePurpose_Click".*?Binding DisplayOrClassifyReasonLine' -and
      $xaml -notmatch 'OrganizeRowDetailBtn_Click' -and
      $xaml -match '(?s)x:Name="ColOrgSize"(?:(?!</DataGridTemplateColumn>).)*</DataGridTemplateColumn>\s*</DataGrid.Columns>' -and
      $orgsrc -match '(?s)private void OrganizePurpose_Click(?:(?!private void).)*ShowOrganizeItemDetail\(node\);')
-Assert-True 'the left arrow is the single expand/collapse entry' `
-    ($xaml -match 'x:Name="ColOrgName"' -and
-     [regex]::Match($xaml, '(?s)x:Name="ColOrgName".*?OrganizeExpand_Click').Success -and
-     [regex]::Match($xaml, '(?s)x:Name="ColOrgName".*?Binding ExpandGlyphKey').Success)
+Assert-True 'folder navigation uses one back arrow and clickable breadcrumbs' `
+    ($orgPane -match 'Click="FolderName_Click"' -and $orgPane -notmatch 'FolderUp|LineArrowUp' -and
+     [regex]::Matches($orgPane, 'Click="FolderBack_Click"').Count -eq 1 -and $orgPane -match 'x:Name="FolderPath"')
 Assert-True 'the actions column is gone; opening a folder lives in the context menu' `
     ($xaml -notmatch 'ColOrgAction' -and $xaml -match 'OrganizeOpen_Click' -and
      $xaml -match 'Header="在资源管理器中打开"')
@@ -179,13 +178,13 @@ Assert-True 'the test button validates a real chat round-trip' `
      $cs -match 'ChatModelFactory\.Create')
 Assert-True 'chat completions endpoint is derived from the base url' `
     ($chat -match '/chat/completions')
-Assert-True 'settings expose Preset (DeepSeek/Gemini) vs Custom (URL + 4-protocol) editor and AdminAdvice modal' `
+Assert-True 'preset and custom editors, white theme, minimal title bar' `
     ($xaml -match 'x:Name="AiModePresetBtn"' -and $xaml -match 'x:Name="AiModeCustomBtn"' -and
      $xaml -match 'x:Name="PresetBtnDeepSeek"' -and $xaml -match 'x:Name="PresetBtnGemini"' -and
      $xaml -notmatch 'x:Name="PresetBtnOpenAi"' -and $xaml -notmatch 'x:Name="PresetBtnOllama"' -and
      $xaml -match 'x:Name="AiUrlBox"' -and $xaml -match 'x:Name="AiProtocolBox"' -and
      $xaml -match 'x:Name="AiDecisionModelBox"' -and $xaml -match 'x:Name="AiTestBtn"' -and
-     $xaml -match 'x:Name="AdminAdviceBody"' -and $xaml -match 'x:Name="AdminStatusChip"')
+     $xaml -match 'x:Name="ThemeLightBtn"' -and $xaml -notmatch 'AdminAdviceBody|AdminStatusChip|ThemeToggleBtn|ThemeDarkBtn|TitleDriveSub')
 Assert-True 'the Jev decision channel is gone from source and composition root' `
     (-not (Test-Path -LiteralPath (Join-Path $repo 'src\AiDiskCleaner\Services\AiGateway.cs')) -and
      -not (Test-Path -LiteralPath (Join-Path $repo 'src\AiDiskCleaner\Services\AiClient.cs')) -and
@@ -338,7 +337,7 @@ Assert-True 'uninstall / BCU / leftover files and XAML are gone' `
      $cs -notmatch 'UninstallTools')
 
 $manifest = Read-Text 'src\AiDiskCleaner\app.manifest'
-Assert-True 'app.manifest uses asInvoker so non-admin users can launch directly' `
+Assert-True 'manifest leaves elevation to the application startup gate' `
     ($manifest -match 'level="asInvoker"' -and $manifest -notmatch 'requireAdministrator')
 
 # 发布产物：取 dist 下最新的 AiDiskCleaner-v*-win-x64-portable.zip（兼容 DashaoHuo-*-win-x64 解压目录）。

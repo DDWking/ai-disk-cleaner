@@ -22,6 +22,7 @@
   </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
+    <None Update="Assets\Lucide-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- v4.1：移除 Bulk Crap Uninstaller 软件卸载与 Node/SQLite 依赖，保留 MFT/通用规则与多协议并发 AI。 -->
 </Project>

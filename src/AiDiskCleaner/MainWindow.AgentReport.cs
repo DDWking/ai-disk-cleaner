@@ -100,8 +100,8 @@ public partial class MainWindow
             var (built, cache) = await Task.Run(() =>
             {
                 var snapshot = new AnalysisCache(cachePath, scope, refresh);
-                _classifyFastInstalled ??= FolderClassificationService.ReadInstalledLocationsFast();
-                var ctx = FolderClassificationService.BuildContext(_folderPurpose.Evidence, _classifyFastInstalled, ignored);
+                var installed = _classifyFastInstalled.Value;
+                var ctx = FolderClassificationService.BuildContext(_folderPurpose.Evidence, installed, ignored);
                 return (FolderClassificationService.BuildCandidates(root, categories, ctx, includeDownloads, cache: snapshot), snapshot);
             }, cts.Token);
             cts.Token.ThrowIfCancellationRequested();
@@ -249,7 +249,7 @@ public partial class MainWindow
     private void UpdateAiReportButton()
     {
         if (AiReportBtn == null) return;
-        AiReportBtn.IsEnabled = _root != null && !_scanning && !_agentBusy;
+        AiReportBtn.IsEnabled = _root != null && !_scanning && !_agentBusy && !FolderDelete.IsBusy;
         if (!_agentBusy)
             AiReportBtnText.Text = _lastAgentReport == null ? (Loc.IsEn ? "AI analysis" : "AI 分析") : (Loc.IsEn ? "Analyze again" : "重新分析");
         AiReportBtn.ToolTip = Loc.IsEn ? "Analyze folders on this drive" : "分析当前磁盘的目录用途和清理建议";

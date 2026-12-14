@@ -73,6 +73,36 @@ internal static class FolderSuggestionRules
             (dir.Size >= 32 * MiB || AppSignatures.IsSafeCache(dir.FullPath));
     }
 
+    internal static List<(FileEntry Entry, int Depth)> FindScopedCleanup(FileEntry scope, HashSet<FileEntry> known,
+        PersistentKeepStore keep, int budget, CancellationToken ct)
+    {
+        var found = new List<(FileEntry, int)>();
+        var pending = new Stack<(FileEntry Dir, int Depth)>();
+        pending.Push((scope, 0));
+        var seen = new HashSet<FileEntry> { scope };
+        while (pending.TryPop(out var current))
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var child in current.Dir.ChildList)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (child.IsReparsePoint || child.IsFilesGroup || child.IsSystem) continue;
+                if (child.IsDirectory)
+                {
+                    if (!seen.Add(child) || child.IsCachePartial || keep.IsKept(child.FullPath)) continue;
+                    if (child.HasChildren) pending.Push((child, current.Depth + 1));
+                    if (!OrganizeNode.IsCacheName(child.Name) || !AppSignatures.IsSafeCache(child.FullPath)) continue;
+                }
+                else if (!OrganizeNode.IsTemporaryFile(child)) continue;
+                if (child.Size <= 0 || known.Contains(child) || keep.IsKept(child.FullPath) ||
+                    ProtectedPaths.IsCleanupBlocked(child)) continue;
+                found.Add((child, current.Depth + 1));
+                if (found.Count >= budget) return found;
+            }
+        }
+        return found;
+    }
+
     internal static string Describe(FileEntry dir, DateTime today, string? downloadsPath = null)
     {
         if (!dir.IsDirectory || dir.IsReparsePoint || dir.IsFilesGroup ||

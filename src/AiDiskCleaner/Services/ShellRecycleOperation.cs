@@ -58,14 +58,14 @@ public sealed class ShellRecycleOperation : IFolderRecycleOperation
         return FolderRecycleNative.TryQueryRecycleBin(root, out tech);
     }
 
-    public RecycleShellResult Recycle(string path)
+    public RecycleShellResult Recycle(string path, Action<uint, uint>? report = null)
     {
         if (!CanRecycle(path, out var why))
             return RecycleShellResult.Fail(unchecked((int)0x80070032), "recycle unavailable: " + why);
 
         try
         {
-            FolderRecycleNative.RecycleRequired(path);
+            FolderRecycleNative.RecycleRequired(path, report);
             return RecycleShellResult.Ok("IFileOperation + FOFX_RECYCLEONDELETE");
         }
         catch (OperationCanceledException ex)

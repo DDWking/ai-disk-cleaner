@@ -867,6 +867,8 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     };
 
     internal static bool IsCacheName(string name) => SafeCacheDirNames.Contains(name);
+    internal static bool IsTemporaryFile(FileEntry file) => IsListableFile(file) &&
+        GreenFileExtensions.Contains(System.IO.Path.GetExtension(file.Name));
     internal static string CacheReviewTip => Loc.IsEn
         ? "Possible cache. Check which app owns this folder before clearing it."
         : "疑似缓存或日志 · 仅目录名匹配，请确认所属软件及内容，优先从软件内清理。";
@@ -902,6 +904,18 @@ public sealed class OrganizeNode : INotifyPropertyChanged
     private DateTime? _lastContentChange;
     private string _reviewHint = "";
     public static string SuggestionLabel => Loc.IsEn ? "Suggestions" : "建议整理";
+
+    public string BrowseHint { get; private set; } = "";
+    public bool CanOpenCleanHint { get; private set; }
+
+    internal void SetBrowseHint(string text, bool opensCleanView = false)
+    {
+        if (BrowseHint == text && CanOpenCleanHint == opensCleanView) return;
+        BrowseHint = text;
+        CanOpenCleanHint = opensCleanView;
+        Raise(nameof(BrowseHint));
+        Raise(nameof(CanOpenCleanHint));
+    }
 
     private bool CanSuggest => Dir.IsDirectory && !IsClassifyGroupHeader && !IsKeptByUser &&
         !IsSelectionProtected && !ContainsProtectedItem && !Dir.IsReparsePoint && !Dir.IsFilesGroup &&

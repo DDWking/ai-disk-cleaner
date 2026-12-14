@@ -39,5 +39,5 @@ public interface IFolderRecycleOperation
     /// 把单个路径送入回收站。任何失败都通过 <see cref="RecycleShellResult"/> 返回；
     /// 只在调用本身无法完成（COM 激活失败等）时抛异常。
     /// </summary>
-    RecycleShellResult Recycle(string path);
+    RecycleShellResult Recycle(string path, Action<uint, uint>? report = null);
 }

@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Windows;
-using System.Windows.Input;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 using AiDiskCleaner.Services.Agent;
@@ -30,12 +29,11 @@ public sealed class DriveCardItem : INotifyPropertyChanged
     }
     public bool IsHighUsage { get; init; }
     public bool IsCached { get; init; }
-    public bool IsPreloading { get; init; }
     public string RescanTip { get; init; } = "";
 }
 
 /// <summary>
-/// 启动多盘自动扫描（C:\ 与 D:\）、卸载清单预加载，以及跨盘切换秒级缓存。
+/// 只在用户切换磁盘时加载目录，复用本次运行已完成的扫描和视图。
 /// </summary>
 public partial class MainWindow
 {
@@ -47,7 +45,7 @@ public partial class MainWindow
         public bool UsedFallback { get; set; }
         public string FallbackReason { get; set; } = "";
         public double ScanElapsedSeconds { get; set; }
-        public DateTimeOffset ScannedAt { get; set; }
+        public bool IsDiskSnapshot { get; init; }
 
         public List<FileEntry> AllFiles { get; set; } = new();
         public CleanReport? CleanReport { get; set; }
@@ -63,6 +61,7 @@ public partial class MainWindow
     // 一块盘独占一组行和索引。离开时仅交接引用；不保存 DataGrid、行控件或动画时钟。
     private sealed class DriveView
     {
+        public FolderNavigation Navigation { get; init; } = new();
         public required ObservableCollection<OrganizeNode> Rows { get; init; }
         public required List<OrganizeNode> All { get; init; }
         public required List<OrganizeNode> Roots { get; init; }
@@ -91,15 +90,9 @@ public partial class MainWindow
     private bool _loadingDrive;
 
     private readonly Dictionary<string, DriveScanCacheEntry> _driveCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Task<DriveScanCacheEntry?>> _bgScanTasks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (string Label, long Total, long Free, long Tick)> _driveInfoMemo = new(StringComparer.OrdinalIgnoreCase);
     private readonly ObservableCollection<DriveCardItem> _driveCards = new();
-    private CancellationTokenSource? _preloadCts;
     private string _activeDriveKey = "";
-    private bool _startupQueueStarted;
-    private FileEntry? _collectingFilesForRoot;
-    private string _bgPreloadMessage = "";
-    private bool _bgPreloadBusy;
 
     private static string NormalizeDriveKey(string? drive)
     {
@@ -135,19 +128,20 @@ public partial class MainWindow
         entry.UsedFallback = _scanUsedFallback;
         entry.FallbackReason = _scanFallbackReason;
         entry.ScanElapsedSeconds = _scanElapsed;
-        entry.ScannedAt = DateTimeOffset.Now;
         entry.AllFiles = _allFiles;
         entry.CleanReport = _report;
         entry.Layered = _layered;
         entry.DupIncomplete = _dupIncomplete;
         entry.AgentSession = _agentSession;
         entry.AgentReport = _lastAgentReport;
+        entry.ClassificationChecked |= _classifyBuiltForScan == _scanGeneration;
         entry.View = new DriveView
         {
             Rows = _organizeRows, All = _organizeAll, Roots = _organizeRoots, ByDir = _organizeByDir,
             EntryPoints = _organizeEntryPoints, Unlisted = _organizeUnlistedTotal, Note = _organizeNote,
             Skipped = _organizeSkipped, Usage = _analysisUsage,
             Annotations = _aiReportAnnotations, DirectFiles = _directFilesMaterialized,
+            Navigation = _navigation,
             FilterExpanded = _filterExpandedNodes, DrillChildren = _filterDrillChildren,
             DrillOnly = _filterDrillOnlyNodes, Filter = _organizeColorFilter,
             PendingOnly = _organizePendingOnly, FilterSet = _organizeFilterSet,
@@ -197,6 +191,8 @@ public partial class MainWindow
     {
         _organizeGeneration++;
         _organizeBuiltForScan = _scanGeneration;
+        StopFolderIndex();
+        _navigation = view.Navigation;
         _organizeRows = view.Rows;
         _organizeAll = view.All;
         _organizeRoots = view.Roots;
@@ -244,6 +240,7 @@ public partial class MainWindow
         _loadingDrive = false;
         SetTopScanBeam(false);
         AttachDriveView(view);
+        if (_navigation.Folder is { } current) _ = IndexFolderAsync(current);
         ShowOrganizeState(view.Roots.Count == 0 ? OrganizeStateKind.Empty : OrganizeStateKind.None);
         UpdateOrganizeHeader();
         UpdateVolumeInfo();
@@ -253,13 +250,13 @@ public partial class MainWindow
         UpdateAiReportButton();
         UpdateStopButton();
         SetStatus($"{entry.Drive} 已就绪");
-        if (entry.CleanReport == null && CleanPane?.Visibility == Visibility.Visible)
+        if (!entry.IsDiskSnapshot && entry.CleanReport == null && CleanPane?.Visibility == Visibility.Visible)
             _ = RunCleanPipelineAsync(entry.Root);
     }
 
     private async Task HandleDriveSelectionChangedAsync()
     {
-        if (!IsUiReady) return;
+        if (!IsUiReady || FolderDelete.IsBusy) return;
         string target = NormalizeDriveKey(DriveBox.SelectedItem?.ToString());
         if (target.Length == 0 || target == _activeDriveKey) return;
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -267,7 +264,6 @@ public partial class MainWindow
         using var request = new CancellationTokenSource();
         _driveSwitchCts = request;
         var ct = request.Token;
-        CancelStartupChoreographyAndFlush();
         if (!_loadingDrive) SaveActiveDriveToCache();
         CancelQuietly(_scanCts);
         CancelQuietly(_classifyCts);
@@ -285,7 +281,6 @@ public partial class MainWindow
         bool Current() => !ct.IsCancellationRequested && generation == _scanGeneration && target == _activeDriveKey;
         try
         {
-            bool diskSnapshot = false;
             _driveCache.TryGetValue(target, out var entry);
             bool hot = entry?.View != null;
             if (!hot)
@@ -312,46 +307,33 @@ public partial class MainWindow
                 {
                     var root = await Task.Run(() => OrganizeTreeCache.TryLoad(target, out _), ct);
                     if (!Current()) return;
-                    if (!_driveCache.TryGetValue(target, out entry))
+                    if (root == null)
                     {
-                        if (root != null)
-                        {
-                            entry = new DriveScanCacheEntry { Drive = target, Root = root };
-                            diskSnapshot = true;
-                        }
-                        else if (_bgScanTasks.TryGetValue(target, out var pending))
-                            entry = await pending.WaitAsync(ct);
+                        _loadingDrive = false;
+                        SetTopScanBeam(false);
+                        RunScan();
+                        return;
                     }
+                    entry = new DriveScanCacheEntry { Drive = target, Root = root, IsDiskSnapshot = true };
                 }
+                string signature = AiConfigSignature();
+                var prepared = await Task.Run(() => PrepareDriveView(entry.Root, generation, signature, ct), ct);
                 if (!Current()) return;
-                if (entry == null)
-                {
-                    _loadingDrive = false;
-                    SetTopScanBeam(false);
-                    RunScan();
-                    return;
-                }
-                if (entry.View == null)
-                {
-                    string signature = AiConfigSignature();
-                    var prepared = await Task.Run(() => PrepareDriveView(entry.Root, generation, signature, ct), ct);
-                    if (!Current()) return;
-                    entry.View = prepared;
-                }
+                entry.View = prepared;
                 _driveCache[target] = entry;
             }
             double preparedMs = watch.Elapsed.TotalMilliseconds;
             RestoreDriveFromCache(entry!);
             double appliedMs = watch.Elapsed.TotalMilliseconds;
             _ = TraceDriveSwitchAsync(watch, generation, hot, preparedMs, appliedMs);
-            if (!entry!.ClassificationChecked && !entry.View!.HasPlan && !_agentBusy)
+            // 磁盘快照只是预览。切盘中止更新后仍需刷新，分类等真实目录就绪再恢复。
+            if (entry!.IsDiskSnapshot)
             {
-                await TryRestorePersistedVirtualClassifyAsync(entry.Root, generation, target);
-                if (!Current()) return;
-                entry.ClassificationChecked = true;
-            }
-            if (diskSnapshot && !_agentBusy && !_bgScanTasks.ContainsKey(target))
                 _ = RunScanCoreAsync(silentRefresh: true);
+                return;
+            }
+            if (!entry.ClassificationChecked && !entry.View!.HasPlan && !_agentBusy)
+                await TryRestorePersistedVirtualClassifyAsync(entry.Root, generation, target);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
@@ -377,49 +359,6 @@ public partial class MainWindow
         if (generation != _scanGeneration) return;
         double elapsedMs = watch.Elapsed.TotalMilliseconds;
         await Task.Run(() => AppLog.Info("Perf", $"drive-switch hot={hot} prepareMs={preparedMs:0.0} applyMs={appliedMs - preparedMs:0.0} dispatcherMs={elapsedMs:0.0}"));
-    }
-
-    private void ShowBgPreloadBanner(string message, bool busy)
-    {
-        _bgPreloadMessage = message ?? "";
-        _bgPreloadBusy = busy;
-        if (BgPreloadBanner == null || BgPreloadText == null) return;
-        string bgKey = busy ? "BrandAccentSoft" : "CardSurface";
-        string fgKey = busy ? "BrandAccent" : "TextDim";
-        string borderKey = busy ? "BrandAccentSoft" : "Border";
-        BgPreloadBanner.Background = ThemeService.Brush(bgKey);
-        BgPreloadBanner.BorderBrush = ThemeService.Brush(borderKey);
-        BgPreloadText.Foreground = ThemeService.Brush(fgKey);
-        BgPreloadText.Text = _bgPreloadMessage;
-        if (BgPreloadProgress != null)
-        {
-            BgPreloadProgress.Foreground = ThemeService.Brush("BrandAccent");
-            BgPreloadProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        }
-        bool wasHidden = BgPreloadBanner.Visibility != Visibility.Visible;
-        BgPreloadBanner.Visibility = Visibility.Visible;
-        RefreshDriveCards();
-    }
-
-    private void HideBgPreloadBanner()
-    {
-        _bgPreloadMessage = "";
-        if (BgPreloadBanner != null)
-            BgPreloadBanner.Visibility = Visibility.Collapsed;
-        RefreshDriveCards();
-    }
-
-    private void RefreshBgPreloadTheme()
-    {
-        if (BgPreloadBanner == null || BgPreloadBanner.Visibility != Visibility.Visible || _bgPreloadMessage.Length == 0)
-            return;
-        string bgKey = _bgPreloadBusy ? "BrandAccentSoft" : "CardSurface";
-        string fgKey = _bgPreloadBusy ? "BrandAccent" : "TextDim";
-        string borderKey = _bgPreloadBusy ? "BrandAccentSoft" : "Border";
-        BgPreloadBanner.Background = ThemeService.Brush(bgKey);
-        BgPreloadBanner.BorderBrush = ThemeService.Brush(borderKey);
-        if (BgPreloadText != null) BgPreloadText.Foreground = ThemeService.Brush(fgKey);
-        if (BgPreloadProgress != null) BgPreloadProgress.Foreground = ThemeService.Brush("BrandAccent");
     }
 
     private void InitDriveCards()
@@ -460,18 +399,13 @@ public partial class MainWindow
                 _ = ReadVolumeAsync(key);
 
             bool isActive = string.Equals(key, active, StringComparison.OrdinalIgnoreCase);
-            bool isPreloading = _bgScanTasks.ContainsKey(key);
             bool isCached = _driveCache.ContainsKey(key) || (isActive && _root != null && !_scanning);
-            string statusText = isPreloading
-                ? Loc.DrivePreloadingTag
-                : isCached
-                    ? Loc.DriveCachedTag
-                    : $"{pct:0.#}%";
+            string statusText = isCached ? Loc.DriveCachedTag : $"{pct:0.#}%";
 
             if (index < _driveCards.Count && _driveCards[index] is var current && current.DriveName == raw
                 && current.Title == title && current.UsageSummary == usageSummary && current.FreeText == freeText
                 && current.StatusText == statusText && current.UsagePercent == pct && current.IsCached == isCached
-                && current.IsPreloading == isPreloading && current.RescanTip == Loc.DriveRescanTip)
+                && current.RescanTip == Loc.DriveRescanTip)
             {
                 current.SetActive(isActive);
                 index++;
@@ -489,7 +423,6 @@ public partial class MainWindow
                 IsActive = isActive,
                 IsHighUsage = pct >= 90.0,
                 IsCached = isCached,
-                IsPreloading = isPreloading,
                 RescanTip = Loc.DriveRescanTip,
             };
             if (index >= _driveCards.Count) _driveCards.Add(card);
@@ -550,221 +483,9 @@ public partial class MainWindow
         DriveBox.SelectedItem = card.DriveName;
     }
 
-    private async Task ShowBgPreloadDoneBrieflyAsync(string message, CancellationToken ct)
-    {
-        try
-        {
-            ShowBgPreloadBanner(message, busy: false);
-            await Task.Delay(4000, ct);
-            if (!ct.IsCancellationRequested && BgPreloadText?.Text == message)
-                HideBgPreloadBanner();
-        }
-        catch (OperationCanceledException)
-        {
-            HideBgPreloadBanner();
-        }
-    }
-
-    /// <summary>
-    /// 首盘（C:\）首帧展示稳定后，延后在低优先级后台串联完成预载：
-    /// 1) 静默校准并持久化另一块常驻盘（如 D:\）的轻量目录树缓存；
-    /// 2) 稍后按需补齐卸载清点所需的扁平清单，彻底消除刚开软件时的 Gen2 GC 与 UI 卡顿。
-    /// </summary>
-    private async void StartStartupPreloadQueueAsync()
-    {
-        if (_startupQueueStarted) return;
-        _startupQueueStarted = true;
-
-        if (_preloadCts == null || _preloadCts.IsCancellationRequested)
-            _preloadCts = new CancellationTokenSource();
-        var ct = _preloadCts.Token;
-
-        var doneParts = new List<string>();
-        if (_activeDriveKey.Length > 0) doneParts.Add(_activeDriveKey.TrimEnd('\\'));
-
-        try
-        {
-            // 先让首屏动画、圆环与用户首批交互完全平稳过渡，再静默做后台任务
-            await Task.Delay(1200, ct);
-
-            // 1) 串联预扫另一块启动目标盘（C:\ / D:\）并写入轻量持久化目录缓存
-            var pendingDrives = new List<string>();
-            if (DriveBox?.ItemsSource is IEnumerable<string> available)
-            {
-                var targets = new[] { @"C:\", @"D:\" };
-                foreach (var raw in available)
-                {
-                    string key = NormalizeDriveKey(raw);
-                    if (!targets.Any(t => string.Equals(t, key, StringComparison.OrdinalIgnoreCase)))
-                        continue;
-                    if (string.Equals(key, _activeDriveKey, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if (_driveCache.ContainsKey(key) || _bgScanTasks.ContainsKey(key))
-                        continue;
-                    pendingDrives.Add(key);
-                }
-            }
-
-            foreach (var key in pendingDrives)
-            {
-                ct.ThrowIfCancellationRequested();
-                ShowBgPreloadBanner($"{key.TrimEnd('\\')} 同步中", busy: true);
-                var task = PreloadDriveInBackgroundAsync(key);
-                _bgScanTasks[key] = task;
-                var entry = await task;
-                if (entry != null) doneParts.Add(key.TrimEnd('\\'));
-                await Task.Delay(350, ct);
-            }
-
-            // 2) 轻量读取已安装目录快照，补齐本地用途识别证据（不依赖重型卸载清点）
-            await RefreshInstalledEvidenceFastAsync(ct);
-
-            if (doneParts.Count > 0)
-                _ = ShowBgPreloadDoneBrieflyAsync($"已就绪 · {string.Join(" / ", doneParts)}", ct);
-            else
-                HideBgPreloadBanner();
-        }
-        catch (OperationCanceledException)
-        {
-            HideBgPreloadBanner();
-        }
-        catch (Exception ex)
-        {
-            AppLog.Record("Scan", ex, "startup preload queue failed");
-            HideBgPreloadBanner();
-        }
-    }
-
-    private async Task EnsureActiveFilesCollectedAsync(FileEntry activeRoot, CancellationToken ct = default)
-    {
-        if (ReferenceEquals(_collectingFilesForRoot, activeRoot)) return;
-        _collectingFilesForRoot = activeRoot;
-        try
-        {
-            var collected = await Task.Run(() => CollectFilesLowPriority(activeRoot), ct);
-            if (!ReferenceEquals(_root, activeRoot)) return;
-            _allFiles = collected;
-            SaveActiveDriveToCache();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            AppLog.Record("Scan", ex, "collect root files in background");
-        }
-        finally
-        {
-            if (ReferenceEquals(_collectingFilesForRoot, activeRoot))
-                _collectingFilesForRoot = null;
-        }
-    }
-
-    private static List<FileEntry> CollectFilesLowPriority(FileEntry root)
-    {
-        var prev = Thread.CurrentThread.Priority;
-        try
-        {
-            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-            return CollectFiles(root);
-        }
-        finally
-        {
-            Thread.CurrentThread.Priority = prev;
-        }
-    }
-
-    private async Task<DriveScanCacheEntry?> PreloadDriveInBackgroundAsync(string driveKey)
-    {
-        if (_preloadCts == null || _preloadCts.IsCancellationRequested)
-            _preloadCts = new CancellationTokenSource();
-        var ct = _preloadCts.Token;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-
-        try
-        {
-            var bgWorkflow = new CleanupWorkflowService(new MftScanService(), new RecursiveScanService());
-            var outcome = await bgWorkflow.ScanAsync(driveKey, progress: null, ct);
-            ct.ThrowIfCancellationRequested();
-
-            // 后台轻量落盘目录树缓存，便于下次冷启动直接秒开 D:
-            _ = Task.Run(() => OrganizeTreeCache.Save(outcome.Root, ct), ct);
-
-            var files = await Task.Run(() => CollectFilesLowPriority(outcome.Root), ct);
-            ct.ThrowIfCancellationRequested();
-            sw.Stop();
-
-            if (_driveCache.TryGetValue(driveKey, out var existing)) return existing;
-            if ((_scanning || _root != null) && string.Equals(_activeDriveKey, driveKey, StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            var entry = new DriveScanCacheEntry
-            {
-                Drive = driveKey,
-                Root = outcome.Root,
-                Quality = outcome.Quality,
-                UsedFallback = outcome.UsedFallback,
-                FallbackReason = outcome.FallbackReason,
-                ScanElapsedSeconds = sw.Elapsed.TotalSeconds,
-                ScannedAt = DateTimeOffset.Now,
-                AllFiles = files,
-            };
-            _driveCache[driveKey] = entry;
-            RefreshDriveCards();
-            AppLog.Info("Scan", $"background preload cached drive={driveKey} files={files.Count} ms={sw.ElapsedMilliseconds}");
-
-            return entry;
-        }
-        catch (OperationCanceledException)
-        {
-            AppLog.Info("Scan", $"background preload canceled drive={driveKey}");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Record("Scan", ex, $"background preload failed drive={driveKey}");
-            return null;
-        }
-        finally
-        {
-            _bgScanTasks.Remove(driveKey);
-        }
-    }
-
-    /// <summary>合并已缓存的全部磁盘文件清单，使「卸载」页能跨 C:\ 与 D:\ 同时核对软件实际占用。</summary>
-    private List<FileEntry> GetAllCachedScanFiles()
-    {
-        if (_driveCache.Count == 0) return _allFiles;
-        var seen = new HashSet<FileEntry>();
-        var merged = new List<FileEntry>(_allFiles.Count + 4096);
-        foreach (var f in _allFiles)
-            if (seen.Add(f)) merged.Add(f);
-        foreach (var entry in _driveCache.Values)
-        {
-            foreach (var f in entry.AllFiles)
-                if (seen.Add(f)) merged.Add(f);
-        }
-        return merged;
-    }
-
-    private async Task RefreshInstalledEvidenceFastAsync(CancellationToken ct = default)
-    {
-        try
-        {
-            _classifyFastInstalled ??= await Task.Run(FolderClassificationService.ReadInstalledLocationsFast, ct);
-            InjectInstalledEvidence(_classifyFastInstalled);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            AppLog.Record("Evidence", ex, "refresh installed evidence fast");
-        }
-    }
-
     protected override void OnClosed(EventArgs e)
     {
+        StopFolderIndex();
         CancelQuietly(_driveSwitchCts);
         _scanGeneration++;
         CancelQuietly(_scanCts);
@@ -772,7 +493,6 @@ public partial class MainWindow
         CancelQuietly(_dupCts);
         CancelQuietly(_snapshotCts);
         CancelQuietly(_aiConfigCts);
-        CancelQuietly(_preloadCts);
         CancelQuietly(_agentCts);
         base.OnClosed(e);
     }

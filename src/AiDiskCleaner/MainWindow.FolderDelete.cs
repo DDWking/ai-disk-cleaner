@@ -22,7 +22,7 @@ public partial class MainWindow
 {
     private readonly FolderDeleteService _folderDeleteService = new();
     private CancellationTokenSource? _folderDeleteCts;
-    private int _folderDeleteDone;
+    private bool _closeWhenIdle;
 
     /// <summary>「文件夹整理」底部操作栏的视图模型（XAML 绑定它，不直接碰服务）。</summary>
     public FolderDeleteBar FolderDelete { get; } = new();
@@ -35,7 +35,7 @@ public partial class MainWindow
     /// </summary>
     private void OrganizeSelect_Click(object sender, RoutedEventArgs e)
     {
-        if (_folderDeleteService.IsBusy) return;
+        if (FolderDelete.IsBusy) return;
         RefreshFolderDeleteBar();
         RefreshOrganizeItemDetail();
         SaveActiveDriveToCache();
@@ -53,10 +53,10 @@ public partial class MainWindow
 
     // ==================== 预览 → 确认 → 执行 ====================
 
-    private void FolderDeletePreview_Click(object sender, RoutedEventArgs e)
+    private async void FolderDeletePreview_Click(object sender, RoutedEventArgs e)
     {
-        if (OrganizeGrid == null) return;
-        if (_folderDeleteService.IsBusy)
+        if (OrganizeGrid == null || _scanning || _loadingDrive || _agentBusy) return;
+        if (FolderDelete.IsBusy)
         {
             FolderDelete.SetNote(FolderDeleteText.Busy);
             return;
@@ -72,19 +72,21 @@ public partial class MainWindow
             return;
         }
 
-        FolderDeletePreview preview;
+        using var cts = BeginFolderWork("正在核对所选项目…", selection.KeptCount);
+        FolderDeletePreview? preview = null;
         try
         {
-            preview = _folderDeleteService.Preview(selection.Targets, selection.SelectedCount, selection.NestedCount);
+            preview = await OnShellThread(() => _folderDeleteService.Preview(selection.Targets,
+                selection.SelectedCount, selection.NestedCount, cts.Token));
         }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Record("Organize", ex, "folder delete preview");
-            FolderDelete.SetNote(Loc.OrganizeFailedBody);
-            return;
+            ShowAlert("无法生成清理预览", "未能核对所选项目，请重新扫描后再试。");
         }
-
-        ShowFolderPreview(preview);
+        finally { EndFolderWork(null); }
+        if (preview != null && !cts.IsCancellationRequested && IsLoaded) ShowFolderPreview(preview);
     }
 
     private void ShowFolderPreview(FolderDeletePreview preview)
@@ -116,7 +118,7 @@ public partial class MainWindow
 
     private void DetailToggleCheck_Click(object sender, RoutedEventArgs e)
     {
-        if (_folderDeleteService.IsBusy || _detailTargetNode == null) return;
+        if (FolderDelete.IsBusy || _detailTargetNode == null) return;
         if (AdviceFor(_detailTargetNode) == FolderColorTone.Red) return;
         _detailTargetNode.IsChecked = !_detailTargetNode.IsChecked;
         RefreshFolderDeleteBar();
@@ -124,44 +126,105 @@ public partial class MainWindow
         RefreshOrganizeItemDetail();
     }
 
-    private void RunFolderDeleteConfirmed(FolderDeletePreview preview)
+    private static Task<T> OnShellThread<T>(Func<T> work)
     {
-        _folderDeleteCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        _folderDeleteCts = cts;
-        _folderDeleteDone = 0;
-        FolderDelete.Begin(preview.Items.Count);
-
-        var progress = new ActionProgress<FolderDeleteItemResult>(_ =>
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
         {
-            _folderDeleteDone++;
-            FolderDelete.Report(_folderDeleteDone, preview.Items.Count);
-            // 执行在 UI 线程上，同步泵一下消息队列，让「停止」按钮真的点得到。
-            PumpUi();
-        });
+            try { completion.TrySetResult(work()); }
+            catch (OperationCanceledException ex) { completion.TrySetCanceled(ex.CancellationToken); }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        }) { IsBackground = true, Name = "Recycle Bin" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completion.Task;
+    }
 
-        FolderDeleteResult result;
+    private CancellationTokenSource BeginFolderWork(string label, int count)
+    {
+        _folderDeleteCts = new CancellationTokenSource();
+        FolderDelete.Begin(count);
+        DriveStrip.IsEnabled = SettingsButton.IsEnabled = WhitelistButton.IsEnabled = false;
+        SelectListed.IsEnabled = false;
+        SelectionPanel.Visibility = TreePreview.Visibility = Visibility.Collapsed;
+        DeleteProgressPanel.Visibility = Visibility.Visible;
+        DeleteStage.Text = label;
+        DeleteStage.ToolTip = null;
+        DeleteCount.Text = $"0 / {count:N0}";
+        DeleteGauge.IsIndeterminate = true;
+        UpdateStopButton();
+        UpdateAiReportButton();
+        return _folderDeleteCts;
+    }
+
+    private void EndFolderWork(FolderDeleteResult? result)
+    {
+        _folderDeleteCts = null;
+        if (result == null) FolderDelete.ResetWork();
+        else FolderDelete.Finish(result);
+        DriveStrip.IsEnabled = SettingsButton.IsEnabled = WhitelistButton.IsEnabled = true;
+        DeleteGauge.IsIndeterminate = false;
+        DeleteProgressPanel.Visibility = Visibility.Collapsed;
+        SelectionPanel.Visibility = TreePreview.Visibility = Visibility.Visible;
+        UpdateStopButton();
+        UpdateAiReportButton();
+        RefreshFolderDeleteBar();
+        RefreshOrganizeItemDetail();
+        if (_closeWhenIdle) Close();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!FolderDelete.IsBusy) return;
+        e.Cancel = true;
+        _closeWhenIdle = true;
+        CancelFolderWork();
+    }
+
+    private sealed record ProgressUpdate(string Path, int Done, int Count, double? Percent);
+
+    private async void RunFolderDeleteConfirmed(FolderDeletePreview preview)
+    {
+        if (FolderDelete.IsBusy || _scanning || _loadingDrive || _agentBusy) return;
+        using var cts = BeginFolderWork("正在移入回收站…", preview.Items.Count);
+        // Only paint the latest Shell update. A large batch may report thousands of files per second.
+        var pending = new ProgressUpdate("", 0, preview.Items.Count, null);
+        var painted = pending;
+        void Report(string path, int done, int count, double? percent) =>
+            Volatile.Write(ref pending, new ProgressUpdate(path, done, count, percent));
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        timer.Tick += (_, _) =>
+        {
+            var next = Volatile.Read(ref pending);
+            if (next == painted || cts.IsCancellationRequested) return;
+            painted = next;
+            FolderDelete.Report(next.Done, next.Count);
+            DeleteStage.Text = $"移入回收站  ·  {System.IO.Path.GetFileName(next.Path)}";
+            DeleteStage.ToolTip = next.Path;
+            DeleteCount.Text = (next.Percent.HasValue ? $"当前项 {next.Percent:0}%    " : "") + $"已处理 {next.Done:N0} / {next.Count:N0}";
+            DeleteGauge.IsIndeterminate = !next.Percent.HasValue;
+            DeleteGauge.Value = next.Percent ?? 0;
+        };
+        timer.Start();
+        FolderDeleteResult? result = null;
         try
         {
-            // 确认框已经确认过整份清单（含敏感位置）；这里的 confirm 是执行前的最后一道门槛。
-            result = _folderDeleteService.Execute(
-                preview, FolderDeleteConsent.SensitiveConfirmed, confirm: _ => true, progress, cts.Token);
+            result = await OnShellThread(() => _folderDeleteService.Execute(preview,
+                FolderDeleteConsent.SensitiveConfirmed, confirm: _ => true, ct: cts.Token, current: Report));
+            ClearSelectionOfRecycled(result);
         }
         catch (Exception ex)
         {
-            AppLog.Record("Organize", ex, "folder delete execute");
-            FolderDelete.SetNote(FolderDeleteText.ResultTitle + " · " + ex.GetType().Name);
-            RefreshFolderDeleteBar();
-            return;
+            AppLog.Record("Organize", ex, "recycle operation");
+            ShowAlert(FolderDeleteText.ResultTitle, "回收中断，请核对回收站和原目录。");
         }
         finally
         {
-            cts.Dispose();
-            if (ReferenceEquals(_folderDeleteCts, cts)) _folderDeleteCts = null;
+            timer.Stop();
+            EndFolderWork(result);
         }
-
-        FolderDelete.Finish(result);
-        ClearSelectionOfRecycled(result);
+        if (_closeWhenIdle || result == null) return;
         string problems = FolderDeleteText.ResultProblems(result);
         if (problems.Length > 0 || result.Canceled)
             ShowAlert(FolderDeleteText.ResultTitle, result.SummaryText + (problems.Length > 0 ? "\n\n" + problems : ""));
@@ -170,13 +233,19 @@ public partial class MainWindow
         AppLog.Info("Organize", $"op=folder-delete state={result.State} recycled={result.Recycled} "
             + $"uncertain={result.Uncertain} failed={result.Failed} blocked={result.Protected} "
             + $"skipped={result.Skipped} total={result.Total}");
-        RefreshFolderDeleteBar();
         SaveActiveDriveToCache();
+        if (result.Recycled > 0 || result.Uncertain > 0 || result.Items.Any(i => i.Outcome == FolderDeleteOutcome.PartiallyRemoved))
+        {
+            CloseOrganizeItemDetail();
+            _driveInfoMemo.Remove(_activeDriveKey);
+            RefreshDriveCards();
+            await RunScanCoreAsync(silentRefresh: true);
+        }
     }
 
     private void FolderDeleteClear_Click(object sender, RoutedEventArgs e)
     {
-        if (_folderDeleteService.IsBusy) return;
+        if (FolderDelete.IsBusy) return;
         foreach (var node in _organizeAll)
             if (node.IsChecked) node.IsChecked = false;
         RefreshFolderDeleteBar();
@@ -184,9 +253,13 @@ public partial class MainWindow
         SaveActiveDriveToCache();
     }
 
-    private void FolderDeleteCancel_Click(object sender, RoutedEventArgs e)
+    private void FolderDeleteCancel_Click(object sender, RoutedEventArgs e) => CancelFolderWork();
+
+    private void CancelFolderWork()
     {
-        if (!_folderDeleteService.IsBusy) return;
+        if (!FolderDelete.CanCancel) return;
+        DeleteStage.Text = "正在停止，等待当前操作结束…";
+        DeleteGauge.IsIndeterminate = true;
         FolderDelete.RequestCancel();
         _folderDeleteCts?.Cancel();
         FolderDelete.SetNote(FolderDeleteText.CancelRequested);
@@ -200,7 +273,7 @@ public partial class MainWindow
             if (item.Recycled && item.Path.Length > 0) gone.Add(item.Path);
         if (gone.Count == 0) return;
         foreach (var node in _organizeAll)
-            if (node.IsChecked && gone.Contains(node.FullPath)) node.IsChecked = false;
+            if (node.IsChecked && (gone.Contains(node.FullPath) || OrganizeBucket.HasAncestorIn(node.FullPath, gone))) node.IsChecked = false;
         RefreshOrganizeItemDetail();
     }
 
@@ -222,14 +295,8 @@ public partial class MainWindow
             total++;
             if (n.IsChecked) picked++;
         }
-        SelectListed.IsEnabled = total > 0 && !_folderDeleteService.IsBusy;
+        SelectListed.IsEnabled = total > 0 && !FolderDelete.IsBusy;
+        TreePreview.IsEnabled = !_scanning && !_loadingDrive && !_agentBusy && FolderDelete.CanDelete;
         SelectListed.IsChecked = picked == 0 ? false : picked == total ? true : null;
-    }
-
-    /// <summary>在不阻塞「停止」的前提下让消息队列跑一轮（执行仍在 UI 线程，COM 需要 STA）。</summary>
-    private void PumpUi()
-    {
-        try { Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background); }
-        catch (Exception ex) { AppLog.Record("Organize", ex, "folder delete pump"); }
     }
 }

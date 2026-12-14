@@ -116,7 +116,6 @@ public static class Loc
     public static string DriveInstantCacheHint => IsEn ? "Instant cache" : "秒切缓存";
     public static string DriveRescanTip => IsEn ? "Rescan this drive" : "重新扫描此磁盘";
     public static string DriveCachedTag => IsEn ? "Cached" : "已缓存";
-    public static string DrivePreloadingTag => IsEn ? "Preloading…" : "预扫中…";
     public static string DriveSystemLabel => IsEn ? "System" : "系统盘";
     public static string DriveDataLabel => IsEn ? "Local Disk" : "数据盘";
     public static string ClearCheckedFolders => IsEn ? "Clear" : "取消勾选";

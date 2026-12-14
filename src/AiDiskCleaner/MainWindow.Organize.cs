@@ -132,18 +132,18 @@ public partial class MainWindow
     private void ApplyOrganizeColumnPriority(double width)
     {
         if (OrganizeGrid == null || ColOrgSize == null || width < 1) return;
-        ColOrgDate.Visibility = width >= 825 ? Visibility.Visible : Visibility.Collapsed;
-        ColOrgPurpose.Visibility = width >= 520 ? Visibility.Visible : Visibility.Collapsed;
-        ColOrgAdvice.Visibility = width >= 400 ? Visibility.Visible : Visibility.Collapsed;
-        double sizeWidth = width >= 760 ? 179 : 115;
+        ColOrgDate.Visibility = width >= 505 ? Visibility.Visible : Visibility.Collapsed;
+        ColOrgPurpose.Visibility = width >= 380 ? Visibility.Visible : Visibility.Collapsed;
+        double sizeWidth = width >= 700 ? 132 : 110;
+        double dateWidth = width >= 700 ? 115 : 96;
+        ColOrgDate.Width = new DataGridLength(dateWidth);
         ColOrgSize.Width = new DataGridLength(sizeWidth);
-        double remaining = width - 42 - sizeWidth - (width >= 825 ? 115 : 0) - (width >= 400 ? 96 : 0);
-        double nameWidth = width >= 520 ? Math.Floor(remaining * 0.52) : remaining;
+        double remaining = width - 42 - sizeWidth - (width >= 505 ? dateWidth : 0);
+        double nameWidth = width >= 380 ? Math.Floor(remaining * (width < 700 ? 0.60 : 0.51)) : remaining;
         ColOrgName.Width = new DataGridLength(Math.Max(114, nameWidth));
         ColOrgPurpose.Width = new DataGridLength(Math.Max(100, remaining - nameWidth));
-        TreeSearchBox.Width = width >= 650 ? 172 : width >= 470 ? 130 : 82;
-        TreeStats.Visibility = width >= 500 ? Visibility.Visible : Visibility.Collapsed;
-        TreeTitle.Visibility = width >= 300 ? Visibility.Visible : Visibility.Collapsed;
+        TreeSearchBox.Width = width >= 720 ? 176 : width >= 520 ? 127 : 80;
+        TreeStats.Visibility = width >= 680 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void TreeHost_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -174,7 +174,7 @@ public partial class MainWindow
         CancellationToken ct = default, ScanSnapshot? previous = null)
     {
         ct.ThrowIfCancellationRequested();
-        var rs = FolderOrganize.BuildRoots(root);
+        var rs = FolderOrganize.BuildRoots(root, FolderOrganize.MaxMaterializePerNode);
         var entryPoints = rs.EntryPoints;
         var roots = new List<OrganizeNode>();
         var all = new List<OrganizeNode>();
@@ -194,29 +194,21 @@ public partial class MainWindow
             ct.ThrowIfCancellationRequested();
             if (byDir.TryGetValue(dir, out var existing)) return existing;
 
-            var (tailDir, chainName, chainDirs) = ResolveSingleChildChainCore(dir, byDir, entryPoints);
             string rel = RelativeFor(dir);
             bool isEntry = FolderOrganize.IsEntryPoint(dir.FullPath, entryPoints);
             var node = new OrganizeNode(dir, new FolderId(dir.FullPath, nodeGen), depth, rel)
             {
                 IsSystemEntry = isEntry,
-                IsPlatformContainer = FolderOrganize.KeepsObjectEntries(tailDir),
+                IsPlatformContainer = FolderOrganize.KeepsObjectEntries(dir),
             };
             node.SetLevel(policy.Level);
-            int directDirs = FolderOrganize.DirectChildDirs(tailDir, 0).Total;
-            node.SetChildDirCount(directDirs == 0 && tailDir.IsCachePartial && tailDir.FolderCount > 0
-                ? tailDir.FolderCount
-                : directDirs);
-            if (!ReferenceEquals(tailDir, dir))
-                node.SetCollapsedChain(tailDir, chainName);
-
-            foreach (var d in chainDirs)
-                byDir[d] = node;
+            int directDirs = FolderOrganize.DirectChildDirs(dir, 0).Total;
+            node.SetChildDirCount(directDirs == 0 && dir.IsCachePartial ? dir.FolderCount : directDirs);
+            byDir[dir] = node;
             node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
             all.Add(node);
             LocalRecognizeCore(node, entryPoints, aiSig);
-            if (annotations != null && (annotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
-                || annotations.TryGetValue(CleanListSnapshot.NormPath(tailDir.FullPath), out ann)))
+            if (annotations != null && annotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann))
                 node.ApplyAiAnnotation(ann.Tone, ann.Badge, ann.Summary, ann.Brief);
 
             if (preserveCheckedPaths != null && !node.IsSelectionProtected
@@ -255,49 +247,17 @@ public partial class MainWindow
             unlistedTotal += unlisted;
         }
 
-        FileEntry? mergedUsersRoot = null;
-        FileEntry? mergedProfileRoot = null;
-        foreach (var rDir in rs.Roots)
+        // Keep deep recognition entry points in the index, not in the disk root listing.
+        var indexedRoots = new List<OrganizeNode>();
+        foreach (var dir in rs.Roots)
         {
-            var parts = ProtectedPaths.Segments(rDir.FullPath);
-            if (parts.Length == 2 && parts[1].Equals("Users", StringComparison.OrdinalIgnoreCase))
-            {
-                mergedUsersRoot = rDir;
-                break;
-            }
+            var node = CreateNode(dir, 0, FolderOrganize.ForRoot(dir));
+            indexedRoots.Add(node);
+            if (ReferenceEquals(dir.Parent, root) || dir.Parent == null && root.ChildList.Contains(dir)) roots.Add(node);
         }
-        if (mergedUsersRoot != null && mergedUsersRoot.Size > 0)
-        {
-            foreach (var rDir in rs.Roots)
-            {
-                if (ReferenceEquals(rDir, mergedUsersRoot)) continue;
-                var parts = ProtectedPaths.Segments(rDir.FullPath);
-                if (parts.Length == 3 && OrganizePathIsUnder(rDir.FullPath, mergedUsersRoot.FullPath)
-                    && rDir.Size >= (long)(mergedUsersRoot.Size * 0.95))
-                {
-                    mergedProfileRoot = rDir;
-                    break;
-                }
-            }
-        }
-
-        foreach (var d in rs.Roots)
-        {
-            if (mergedProfileRoot != null && ReferenceEquals(d, mergedUsersRoot))
-                continue;
-            var rootNode = CreateNode(d, 0, FolderOrganize.ForRoot(d));
-            if (!roots.Contains(rootNode))
-                roots.Add(rootNode);
-            if (mergedProfileRoot != null && ReferenceEquals(d, mergedProfileRoot) && mergedUsersRoot != null)
-            {
-                rootNode.SetCollapsedChain(rootNode.ExpandDir, "Users / " + rootNode.DisplayName);
-                byDir[mergedUsersRoot] = rootNode;
-            }
-        }
-
         if (roots.Count > 0)
         {
-            foreach (var r in roots)
+            foreach (var r in indexedRoots)
             {
                 if (all.Count >= FolderOrganize.AutoMaterializeObjectCap || FolderOrganize.ObjectBudgetReached(all.Count)) break;
                 if (FolderOrganize.ShouldAutoMaterializeChildren(
@@ -348,35 +308,23 @@ public partial class MainWindow
         };
     }
 
-    private CancellationTokenSource? _startupChoreographyCts;
-    private void CancelStartupChoreographyAndFlush()
-    {
-        var cts = _startupChoreographyCts;
-        _startupChoreographyCts = null;
-        if (cts != null)
-        {
-            try { cts.Cancel(); } catch { }
-            try { cts.Dispose(); } catch { }
-        }
-    }
-
     private void CommitOrganizeSnapshot(BuiltOrganizeSnapshot snap, int scanGen, bool resetFilter = true)
     {
         _organizeGeneration++;
         _organizeBuiltForScan = scanGen;
         _classifyView.LocalCategories.Clear();
-        _organizeRows.Clear();
-        _organizeAll.Clear();
-        _organizeAll.AddRange(snap.All);
-        _organizeByDir.Clear();
-        foreach (var kv in snap.ByDir) _organizeByDir[kv.Key] = kv.Value;
-        _organizeRoots.Clear();
-        _organizeRoots.AddRange(snap.Roots);
+        _organizeAll = snap.All;
+        _organizeByDir = snap.ByDir;
+        _organizeRoots = snap.Roots;
+        StopFolderIndex();
+        if (resetFilter) _navigation = new();
+        else _navigation.Indexed.Clear();
         _organizeEntryPoints = snap.EntryPoints;
         _organizeUnlistedTotal = snap.UnlistedTotal;
         _directFilesMaterialized.Clear();
         _filterDrillChildren.Clear();
         _filterDrillOnlyNodes.Clear();
+        if (!resetFilter) _navigation.Folder = ResolveFolder(_navigation.Folder?.FullPath);
         if (resetFilter)
         {
             _filterExpandedNodes.Clear();
@@ -393,6 +341,7 @@ public partial class MainWindow
 
         if (_organizeRoots.Count == 0)
         {
+            _organizeRows.Clear();
             ShowOrganizeState(OrganizeStateKind.Empty);
             UpdateOrganizeHeader();
             return;
@@ -466,10 +415,18 @@ public partial class MainWindow
         if (ct.IsCancellationRequested || expectedScanGen != _scanGeneration || (!replaceRoot && !ReferenceEquals(_root, root)))
             return;
 
+        if (preserveChecks)
+        {
+            // Capture the live selection after the worker finishes, including any changes during calibration.
+            prevChecked = PicksOf(_organizeAll).Select(p => p.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            prevScrollOffset = OrganizeScrollOffset() ?? 0;
+            foreach (var n in snap.All) n.IsChecked = false;
+        }
         if (replaceRoot) _root = root;
         CommitOrganizeSnapshot(snap, expectedScanGen, resetFilter: !preserveChecks);
         if (preserveChecks)
         {
+            if (prevChecked is { Count: > 0 }) RestoreCheckedEntries(prevChecked);
             RestoreOrganizeViewStateAfterSilentRefresh(
                 prevExpanded, prevFilterExpanded, prevFilesOpen, prevDetailOpen, prevSelectedPath, prevScrollOffset);
         }
@@ -606,6 +563,7 @@ public partial class MainWindow
 
         ResetPurposeForNewScan();
 
+        _navigation = new();
         _organizeRows.Clear();
         _organizeAll.Clear();
         _organizeByDir.Clear();
@@ -649,29 +607,21 @@ public partial class MainWindow
     {
         if (_organizeByDir.TryGetValue(dir, out var existing)) return existing;
 
-        var (tailDir, chainName, chainDirs) = ResolveSingleChildChain(dir);
         string rel = RelativeOf(dir);
         bool isEntry = FolderOrganize.IsEntryPoint(dir.FullPath, _organizeEntryPoints);
         var node = new OrganizeNode(dir, new FolderId(dir.FullPath, NodeGeneration), depth, rel)
         {
             IsSystemEntry = isEntry,
-            IsPlatformContainer = FolderOrganize.KeepsObjectEntries(tailDir),
+            IsPlatformContainer = FolderOrganize.KeepsObjectEntries(dir),
         };
         node.SetLevel(policy.Level);
-        int directDirs = FolderOrganize.DirectChildDirs(tailDir, 0).Total;
-        node.SetChildDirCount(directDirs == 0 && tailDir.IsCachePartial && tailDir.FolderCount > 0
-            ? tailDir.FolderCount
-            : directDirs);
-        if (!ReferenceEquals(tailDir, dir))
-            node.SetCollapsedChain(tailDir, chainName);
-
-        foreach (var d in chainDirs)
-            _organizeByDir[d] = node;
+        int directDirs = FolderOrganize.DirectChildDirs(dir, 0).Total;
+        node.SetChildDirCount(directDirs == 0 && dir.IsCachePartial ? dir.FolderCount : directDirs);
+        _organizeByDir[dir] = node;
         node.IsKeptByUser = _keepStore.IsKept(node.FullPath);
         _organizeAll.Add(node);
         LocalRecognize(node);
-        if (_aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann)
-            || _aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(tailDir.FullPath), out ann))
+        if (_aiReportAnnotations.TryGetValue(CleanListSnapshot.NormPath(dir.FullPath), out var ann))
             node.ApplyAiAnnotation(ann.Tone, ann.Badge, ann.Summary, ann.Brief);
         FolderSuggestionRules.Prepare(node, downloadsPath: _systemPathSnapshot.DownloadsPath);
         return node;
@@ -685,63 +635,6 @@ public partial class MainWindow
         || name.Equals("Users", StringComparison.OrdinalIgnoreCase)
         || name.Equals("Recovery", StringComparison.OrdinalIgnoreCase)
         || name.Equals("PerfLogs", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
-    /// 折叠单线包装目录（只有一个子目录且占据 98% 以上空间、无独立散文件），
-    /// 避免展开时一层包一层只显示同名单个文件夹。
-    /// </summary>
-    private (FileEntry TailDir, string ChainName, List<FileEntry> ChainDirs) ResolveSingleChildChain(FileEntry startDir)
-        => ResolveSingleChildChainCore(startDir, _organizeByDir, _organizeEntryPoints);
-
-    private static (FileEntry TailDir, string ChainName, List<FileEntry> ChainDirs) ResolveSingleChildChainCore(
-        FileEntry startDir,
-        IReadOnlyDictionary<FileEntry, OrganizeNode> existingByDir,
-        IReadOnlyList<string> entryPoints)
-    {
-        var chain = new List<FileEntry> { startDir };
-        if (!startDir.IsDirectory || startDir.Size <= 0
-            || ProtectedPaths.IsDriveRoot(startDir.FullPath)
-            || IsRootContainerName(startDir.Name))
-            return (startDir, startDir.Name ?? "", chain);
-
-        var cur = startDir;
-        var names = new List<string> { cur.Name ?? "" };
-        for (int hop = 0; hop < 4; hop++)
-        {
-            FileEntry? singleChild = null;
-            int childDirCount = 0;
-            long directFileBytes = 0;
-            foreach (var child in cur.ChildList)
-            {
-                if (child.IsDirectory)
-                {
-                    if (child.IsReparsePoint || child.IsFilesGroup) continue;
-                    childDirCount++;
-                    singleChild ??= child;
-                    if (childDirCount > 1) break;
-                }
-                else
-                {
-                    directFileBytes += Math.Max(0, child.Size);
-                }
-            }
-
-            if (childDirCount != 1 || singleChild == null || directFileBytes > cur.Size / 20)
-                break;
-            if (existingByDir.ContainsKey(singleChild)
-                || FolderOrganize.IsEntryPoint(singleChild.FullPath, entryPoints)
-                || ProtectedPaths.IsCleanupBlocked(singleChild))
-                break;
-            if (singleChild.Size < (long)(cur.Size * 0.98))
-                break;
-
-            cur = singleChild;
-            chain.Add(cur);
-            if (!string.IsNullOrEmpty(cur.Name)) names.Add(cur.Name);
-        }
-
-        return (cur, string.Join(" / ", names), chain);
-    }
 
     private OrganizeNode CreateOrganizeFileNode(FileEntry file, int depth, int level)
     {
@@ -948,6 +841,20 @@ public partial class MainWindow
     {
         if (OrganizeGrid == null) return;
         _organizeFilterSet = null;
+        var items = _navigation.Folder is { } folder
+            ? EnsureFilterDrillChildren(folder, new HashSet<OrganizeNode> { folder }) : null;
+        if (_navigation.Folder is { } current) _ = IndexFolderAsync(current);
+        if (items != null && !HasTreeFilter)
+        {
+            UpdateProtectedParents();
+            _organizeRows = new(SortSiblings(items));
+            OrganizeGrid.ShowRows(_organizeRows);
+            MarkCoveredRows();
+            UpdateOrganizeHeader();
+            RefreshFolderDeleteBar();
+            if (!skipViewportRestore) RestoreOrganizeViewport(anchorNode, restoreScrollOffset ?? 0);
+            return;
+        }
         UpdateProtectedParents();
         double scrollOffset = restoreScrollOffset ?? (FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0);
 
@@ -1024,13 +931,14 @@ public partial class MainWindow
         if (anchorNode != null && _organizeRows.Contains(anchorNode))
             OrganizeGrid.SelectedItem = anchorNode;
 
-        if (scrollOffset <= 0) return;
+        if (scrollOffset <= 0) { FindScrollViewer(OrganizeGrid)?.ScrollToTop(); return; }
         var sv = FindScrollViewer(OrganizeGrid);
         sv?.ScrollToVerticalOffset(scrollOffset);
         int generation = _organizeGeneration;
+        int request = _folderRequest;
         OrganizeGrid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
         {
-            if (OrganizeGrid == null || generation != _organizeGeneration) return;
+            if (OrganizeGrid == null || generation != _organizeGeneration || request != _folderRequest) return;
             var laterSv = FindScrollViewer(OrganizeGrid);
             if (laterSv != null && Math.Abs(laterSv.VerticalOffset - scrollOffset) > 1.0)
                 laterSv.ScrollToVerticalOffset(Math.Min(scrollOffset, laterSv.ScrollableHeight));
@@ -1073,7 +981,6 @@ public partial class MainWindow
     /// </summary>
     private List<OrganizeNode> EnsureFilterDrillChildren(OrganizeNode parent, HashSet<OrganizeNode> branchVisited)
     {
-        HydratePartialCacheDirIfNeeded(parent);
         if (_filterDrillChildren.TryGetValue(parent, out var cachedKids))
             return cachedKids;
 
@@ -1096,6 +1003,7 @@ public partial class MainWindow
             }
             else
             {
+                if (FolderOrganize.ObjectBudgetReached(_organizeAll.Count)) break;
                 bool isEntry = FolderOrganize.IsEntryPoint(d.FullPath, _organizeEntryPoints);
                 childNode = CreateOrganizeNode(d, parent.Depth + 1,
                     FolderOrganize.ForChild(parentPolicy, d, isEntry, parentIsEntry));
@@ -1116,7 +1024,7 @@ public partial class MainWindow
             if (bySize != 0) return bySize;
             return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
         });
-        int takeFiles = Math.Min(directFiles.Count, MaxDirectFilesPerFolder);
+        int takeFiles = Math.Min(directFiles.Count, Math.Min(MaxDirectFilesPerFolder, Math.Max(0, FolderOrganize.MaxObjects - _organizeAll.Count)));
         for (int i = 0; i < takeFiles; i++)
             combined.Add(CreateOrganizeFileNode(directFiles[i], parent.Depth + 1, parent.Level + 1));
 
@@ -1127,6 +1035,8 @@ public partial class MainWindow
             return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
         });
 
+        if (combined.Count < set.Total + directFiles.Count)
+            _organizeNote = $"仅显示 {combined.Count:N0} / {set.Total + directFiles.Count:N0} 项，完整列表可在资源管理器中查看";
         _filterDrillChildren[parent] = combined;
         return combined;
     }
@@ -1223,7 +1133,7 @@ public partial class MainWindow
         node.SetChildDirCount(FolderOrganize.DirectChildDirs(dir, 0).Total);
         node.InvalidateContentMetrics();
         FolderSuggestionRules.Prepare(node, downloadsPath: _systemPathSnapshot.DownloadsPath);
-        if (addedNew) _filterDrillChildren.Remove(node);
+        if (addedNew && Dispatcher.CheckAccess()) _filterDrillChildren.Remove(node);
         return addedNew;
     }
 
@@ -1316,6 +1226,8 @@ public partial class MainWindow
         if (OrganizeNoteText != null)
         {
             string shortNote = _organizeNote;
+            if (shortNote.Length == 0 && !HasTreeFilter && _navigation.Folder != null && _organizeRows.Count == 0)
+                shortNote = Loc.IsEn ? "No visible entries" : "当前目录没有可显示的项目";
             if (shortNote.Length == 0 && HasTreeFilter && _organizeRows.Count == 0)
                 shortNote = Loc.IsEn ? "No matches" : "没有匹配的项目";
             OrganizeNoteText.Text = shortNote;
@@ -1333,6 +1245,12 @@ public partial class MainWindow
     private void SetColorFilter(FolderColorTone? tone)
     {
         _organizeColorFilter = _organizeColorFilter == tone ? null : tone;
+        if (tone == null)
+        {
+            _classifyView.Category = null;
+            _classifyView.Search = "";
+            RestoreTreeControls();
+        }
         ApplyTreeFilter();
     }
 
@@ -1797,14 +1715,10 @@ public partial class MainWindow
         ShowOrganizeItemDetail(node);
     }
 
-    /// <summary>双击一行 = 就地展开/收起这个文件夹（纯文件目录展开文件列表，不换视图、不触发识别）。</summary>
     private void OrganizeGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source && Ancestor<Button>(source) != null) return;
-        if ((sender as DataGrid)?.SelectedItem is not OrganizeNode n || n.IsClassifyGroupHeader) return;
-        HydratePartialCacheDirIfNeeded(n);
-        if (n.CanExpand) ToggleOrganize(n);
-        else if (n.CanViewFiles) n.ToggleFiles();
+        if (e.OriginalSource is not DependencyObject source || Ancestor<System.Windows.Controls.Primitives.ButtonBase>(source) != null) return;
+        if (Ancestor<DataGridRow>(source)?.Item is OrganizeNode item) OpenFolderEntry(item);
     }
 
     // ==================== 待确认筛选（页面上已无入口） ====================

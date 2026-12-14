@@ -47,22 +47,31 @@ public partial class App : Application
             args.SetObserved();
         };
 
-        Settings = AppSettings.Load();
-        // 仅负责发起授权的进程不创建主窗口，也不启动磁盘扫描。
-        if (ElevationHelper.TryElevateOnStartup(
-                Settings.RequestAdminOnStartup, ElevationHelper.IsAdministrator(), e.Args,
-                Environment.GetEnvironmentVariable("DASHAOHUO_NO_ADMIN_MODAL") == "1",
-                () => ElevationHelper.TryRestartAsAdministrator(out _)))
+        // The WPF test host loads this resource dictionary and owns its own dispatcher/window.
+        if (System.Reflection.Assembly.GetEntryAssembly() != typeof(App).Assembly)
         {
-            Shutdown();
+            base.OnStartup(e);
+            return;
+        }
+        // Only the elevated process may load settings, open a window or scan a drive.
+        if (!ElevationHelper.IsAdministrator())
+        {
+            bool started = ElevationHelper.TryElevateOnStartup(true, false, e.Args, false,
+                () => ElevationHelper.TryRestartAsAdministrator(out _));
+            Shutdown(started ? 0 : 1);
             return;
         }
 
+        Settings = AppSettings.Load();
+        if (!ThemeService.IsAvailable(Settings.Theme)) Settings.Theme = AppTheme.Light;
         Loc.Lang = Settings.Lang;
         ThemeService.Apply(Settings.Theme);
         Resources["SearchHintText"] = Loc.SearchHint;
-        StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
         base.OnStartup(e);
+        var window = new MainWindow();
+        MainWindow = window;
+        window.PrepareLaunch();
+        window.Show();
     }
 
     /// <summary>v3.0：退出时不需要收拾外部进程 —— 因果链全部在本进程内。</summary>
@@ -203,6 +212,7 @@ public partial class App : Application
 
     public static void SaveTheme(AppTheme theme)
     {
+        if (!ThemeService.IsAvailable(theme)) return;
         Settings.Theme = theme;
         Settings.Save();
         ThemeService.Apply(theme);

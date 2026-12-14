@@ -412,8 +412,14 @@ public static class Program
         // shell 中断且路径仍在 => PartiallyRemoved
         probe.Set(@"C:\Data\aborted", n => n.Size = 10);
         rec.Results[FakeProbe.Norm(@"C:\Data\aborted")] = RecycleShellResult.Abort(unchecked((int)0x800704C7), "aborted");
-        var pv4 = PreviewOf(svc, probe, @"C:\Data\aborted");
-        var res4 = svc.Execute(pv4, FolderDeleteConsent.None, confirm: _ => true);
+        probe.Set(@"C:\Data\after-abort", n => n.Size = 1);
+        var pv4 = PreviewOf(svc, probe, @"C:\Data\aborted", @"C:\Data\after-abort");
+        var updates = new List<double?>();
+        var res4 = svc.Execute(pv4, FolderDeleteConsent.None, confirm: _ => true,
+            current: (path, done, count, percent) => updates.Add(percent));
+        Check("先报告待定进度，再按系统工作量计算百分比", updates.SequenceEqual(new double?[] { null, 25 }));
+        Check("系统回收被取消后不执行下一项", res4.Canceled && updates.Count == 2 &&
+            probe.Get(@"C:\Data\after-abort")!.Exists && Item(res4, @"C:\Data\after-abort")?.Outcome == FolderDeleteOutcome.SkippedByUser);
         Check("失败：中断且路径仍在 → PartiallyRemoved",
             Item(res4, @"C:\Data\aborted")!.Outcome == FolderDeleteOutcome.PartiallyRemoved);
 
@@ -438,6 +444,11 @@ public static class Program
         var methods = typeof(IFolderRecycleOperation).GetMethods().Select(m => m.Name).OrderBy(x => x).ToArray();
         Check("结构：回收接口没有永久删除方法",
             methods.Length == 2 && methods[0] == "CanRecycle" && methods[1] == "Recycle");
+        Check("回收允许系统显示进度", (FolderRecycleNative.RecycleRequiredFlags & 0x0004) == 0);
+        double? ratio = null;
+        var sink = new FolderRecycleNative.RecycleProgressSink((total, done) => ratio = (double)done / total);
+        sink.UpdateProgress(100, 60);
+        Check("原生回调传递工作量和取消通知", ratio == 0.6 && sink.FinishOperations(unchecked((int)0x800704C7)) == 0 && sink.Aborted);
         Check("结构：回收必用标志包含 FOFX_RECYCLEONDELETE",
             (FolderRecycleNative.RecycleRequiredFlags & FolderRecycleNative.FOFX_RECYCLEONDELETE) != 0);
         Check("结构：包含「销毁前警告」标志",

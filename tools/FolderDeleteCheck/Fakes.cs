@@ -110,8 +110,9 @@ public sealed class FakeRecycle : IFolderRecycleOperation
         return DefaultCanRecycle;
     }
 
-    public RecycleShellResult Recycle(string path)
+    public RecycleShellResult Recycle(string path, Action<uint, uint>? report = null)
     {
+        report?.Invoke(4, 1);
         Calls.Add(path);
         if (ThrowOnRecycle != null) throw ThrowOnRecycle;
         if (RemovePathOnCall) Probe?.MarkDeleted(path);

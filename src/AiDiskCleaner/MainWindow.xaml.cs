@@ -216,7 +216,6 @@ public partial class MainWindow : Window
     private DateTime _scanStart;
     private CleanReport? _report;
     private Action? _confirmYes;
-    private long _volumeTotal;
     private long _volumeUsed;
     /// <summary>设置页「测试判定通道」在跑（防重入 + 忙状态行）。</summary>
     private bool _aiBusy;
@@ -236,11 +235,16 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _cleanupWorkflow = new CleanupWorkflowService(_scanner, _fallback);
-        // 启动时**只建立一次**系统 KnownFolder 快照（重定向下载/桌面/图片等），之后只查内存；
-        // 已安装清单在卸载页清点软件后（ListApps 结果处）再叠到**同一个**证据服务上。
+        // 系统目录在启动时记录，安装位置等后台分类首次需要时再读取一次。
         _systemPathSnapshot = SystemPathSnapshot.Capture();
         _localEvidence = new LocalEvidenceService(InstalledLocationSnapshot.Empty, _systemPathSnapshot);
         _folderPurpose = new FolderPurposeService(_localEvidence);
+        _classifyFastInstalled = new(() =>
+        {
+            var locations = FolderClassificationService.ReadInstalledLocationsFast();
+            InjectInstalledEvidence(locations);
+            return locations;
+        });
         // 跨重启识别缓存：必须在第一次 RebuildOrganize / LocalRecognize 之前接上，
         // 这样整理树第一次本地识别就能命中落盘结论，不再发请求。
         InitRecognitionPersistence();
@@ -288,134 +292,8 @@ public partial class MainWindow : Window
 
     void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        UpdateAdminStatusChip();
         if (!_scanning && !_loadingDrive && _root == null)
-            _ = StartZeroFeelStartupAsync();
-    }
-
-    private void UpdateAdminStatusChip()
-    {
-        if (AdminStatusChip == null || AdminStatusChipText == null) return;
-        bool isAdmin = ElevationHelper.IsAdministrator();
-        if (isAdmin)
-        {
-            AdminStatusChipText.Text = Loc.IsEn ? "Admin" : "管理员";
-            AdminStatusChipText.Foreground = AiStatusBrush("#3ECF6A");
-            AdminStatusChip.ToolTip = Loc.IsEn ? "Administrator · Startup permissions" : "管理员运行 · 设置启动权限";
-            AdminStatusChip.IsEnabled = true;
-        }
-        else
-        {
-            AdminStatusChipText.Text = Loc.IsEn ? "Standard" : "普通权限";
-            AdminStatusChipText.Foreground = ThemeService.Brush("TextMuted");
-            AdminStatusChip.ToolTip = Loc.IsEn
-                ? "Standard user · Startup permissions and restart as administrator"
-                : "设置启动权限或以管理员身份重启";
-            AdminStatusChip.IsEnabled = true;
-        }
-    }
-
-    private void AdminElevate_Click(object sender, RoutedEventArgs e)
-    {
-        if (OverlayRoot.Visibility == Visibility.Visible) return;
-        AdminOnStartupCheck.IsChecked = App.Settings.RequestAdminOnStartup;
-        AdminOnStartupCheck.Content = Loc.IsEn ? "Request administrator privileges on startup" : "启动时请求管理员权限";
-        AdminModeDescription.Text = Loc.IsEn
-            ? "Administrator access enables fast NTFS scans. Canceling the Windows prompt starts a standard scan."
-            : "管理员权限可启用 NTFS 高速扫描。取消 Windows 授权后，仍可使用普通扫描。";
-        AdminAdviceErrorText.Visibility = Visibility.Collapsed;
-        AdminAdviceSaveBtn.Content = Loc.IsEn ? "Save" : "保存";
-        AdminAdviceRestartBtn.Content = Loc.IsEn ? "Restart as administrator" : "以管理员身份重启";
-        AdminAdviceRestartBtn.Visibility = ElevationHelper.IsAdministrator() ? Visibility.Collapsed : Visibility.Visible;
-        OpenOverlay(Loc.IsEn ? "Startup permissions" : "启动权限", adminAdvice: true);
-    }
-
-    private void SaveStartupPermission()
-    {
-        bool enabled = AdminOnStartupCheck.IsChecked == true;
-        if (enabled == App.Settings.RequestAdminOnStartup) return;
-        App.Settings.RequestAdminOnStartup = enabled;
-        App.Settings.Save();
-    }
-
-    private void AdminAdviceSave_Click(object sender, RoutedEventArgs e)
-    {
-        SaveStartupPermission();
-        HideOverlay();
-    }
-
-    private void AdminAdviceRestart_Click(object sender, RoutedEventArgs e)
-    {
-        SaveStartupPermission();
-
-        if (ElevationHelper.TryRestartAsAdministrator(out string? err))
-        {
-            Application.Current.Shutdown();
-            return;
-        }
-
-        AdminAdviceErrorText.Text = err ?? (Loc.IsEn ? "Continuing in standard mode." : "将继续以普通权限运行。");
-        AdminAdviceErrorText.Visibility = Visibility.Visible;
-    }
-
-    private async Task StartZeroFeelStartupAsync()
-    {
-        string drive = DriveBox?.SelectedItem?.ToString() ?? @"C:\";
-        string key = NormalizeDriveKey(drive);
-
-        var startupCts = new CancellationTokenSource();
-        _startupChoreographyCts = startupCts;
-        var ct = startupCts.Token;
-
-        var cacheTask = Task.Run(() => OrganizeTreeCache.TryLoad(key, out _));
-
-        try
-        {
-            var cachedRoot = await cacheTask;
-            string curKey = NormalizeDriveKey(DriveBox?.SelectedItem?.ToString());
-            if (!ct.IsCancellationRequested && cachedRoot != null
-                && string.Equals(curKey, key, StringComparison.OrdinalIgnoreCase)
-                && _root == null && !_scanning)
-            {
-                _activeDriveKey = key;
-                _root = cachedRoot;
-                int gen = ++_scanGeneration;
-                UpdateVolumeInfo();
-                UpdateAiReportButton();
-                RefreshDriveCards();
-                SetStatus(Loc.Scanning);
-                await RebuildOrganizeAsync(cachedRoot, gen, preserveChecks: false, ct);
-
-                if (ct.IsCancellationRequested || gen != _scanGeneration
-                    || !string.Equals(_activeDriveKey, key, StringComparison.OrdinalIgnoreCase))
-                    return;
-
-                bool restoredClassify = await TryRestorePersistedVirtualClassifyAsync(cachedRoot, gen, key);
-                if (ct.IsCancellationRequested || gen != _scanGeneration) return;
-                UpdateAiReportButton();
-                SaveActiveDriveToCache();
-                RefreshDriveCards();
-                SetStatus($"{key} 已就绪");
-                if (!_agentBusy)
-                    _ = RunScanCoreAsync(silentRefresh: true);
-                StartStartupPreloadQueueAsync();
-                return;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        finally
-        {
-            if (ReferenceEquals(_startupChoreographyCts, startupCts))
-                _startupChoreographyCts = null;
-            startupCts.Dispose();
-        }
-
-        // 无本地快照（首次打开）：平滑转入真实扫盘，保留机甲装配按钮待扫完弹出
-        if (!ct.IsCancellationRequested && !_scanning && !_loadingDrive && _root == null)
-            RunScan();
+            _ = LaunchWorkspaceAsync();
     }
 
     void PickDrive(string name)
@@ -513,8 +391,7 @@ public partial class MainWindow : Window
         ConfirmNoBtn.Content = Loc.No;
         LangLabel.Text = Loc.Language;
         if (ThemeLabel != null) ThemeLabel.Text = Loc.ThemeLabel;
-        if (ThemeDarkBtn != null) ThemeDarkBtn.Content = Loc.ThemeDark;
-        if (ThemeLightBtn != null) ThemeLightBtn.Content = Loc.ThemeLight;
+        ThemeLightBtn.Content = Loc.IsEn ? "White" : "白色";
         if (DiagExportBtn != null) DiagExportBtn.Content = Loc.DiagExport;
         if (DiagHint != null) DiagHint.Text = Loc.DiagHint;
         LangZhBtn.Content = Loc.LangZh;
@@ -543,7 +420,6 @@ public partial class MainWindow : Window
         if (AiModePresetBtn != null) AiModePresetBtn.Content = Loc.IsEn ? "Presets" : "预设服务商";
         if (AiModeCustomBtn != null) AiModeCustomBtn.Content = Loc.IsEn ? "Custom" : "自定义服务商";
         if (AiProtocolLabel != null) AiProtocolLabel.Text = Loc.IsEn ? "Wire Protocol" : "接口协议";
-        UpdateAdminStatusChip();
         if (AiActiveEditBtn != null) AiActiveEditBtn.Content = Loc.AiEdit;
         if (ProvEditBackBtn != null) ProvEditBackBtn.ToolTip = Loc.IsEn ? "Back" : "返回";
         if (DialogCloseX != null) DialogCloseX.ToolTip = Loc.Close;
@@ -591,7 +467,6 @@ public partial class MainWindow : Window
         }
         MarkLang(LangZhBtn, Loc.Lang == AppLang.Zh);
         MarkLang(LangEnBtn, Loc.Lang == AppLang.En);
-        MarkLang(ThemeDarkBtn, App.Settings.Theme == AppTheme.Dark);
         MarkLang(ThemeLightBtn, App.Settings.Theme == AppTheme.Light);
     }
 
@@ -686,7 +561,6 @@ public partial class MainWindow : Window
         CancelQuietly(_dupCts);
         CancelQuietly(_snapshotCts);
         CancelQuietly(_aiConfigCts);
-        CancelQuietly(_preloadCts);
         CancelQuietly(_classifyCts);
         CancelQuietly(_agentCts);
         // 整理页已无批量/自动识别任务：模型请求只由用户对单项发起，走逐项取消按钮
@@ -709,7 +583,8 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = _work.CanStop || _agentBusy || _scanning;
         StopButton.Content = _work.CancelRequested && canStop ? Loc.Canceling : Loc.Stop;
         ScanButton.Visibility = canStop ? Visibility.Collapsed : Visibility.Visible;
-        ScanButton.IsEnabled = !_scanning && !_loadingDrive && !_agentBusy;
+        ScanButton.IsEnabled = !FolderDelete.IsBusy && !_scanning && !_loadingDrive && !_agentBusy;
+        TreePreview.IsEnabled = !_scanning && !_loadingDrive && !_agentBusy && FolderDelete.CanDelete;
     }
 
     private void Work_Changed(object? sender, EventArgs e)
@@ -726,7 +601,7 @@ public partial class MainWindow : Window
 
     private async Task RunScanCoreAsync(bool silentRefresh)
     {
-        if (_scanning || _loadingDrive || DriveBox.SelectedItem == null) return;
+        if (FolderDelete.IsBusy || _scanning || _loadingDrive || DriveBox.SelectedItem == null) return;
         _scanning = true;
         InvalidateFollowUpStages();
         _work.ResetCancel();
@@ -752,8 +627,7 @@ public partial class MainWindow : Window
             ShowCleanState(CleanStateKind.Scanning);
             UpdateSelectionUi();
             ShowOrganizeState(OrganizeStateKind.None);
-            CancelStartupChoreographyAndFlush();
-            ShowScanProgress(0, 0, "");
+            if (!_launching) ShowScanProgress(0, 0, "");
         }
         ScanButton.IsEnabled = false;
         _scanStart = DateTime.Now;
@@ -785,13 +659,18 @@ public partial class MainWindow : Window
         if (cleanVisible)
             SetCleanProgress(0, Loc.CleanScan, determinate: false);
 
-        var progress = new Progress<ScanProgress>(p =>
+        IProgress<ScanProgress> onProgress = new Progress<ScanProgress>(p =>
         {
             if (myGeneration != _scanGeneration || ct.IsCancellationRequested || !_scanning) return;
-            long now = Environment.TickCount64;
-            if (now - lastProgressTick < 80 && p.Percent < 95)
+            if (_launching)
+            {
+                string disk = activeScanDrive.TrimEnd('\\');
+                LaunchStage.Text = Loc.IsEn ? $"Scanning {disk}" : $"正在扫描 {disk}";
+                LaunchCount.Text = Loc.IsEn ? $"{p.FileCount:N0} files" : $"{p.FileCount:N0} 个文件";
+                LaunchProgress.IsIndeterminate = p.Percent < 0;
+                LaunchProgress.Value = Math.Clamp(p.Percent, 0, 95);
                 return;
-            lastProgressTick = now;
+            }
 
             if (p.Percent >= 0)
             {
@@ -826,6 +705,13 @@ public partial class MainWindow : Window
         {
             string drive = DriveBox.SelectedItem.ToString()!;
             _activeDriveKey = NormalizeDriveKey(drive);
+            var progress = new ActionProgress<ScanProgress>(p =>
+            {
+                long now = Environment.TickCount64;
+                long last = Interlocked.Read(ref lastProgressTick);
+                if (now - last >= 100 && Interlocked.CompareExchange(ref lastProgressTick, now, last) == last)
+                    onProgress.Report(p);
+            });
             var outcome = await _cleanupWorkflow.ScanAsync(drive, progress, ct, reason =>
             {
                 if (myGeneration != _scanGeneration || ct.IsCancellationRequested) return;
@@ -842,18 +728,17 @@ public partial class MainWindow : Window
             _scanUsedFallback = outcome.UsedFallback;
             _scanFallbackReason = outcome.FallbackReason;
             _scanQuality = outcome.Quality;
+            if (_launching)
+            {
+                LaunchStage.Text = Loc.IsEn ? "Preparing folders…" : "正在整理目录…";
+                LaunchCount.Text = Loc.IsEn ? $"{outcome.Root.FileCount:N0} files" : $"{outcome.Root.FileCount:N0} 个文件";
+                LaunchProgress.IsIndeterminate = false;
+                LaunchProgress.Value = 95;
+            }
             if (silentRefresh) SetTopScanBeam(true, 96);
             var scrollPos = silentRefresh ? (FindScrollViewer(OrganizeGrid)?.VerticalOffset ?? 0) : 0;
 
             _ = Task.Run(() => OrganizeTreeCache.Save(outcome.Root, ct), ct);
-            if (silentRefresh && (_agentBusy || _classifyHasAiPlan))
-            {
-                // 用户已在看或正在跑 AI 分析：静默校准只落盘快照，绝不打断正在展示的 AI 报告与颜色分组
-                SetTopScanBeam(false);
-                scanOp.Done(outcome.UsedFallback ? "recursive" : "mft", outcome.Root.FileCount);
-                return;
-            }
-
             if (!silentRefresh)
             {
                 _root = outcome.Root;
@@ -870,9 +755,8 @@ public partial class MainWindow : Window
 
             UpdateAiReportButton();
             SaveActiveDriveToCache();
-            StartStartupPreloadQueueAsync();
             SetTopScanBeam(false);
-            _ = FinishScanAsync(outcome.Root);
+            await FinishScanAsync(outcome.Root, ct);
             scanOp.Done(outcome.UsedFallback ? "recursive" : "mft", outcome.Root.FileCount);
         }
         catch (OperationCanceledException)
@@ -919,15 +803,15 @@ public partial class MainWindow : Window
     /// 3) 快照保存放到后台，不挡首屏；
     /// 4) 重复检测作为独立可取消阶段后跑，跑完再并进列表。
     /// </summary>
-    private async Task FinishScanAsync(FileEntry root)
+    private async Task FinishScanAsync(FileEntry root, CancellationToken ct)
     {
         var perf = new PerfTrace("finish-scan");
         int generation = _scanGeneration;
         await Task.Yield();
-        if (generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
-        if (_organizeBuiltForScan != _scanGeneration)
-            await RebuildOrganizeAsync(root, _scanGeneration, preserveChecks: true, _preloadCts?.Token ?? default);
-        if (generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
+        if (ct.IsCancellationRequested || generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
+        if (_organizeBuiltForScan != generation)
+            await RebuildOrganizeAsync(root, generation, preserveChecks: true, ct);
+        if (ct.IsCancellationRequested || generation != _scanGeneration || !ReferenceEquals(_root, root)) return;
         UpdateAiReportButton();
         if (!_agentBusy && !_classifyHasAiPlan)
             OnScanCompletedRefreshClassify();
@@ -996,7 +880,6 @@ public partial class MainWindow : Window
 
         // ---- 后台存快照：不挡首屏 ----
         _ = SaveSnapshotAsync(root);
-        _ = RefreshInstalledEvidenceFastAsync();
 
         // ---- 阶段 2：重复检测（独立可取消）----
         await RunDuplicateStageAsync(root, perf);
@@ -1226,12 +1109,7 @@ public partial class MainWindow : Window
     {
         if (DriveBox.SelectedItem is not string name) return;
         _driveInfoMemo.TryGetValue(NormalizeDriveKey(name), out var info);
-        _volumeTotal = info.Total;
         _volumeUsed = Math.Max(0, info.Total - info.Free);
-        TitleDriveSub.Text = Loc.IsEn ? "   Disk Cleanup" : "   磁盘清理";
-        VolumeText.Text = info.Total == 0 ? "" : $"{(Loc.IsEn ? "Used" : "已用")} {FileEntry.FormatSize(_volumeUsed)} / {FileEntry.FormatSize(info.Total)}";
-        DiskFreeText.Text = info.Total == 0 ? "" : $"{(Loc.IsEn ? "Free" : "可用")} {FileEntry.FormatSize(info.Free)}";
-        DiskUsage.Value = info.Total > 0 ? 100.0 * _volumeUsed / info.Total : 0;
         RefreshDriveCards();
     }
 
@@ -1413,8 +1291,7 @@ public partial class MainWindow : Window
         => OpenOverlay(Loc.AboutTitle, about: true);
 
     private void OpenOverlay(string title, bool settings = false, bool about = false, bool alert = false,
-        bool confirm = false, bool selection = false, bool ruleSelect = false, bool scanDetails = false,
-        bool adminAdvice = false)
+        bool confirm = false, bool selection = false, bool ruleSelect = false, bool scanDetails = false)
     {
         CancelConfirmReminder();
         DialogTitle.Text = title;
@@ -1422,7 +1299,6 @@ public partial class MainWindow : Window
         ProvEditBody.Visibility = Visibility.Collapsed;
         AboutBody.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
         if (ScanDetailsBody != null) ScanDetailsBody.Visibility = scanDetails ? Visibility.Visible : Visibility.Collapsed;
-        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = adminAdvice ? Visibility.Visible : Visibility.Collapsed;
         SelectionBody.Visibility = selection ? Visibility.Visible : Visibility.Collapsed;
         RuleSelectBody.Visibility = ruleSelect ? Visibility.Visible : Visibility.Collapsed;
         FolderPreviewBody.Visibility = Visibility.Collapsed;
@@ -1433,7 +1309,7 @@ public partial class MainWindow : Window
         DialogClose.Content = Loc.Close;
         AlertBody.Visibility = alert || confirm ? Visibility.Visible : Visibility.Collapsed;
         ConfirmButtons.Visibility = confirm || ruleSelect ? Visibility.Visible : Visibility.Collapsed;
-        DialogClose.Visibility = confirm || ruleSelect || adminAdvice ? Visibility.Collapsed : Visibility.Visible;
+        DialogClose.Visibility = confirm || ruleSelect ? Visibility.Collapsed : Visibility.Visible;
         if (settings)
         {
             DialogCard.Width = 560;
@@ -1494,7 +1370,6 @@ public partial class MainWindow : Window
         if (ProvEditBackBtn != null) ProvEditBackBtn.Visibility = Visibility.Collapsed;
         DialogClose.Content = Loc.Close;
 
-        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
         Overlay.Opacity = 0;
         OverlayRoot.Visibility = Visibility.Collapsed;
     }
@@ -1602,17 +1477,11 @@ public partial class MainWindow : Window
         LoadAiFields();
     }
 
-    private void ThemeToggle_Click(object sender, RoutedEventArgs e)
-    {
-        var next = App.Settings.Theme == AppTheme.Dark ? AppTheme.Light : AppTheme.Dark;
-        if (next == App.Settings.Theme) return;
-        App.SaveTheme(next);
-    }
 
     private void ThemeChoice_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string tag }) return;
-        var next = tag == "Light" ? AppTheme.Light : AppTheme.Dark;
+        if (sender is not Button { Tag: string tag } || !Enum.TryParse<AppTheme>(tag, out var next)
+            || !ThemeService.IsAvailable(next)) return;
         if (next == App.Settings.Theme) return;
         App.SaveTheme(next);
     }
@@ -1620,23 +1489,12 @@ public partial class MainWindow : Window
     public void ApplyThemeRefresh()
     {
         BorderBrush = ThemeService.Brush("Border");
-        Resources["AppLogo"] = FindResource(ThemeService.CurrentTheme == AppTheme.Dark
-            ? "AppLogoFramelessDark" : "AppLogoFramelessLight");
-        if (ThemeToggleBtn != null && ThemeToggleIcon != null)
-        {
-            bool isDark = App.Settings.Theme == AppTheme.Dark;
-            string tip = isDark ? Loc.SwitchToLightTip : Loc.SwitchToDarkTip;
-            ThemeToggleBtn.ToolTip = tip;
-            System.Windows.Automation.AutomationProperties.SetName(ThemeToggleBtn, tip);
-            if (TryFindResource(isDark ? "IconSun" : "IconMoon") is Geometry geo)
-                ThemeToggleIcon.Data = geo;
-        }
+        Resources["AppLogo"] = FindResource("AppLogoFramelessLight");
         HighlightThemeButtons();
         UpdateSettingsTabVisuals();
         UpdatePresetPillsVisuals();
         ShowRightTab(_rightTab);
         UpdateColorFilterButtons();
-        RefreshBgPreloadTheme();
         RefreshDriveCards();
         UpdateVolumeInfo();
         UpdateAiLamp();
@@ -2061,7 +1919,6 @@ public partial class MainWindow : Window
         ProvEditBody.Visibility = Visibility.Visible;
         AboutBody.Visibility = Visibility.Collapsed;
         if (ScanDetailsBody != null) ScanDetailsBody.Visibility = Visibility.Collapsed;
-        if (AdminAdviceBody != null) AdminAdviceBody.Visibility = Visibility.Collapsed;
         AlertBody.Visibility = Visibility.Collapsed;
         ConfirmButtons.Visibility = Visibility.Collapsed;
         DialogClose.Visibility = Visibility.Visible;
@@ -3254,7 +3111,7 @@ public partial class MainWindow : Window
     readonly FolderPurposeService _folderPurpose;
     /// <summary>启动时建立一次的系统 KnownFolder 快照（重定向下载/桌面/图片等），之后只查内存。</summary>
     readonly SystemPathSnapshot _systemPathSnapshot;
-    /// <summary>本地证据服务（系统语义 + 已安装位置）。系统快照只建一次，已安装清单在清点软件后叠上来。</summary>
+    /// <summary>本地证据服务，合并系统目录与安装位置快照。</summary>
     LocalEvidenceService _localEvidence;
     readonly DetailGroupExpandedConverter _detailGroupsExpanded = new();
 

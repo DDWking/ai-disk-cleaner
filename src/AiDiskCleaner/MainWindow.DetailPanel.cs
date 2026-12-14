@@ -182,7 +182,7 @@ public partial class MainWindow
         DetailKeepBtn.Content = action.Label;
         DetailKeepBtn.ToolTip = action.Tip;
         DetailCheckBtn.Content = node.IsChecked ? "取消勾选" : node.HasSuggestion ? "勾选整个目录" : "勾选此项";
-        DetailCheckBtn.IsEnabled = !protectedItem && !_folderDeleteService.IsBusy;
+        DetailCheckBtn.IsEnabled = !protectedItem && !FolderDelete.IsBusy;
         DetailCheckBtn.ToolTip = protectedItem ? advice : null;
     }
 
@@ -198,6 +198,7 @@ public partial class MainWindow
 
     private void ToggleKeepForPath(string? path, string? note = null)
     {
+        if (FolderDelete.IsBusy) return;
         string clean = PersistentKeepStore.NormalizePath(path);
         if (clean.Length == 0) return;
 
@@ -225,6 +226,9 @@ public partial class MainWindow
 
     private void RefreshWhitelistUi()
     {
+        StopFolderIndex();
+        _navigation.Indexed.Clear();
+        foreach (var cached in _driveCache.Values) cached.View?.Navigation.Indexed.Clear();
         SyncKeepStateToOrganizeNodes();
         RefreshKeptPathsUi();
         RefreshOrganizeRows();
