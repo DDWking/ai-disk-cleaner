@@ -10,6 +10,15 @@ public static class ElevationHelper
 {
     internal const string NoElevateArgument = "--no-elevate";
 
+    // A handoff appends --no-elevate. Never widen a requested folder scan to a drive scan.
+    internal static string? StartupFolder(string[] args) => args switch
+    {
+        ["--folder", var folder] => folder,
+        ["--folder", var folder, var marker] when marker.Equals(NoElevateArgument, StringComparison.OrdinalIgnoreCase) => folder,
+        _ when args.Contains("--folder", StringComparer.OrdinalIgnoreCase) => throw new ArgumentException("请指定一个扫描目录。"),
+        _ => null
+    };
+
     internal static bool TryElevateOnStartup(bool enabled, bool isAdministrator,
         IReadOnlyList<string> args, bool suppressPrompt, Func<bool> restart)
     {

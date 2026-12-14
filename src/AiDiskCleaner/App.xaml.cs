@@ -1,5 +1,5 @@
 using System.IO;
-using System.Windows;
+using Microsoft.UI.Xaml;
 using AiDiskCleaner.Services;
 
 namespace AiDiskCleaner;
@@ -27,61 +27,37 @@ public partial class App : Application
     /// </summary>
     public static Action<Exception, bool>? NoticeHookForTest { get; set; }
 
-    protected override void OnStartup(StartupEventArgs e)
+    private static MainWindow? _window;
+    public App()
     {
-        DispatcherUnhandledException += (_, args) =>
+        UnhandledException += (_, args) =>
         {
-            // 启动期致命异常不吞：HandleCrash 会记录原始原因并受控退出，
-            // 绝不再"吞掉 + 继续跑"，那正是留下无窗口空转进程的原因。
-            HandleCrash(args.Exception, UiReady(), fatal: true);
+            HandleCrash(args.Exception, UiReady(), true);
             args.Handled = true;
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
-        {
-            if (args.ExceptionObject is Exception ex) HandleCrash(ex, UiReady(), fatal: true);
-        };
+            HandleCrash(args.ExceptionObject as Exception, UiReady(), true);
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
-            // 未观察的任务异常通常是局部的：只记不退出，也不当作启动期致命
-            HandleCrash(args.Exception, UiReady(), fatal: false);
+            HandleCrash(args.Exception, UiReady(), false);
             args.SetObserved();
         };
-
-        // The WPF test host loads this resource dictionary and owns its own dispatcher/window.
-        if (System.Reflection.Assembly.GetEntryAssembly() != typeof(App).Assembly)
-        {
-            base.OnStartup(e);
-            return;
-        }
-        // Only the elevated process may load settings, open a window or scan a drive.
-        if (!ElevationHelper.IsAdministrator())
-        {
-            bool started = ElevationHelper.TryElevateOnStartup(true, false, e.Args, false,
-                () => ElevationHelper.TryRestartAsAdministrator(out _));
-            Shutdown(started ? 0 : 1);
-            return;
-        }
-
-        Settings = AppSettings.Load();
-        if (!ThemeService.IsAvailable(Settings.Theme)) Settings.Theme = AppTheme.Light;
-        Loc.Lang = Settings.Lang;
-        ThemeService.Apply(Settings.Theme);
-        Resources["SearchHintText"] = Loc.SearchHint;
-        base.OnStartup(e);
-        var window = new MainWindow();
-        MainWindow = window;
-        window.PrepareLaunch();
-        window.Show();
+        if (Environment.GetEnvironmentVariable(AppPaths.ConfigDirEnvVar) is { Length: > 0 } configDir)
+            CrashFirstRecord.OverrideDirectory = configDir;
+        InitializeComponent();
     }
 
-    /// <summary>v3.0：退出时不需要收拾外部进程 —— 因果链全部在本进程内。</summary>
-    protected override void OnExit(ExitEventArgs e)
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        base.OnExit(e);
+        Settings = AppSettings.Load();
+        Loc.Lang = Settings.Lang;
+        string? folder = ElevationHelper.StartupFolder(Environment.GetCommandLineArgs().Skip(1).ToArray());
+        _window = new MainWindow(folder);
+        _window.PrepareLaunch();
+        _window.Activate();
     }
 
-    /// <summary>主窗口是否已经完成构造（所有 x:Name 控件都已赋值）。</summary>
-    static bool UiReady() => Current?.MainWindow is MainWindow w && w.IsUiReady;
+    static bool UiReady() => _window is { IsUiReady: true };
 
     static void HandleCrash(Exception? ex, bool uiReady, bool fatal)
         => _ = HandleCrashCore(ex, uiReady, fatal, exitOnFatal: true);
@@ -134,16 +110,16 @@ public partial class App : Application
             if (Interlocked.Increment(ref _runtimeAlerts) > MaxRuntimeAlerts)
                 return CrashOutcome.Suppressed;
 
-            var w = Current?.MainWindow as MainWindow;
+            var w = _window;
             if (w is { IsUiReady: true })
             {
                 try
                 {
-                    w.Dispatcher.BeginInvoke(new Action(() =>
+                    w.DispatcherQueue.TryEnqueue(() =>
                     {
                         try { w.ShowCrash(ex.Message); }
                         catch { /* 提示失败绝不能变成第二轮崩溃 */ }
-                    }));
+                    });
                 }
                 catch
                 {
@@ -187,7 +163,7 @@ public partial class App : Application
                   + "原始原因已记录到：" + Environment.NewLine + CrashFirstRecord.FilePath
                 : Loc.AppName + " 遇到一个问题。" + Environment.NewLine + Environment.NewLine
                   + ex.GetType().Name + ": " + msg;
-            MessageBox.Show(text, Loc.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBoxW(IntPtr.Zero, text, Loc.AppName, 0x10);
         }
         catch { /* 连提示都弹不出来时也不能抛 */ }
     }
@@ -195,28 +171,9 @@ public partial class App : Application
     /// <summary>受控非零退出：不留空转进程。</summary>
     static void ExitControlled()
     {
-        try { Current?.Shutdown(FatalStartupExitCode); } catch { }
         Environment.Exit(FatalStartupExitCode);
     }
 
-    public static void SaveUi(AppLang lang)
-    {
-        Settings.Lang = lang;
-        Settings.Save();
-        Loc.Lang = lang;
-        ThemeService.Apply(Settings.Theme);
-        Current.Resources["SearchHintText"] = Loc.SearchHint;
-        if (Current.MainWindow is MainWindow w)
-            w.ApplyUi();
-    }
-
-    public static void SaveTheme(AppTheme theme)
-    {
-        if (!ThemeService.IsAvailable(theme)) return;
-        Settings.Theme = theme;
-        Settings.Save();
-        ThemeService.Apply(theme);
-        if (Current.MainWindow is MainWindow w)
-            w.ApplyThemeRefresh();
-    }
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern int MessageBoxW(IntPtr hwnd, string text, string caption, uint flags);
 }

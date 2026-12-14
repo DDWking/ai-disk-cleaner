@@ -2,10 +2,19 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.18362.0</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.18362.0</TargetPlatformMinVersion>
+    <UseWinUI>true</UseWinUI>
+    <DefineConstants Condition="'$(Configuration)' != 'SmokeTest'">$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <SelfContained>true</SelfContained>
+    <DefaultLanguage>zh-CN</DefaultLanguage>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UseWPF>true</UseWPF>
     <RootNamespace>AiDiskCleaner</RootNamespace>
     <AssemblyName>AiDiskCleaner</AssemblyName>
     <Version>4.2.0</Version>
@@ -15,14 +24,27 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
+  <!-- The non-elevated UI automation host uses WinUI's generated Main and cannot be published. -->
+  <ItemGroup Condition="'$(Configuration)' == 'SmokeTest'">
+    <Compile Remove="Program.cs" />
+  </ItemGroup>
+  <Target Name="RejectSmokePublish" BeforeTargets="PrepareForPublish" Condition="'$(Configuration)' == 'SmokeTest'">
+    <Error Text="The UI automation host is not a distribution build." />
+  </Target>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>AiDiskCleaner.Tests</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup>
-    <Resource Include="Assets\app.ico" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <Content Include="Assets\app.ico;Assets\logo-256.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets\Lucide-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <!-- v4.1：移除 Bulk Crap Uninstaller 软件卸载与 Node/SQLite 依赖，保留 MFT/通用规则与多协议并发 AI。 -->
+  <Target Name="PublishWinUIResources" AfterTargets="Publish">
+    <ItemGroup>
+      <WinUIResource Include="$(TargetDir)$(TargetName).pri;$(TargetDir)App.xbf;$(TargetDir)MainWindow.xbf" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WinUIResource)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

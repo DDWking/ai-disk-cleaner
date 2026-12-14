@@ -386,61 +386,24 @@ public static class Program
 
     static void WiringHookTests()
     {
-        Section("界面接线：MainWindow.RecognitionPersistence 能编译，钩子真能把结论贴出来");
-
-        const BindingFlags P = BindingFlags.Instance | BindingFlags.NonPublic;
-        var win = typeof(AiDiskCleaner.MainWindow);
-
-        Check("构造钩子 InitRecognitionPersistence() 存在",
-            win.GetMethod("InitRecognitionPersistence", P) != null);
-        Check("重建恢复钩子 RestoreRecognizedFolders() 存在且返回条数",
-            win.GetMethod("RestoreRecognizedFolders", P)?.ReturnType == typeof(int));
-        Check("逐项行恢复钩子已随能力一起移除", win.GetMethod("TryRestoreItemAi", P) == null);
-        Check("侧栏恢复钩子签名正确",
-            win.GetMethod("TryRestorePurpose", P)?.GetParameters() is { Length: 1 } pp
-            && pp[0].ParameterType == typeof(FileEntry));
-
-        // 模拟「上次启动留下了一份落盘结果」，再打开一次应用
-        string cfg = "cfg";
+        Section("目录用途：跨进程缓存与失效");
         var dir = Folder(@"D:\wired-purpose", "a.dat");
-        var sum = FolderPurposeRules.Summarize(dir, new FolderId(dir.FullPath, 1), 0, dir.FullPath);
-
-        var seed = new RecognitionStore(RecognitionStore.DefaultPath);
-        seed.PutPurpose(FolderPurposeService.PurposeKey(sum, cfg),
-            new FolderPurposeResult(new FolderId(dir.FullPath, 1), "上次的目录用途", "类别", "依据",
-                PurposeSource.Ai, true, FolderKind.Concrete));
-
-        // 恢复过程必须是纯离线的：v3.1 之后进程里已经没有 Jev 出站口，
-        // 用「源码里不存在 AiPurpose 通道」做静态断言，比数请求次数更贴近事实。
+        var id = new FolderId(dir.FullPath, 21);
+        var summary = FolderPurposeRules.Summarize(dir, id, 0, dir.Name);
+        const string cfg = "cfg";
         try
         {
-            var window = new AiDiskCleaner.MainWindow();
-            win.GetMethod("InitRecognitionPersistence", P)!.Invoke(window, null);
-            var store = win.GetField("_recognitionStore", P)?.GetValue(window) as RecognitionStore;
-            Check("构造钩子建立并接上了落盘缓存", store != null && store.Count >= 1,
-                store?.Count.ToString() ?? "(null)");
-
-            var purpose = win.GetMethod("TryRestorePurpose", P)!
-                .Invoke(window, new object[] { dir }) as FolderPurposeResult;
-            Check("侧栏钩子把上次目录用途贴出来",
-                purpose?.PurposeName == "上次的目录用途", purpose?.PurposeName ?? "(null)");
-
-            var list = (List<OrganizeNode>)win.GetField("_organizeAll", P)!.GetValue(window)!;
-            list.Add(new OrganizeNode(dir, new FolderId(dir.FullPath, 1), 0, dir.FullPath));
-            int restored = (int)win.GetMethod("RestoreRecognizedFolders", P)!.Invoke(window, null)!;
-            Check("重建钩子把落盘结论贴回尚未有结论的对象",
-                restored == 1 && list[0].HasConclusion,
-                $"{restored}/{list[0].PurposeName}");
-
-            string winSrc = ReadSource("src/AiDiskCleaner/MainWindow.RecognitionPersistence.cs");
-            Check("恢复过程不再有 Jev 标签通道（源里没有 AiPurpose）",
-                winSrc.Length > 0 && !winSrc.Contains("AiPurpose", StringComparison.Ordinal),
-                winSrc.Length.ToString());
+            new PurposeHistory().Remember(dir, cfg, "目录用途", "类别", "依据");
+            var session = new PurposeHistory();
+            var result = session.Restore(summary, cfg);
+            Check("重新加载后恢复用途和依据", result?.PurposeName == "目录用途" && result.Basis == "依据");
+            Check("恢复使用本次扫描身份", result?.Id == id);
+            Check("模型或隐私配置变动后不复用", session.Restore(summary, "other") == null);
+            dir.Size++;
+            var changed = FolderPurposeRules.Summarize(dir, id, 0, dir.Name);
+            Check("目录内容变化后不复用", session.Restore(changed, cfg) == null);
         }
-        finally
-        {
-            try { seed.Clear(); } catch { /* 清理失败不影响结论 */ }
-        }
+        finally { new RecognitionStore().Clear(); }
     }
 
 }

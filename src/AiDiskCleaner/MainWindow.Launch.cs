@@ -1,92 +1,81 @@
-using System.Windows;
-using System.Windows.Media.Animation;
-using System.Windows.Threading;
-using AiDiskCleaner.Services;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.Graphics;
 
 namespace AiDiskCleaner;
 
-public partial class MainWindow
+public sealed partial class MainWindow
 {
     private bool _launching;
-    private Size _workspaceSize;
-    private Size _workspaceMinimum;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     internal void PrepareLaunch()
     {
         _launching = true;
-        _workspaceSize = new Size(Width, Height);
-        _workspaceMinimum = new Size(MinWidth, MinHeight);
-        AppRootDock.Visibility = Visibility.Collapsed;
-        LaunchPanel.Visibility = Visibility.Visible;
-        ResizeMode = ResizeMode.CanMinimize;
-        MinWidth = Width = 420;
-        MinHeight = Height = 154;
-        LaunchStage.Text = Loc.IsEn ? "Preparing to scan…" : "正在准备扫描…";
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        SizeWindow(dpi > 0 ? dpi / 96d : 1d);
     }
 
-    private async Task LaunchWorkspaceAsync()
+    private void SizeWindow(double scale)
     {
-        try
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        int w = Math.Min(display.Width, (int)((_launching ? 420 : 1040) * scale));
+        int h = Math.Min(display.Height, (int)((_launching ? 168 : 640) * scale));
+        AppWindow.MoveAndResize(new RectInt32(display.X + (display.Width - w) / 2,
+            display.Y + (display.Height - h) / 2, w, h));
+        if (AppWindow.Presenter is OverlappedPresenter normal)
         {
-            await Dispatcher.Yield(DispatcherPriority.Background);
-            // Cached trees are for drive switches. Startup waits for this scan and its directory list.
-            if (IsLoaded) await RunScanCoreAsync(silentRefresh: false);
+            normal.IsResizable = normal.IsMaximizable = !_launching;
+            if (!_launching)
+            {
+                normal.PreferredMinimumWidth = Math.Min(w, (int)(800 * scale));
+                normal.PreferredMinimumHeight = Math.Min(h, (int)(500 * scale));
+            }
         }
-        catch (Exception ex)
-        {
-            AppLog.Record("Scan", ex, "startup");
-            if (_root == null) ShowOrganizeState(OrganizeStateKind.Failed);
-        }
-        finally { await RevealWorkspaceAsync(); }
     }
 
-    private async Task RevealWorkspaceAsync()
+    private void ReportLaunch(ExplorerProgress update)
     {
-        if (!_launching || !IsLoaded) return;
+        if (update.Step > 1) LaunchStage.Text = update.Message;
+        LaunchStep.Text = $"{update.Step} / 3";
+        LaunchCount.Text = update.Count > 0 ? $"{update.Count:N0} 个文件" : update.Step == 1 ? update.Message : "0 个文件";
+        LaunchProgress.IsIndeterminate = update.Percent < 0;
+        if (update.Percent >= 0) LaunchProgress.Value = update.Percent;
+    }
+
+    private void RevealWorkspace()
+    {
         _launching = false;
-        var area = SystemParameters.WorkArea;
-        double w = Math.Clamp(_workspaceSize.Width, _workspaceMinimum.Width, Math.Max(_workspaceMinimum.Width, area.Width));
-        double h = Math.Clamp(_workspaceSize.Height, _workspaceMinimum.Height, Math.Max(_workspaceMinimum.Height, area.Height));
-        double x = Math.Clamp(Left + (Width - w) / 2, area.Left, Math.Max(area.Left, area.Right - w));
-        double y = Math.Clamp(Top + (Height - h) / 2, area.Top, Math.Max(area.Top, area.Bottom - h));
         LaunchProgress.IsIndeterminate = false;
-        LaunchProgress.Value = 100;
-        LaunchStage.Text = _root == null ? Loc.ScanFailed : Loc.IsEn ? "Ready" : "目录已就绪";
-        AppRootDock.IsHitTestVisible = false;
-        // Lay out the grid at its final size only once during the transition.
-        AppRootDock.Width = w - 2;
-        AppRootDock.Height = h - 2;
-        AppRootDock.Visibility = Visibility.Visible;
-        if (SystemParameters.ClientAreaAnimation && WindowState == WindowState.Normal)
-        {
-            var duration = TimeSpan.FromMilliseconds(280);
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            void Move(DependencyProperty property, double destination) => BeginAnimation(property,
-                new DoubleAnimation(destination, duration) { EasingFunction = ease });
-            Move(LeftProperty, x);
-            Move(TopProperty, y);
-            Move(WidthProperty, w);
-            Move(HeightProperty, h);
-            // Move the scan indicator to the disk meter as the workspace takes over.
-            var offset = new System.Windows.Media.TranslateTransform();
-            LaunchProgress.RenderTransform = offset;
-            LaunchProgress.MaxWidth = 480;
-            offset.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
-                new DoubleAnimation(0, 45 - h / 2, duration) { EasingFunction = ease });
-            LaunchPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, duration));
-            await Task.Delay(duration);
-            if (!IsLoaded) return;
-            foreach (var dp in new[] { LeftProperty, TopProperty, WidthProperty, HeightProperty }) BeginAnimation(dp, null);
-        }
-        Left = x;
-        Top = y;
-        Width = w;
-        Height = h;
-        MinWidth = _workspaceMinimum.Width;
-        MinHeight = _workspaceMinimum.Height;
-        AppRootDock.Width = AppRootDock.Height = double.NaN;
-        ResizeMode = ResizeMode.CanResize;
         LaunchPanel.Visibility = Visibility.Collapsed;
-        AppRootDock.IsHitTestVisible = true;
+        SizeWindow(LayoutRoot.XamlRoot.RasterizationScale);
+        Workspace.Visibility = Visibility.Visible;
+        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+
+        // Keep the native frame and the list at final size during the transition.
+        var scale = new ScaleTransform();
+        Workspace.RenderTransformOrigin = new Windows.Foundation.Point(.5, .5);
+        Workspace.RenderTransform = scale;
+        var reveal = new Storyboard();
+        void Animate(DependencyObject target, string property, double start)
+        {
+            var animation = new DoubleAnimation
+            {
+                From = start, To = 1, Duration = TimeSpan.FromMilliseconds(210),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
+            };
+            Storyboard.SetTarget(animation, target);
+            Storyboard.SetTargetProperty(animation, property);
+            reveal.Children.Add(animation);
+        }
+        Animate(scale, "ScaleX", .94);
+        Animate(scale, "ScaleY", .90);
+        Animate(Workspace, "Opacity", .35);
+        reveal.Begin();
     }
 }

@@ -75,7 +75,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 }
 
-$buildDll = Join-Path $repo "src\AiDiskCleaner\bin\Release\net8.0-windows10.0.18362.0\win-x64\AiDiskCleaner.dll"
+$buildDll = Join-Path $repo "src\AiDiskCleaner\bin\Release\net8.0-windows10.0.19041.0\win-x64\AiDiskCleaner.dll"
 
 # 3) self-contained publish.
 if (-not $SkipPublish) {

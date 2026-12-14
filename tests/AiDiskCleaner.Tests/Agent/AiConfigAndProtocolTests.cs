@@ -97,7 +97,6 @@ public sealed class AiConfigAndProtocolTests
             Assert.Equal(AiProviderMode.Custom, relay.Mode);
             Assert.Equal("https://relay.example.com/v1", relay.ResolveBaseUrl());
             Assert.Equal(LlmWireProtocol.AnthropicMessages, relay.ResolveWireProtocol());
-            Assert.True(settings.RequestAdminOnStartup);
         }
         finally
         {

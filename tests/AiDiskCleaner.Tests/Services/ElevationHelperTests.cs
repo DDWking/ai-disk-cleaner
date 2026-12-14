@@ -5,6 +5,17 @@ namespace AiDiskCleaner.Tests.Services;
 
 public sealed class ElevationHelperTests
 {
+    [Fact]
+    public void AdminHandoffPreservesFolderScopeAndCannotTurnMalformedFolderIntoDiskScan()
+    {
+        const string path = @"D:\Fixture directory";
+        Assert.Equal(path, ElevationHelper.StartupFolder(["--folder", path, "--no-elevate"]));
+        Assert.Equal(path, ElevationHelper.StartupFolder(["--folder", path]));
+        Assert.Null(ElevationHelper.StartupFolder(["--no-elevate"]));
+        Assert.Throws<ArgumentException>(() => ElevationHelper.StartupFolder(["--folder"]));
+        Assert.Throws<ArgumentException>(() => ElevationHelper.StartupFolder(["--folder", path, "extra"]));
+    }
+
     [Theory]
     [InlineData(true, false, false, true, 1, true)]
     [InlineData(true, false, false, false, 1, false)]

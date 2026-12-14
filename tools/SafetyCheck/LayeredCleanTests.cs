@@ -847,7 +847,11 @@ public static class LayeredCleanTests
             svcText.Contains("if (local.HasConclusion) Store(", StringComparison.Ordinal));
 
         // ---- 12) 识别绝不碰清理字段 / 不移动 / 不提权 ----
-        var orgText = ReadSource("MainWindow.Organize.cs");
+        var explorer = ReadSource("ExplorerSession.cs");
+        var panel = ReadSource("MainWindow.Panel.cs");
+        var ui = ReadSource("MainWindow.xaml.cs");
+        var orgText = explorer + panel;
+        check("WinUI 浏览、详情和识别代码均存在", explorer.Length > 0 && panel.Length > 0 && ui.Length > 0);
         check("整理页不写 Risk / CanDelete / Selected",
             !System.Text.RegularExpressions.Regex.IsMatch(orgText, @"\.(Risk|CanDelete|Selected)\s*="));
         check("整理页不删除 / 不移动 / 不复制真实文件",
@@ -1044,27 +1048,33 @@ public static class LayeredCleanTests
         check("重扫后缓存清空、用户纠正留下（服务不再持有请求计数）",
             genSvc.CacheCount == 0 && genSvc.UserCorrectionCount == 1
             && typeof(FolderPurposeService).GetProperty("AiRequestsUsed") == null);
-        check("每次重建都推进代次（旧结果据此作废）",
-            orgText.Contains("_organizeGeneration++", StringComparison.Ordinal));
+        check("切盘后丢弃旧任务进度和已取消的扫描结果",
+            ui.Contains("owner == _operation", StringComparison.Ordinal)
+            && ui.Contains("_operation.Cancel()", StringComparison.Ordinal)
+            && ui.Contains("token.ThrowIfCancellationRequested()", StringComparison.Ordinal)
+            && ui.Contains("disk != _disk", StringComparison.Ordinal));
         check("整理页不再有批量识别任务（没有任务代次/任务号这回事）",
             !orgText.Contains("_organizeTaskId", StringComparison.Ordinal)
             && !orgText.Contains("bool Owns()", StringComparison.Ordinal)
             && !orgText.Contains("RunOrganizeIdentifyAsync", StringComparison.Ordinal));
-        check("整理页不会自己发请求（本地识别照跑，模型只由用户单项点击触发）",
-            orgText.Contains("private void LocalRecognize(OrganizeNode node)", StringComparison.Ordinal)
-            && orgText.Contains("FolderPurposeRules.RecognizeLocally", StringComparison.Ordinal)
-            && !orgText.Contains("RecognizeWithAsync", StringComparison.Ordinal));
+        check("扫描目录不自动触发模型请求",
+            explorer.Contains("FolderPurposeRules.RecognizeLocally", StringComparison.Ordinal)
+            && !explorer.Contains("AnalyzeAsync(", StringComparison.Ordinal)
+            && !explorer.Contains("CompleteAsync(", StringComparison.Ordinal)
+            && !explorer.Contains("ClassifyWithAiAsync(", StringComparison.Ordinal));
         check("没有批量取消/排队状态残留（页面不再有批量流程）",
             !orgText.Contains("PurposeState.Queued or PurposeState.Running) t.ClearState()", StringComparison.Ordinal));
         check("没有批量模型/预算文案（不再有全量 AI 预算这件事）",
             !orgText.Contains("OrganizeNoModelHonest", StringComparison.Ordinal)
             && !orgText.Contains("OrganizeBudgetLeft", StringComparison.Ordinal));
-        check("页头按对象分档统计（不是批量任务的成败统计）",
-            orgText.Contains("Loc.OrganizeCountsLine(local, unknown, failed)", StringComparison.Ordinal)
-            && !orgText.Contains("Loc.OrganizeRunSummary", StringComparison.Ordinal));
-        check("本地识别不 await 任何请求（同步跑完本地那一遍）",
-            orgText.Contains("private void LocalRecognize(OrganizeNode node)", StringComparison.Ordinal)
-            && !orgText.Contains("await RecognizeWithAsync", StringComparison.Ordinal));
+        check("当前目录按清理建议和用途分档统计容量",
+            ui.Contains("totals[item.Advice]", StringComparison.Ordinal)
+            && ui.Contains("totals[item.Category]", StringComparison.Ordinal)
+            && ui.Contains("FileEntry.FormatSize(totals", StringComparison.Ordinal));
+        check("本地识别同步完成，目录构建移出 UI 线程",
+            explorer.Contains("private ExplorerRow Describe(FileEntry entry)", StringComparison.Ordinal)
+            && !explorer.Contains("await RecognizeWithAsync", StringComparison.Ordinal)
+            && ui.Contains("Task.Run(() => disk.List(", StringComparison.Ordinal));
     }
 
     /// <summary>

@@ -15,7 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="MainWindowStub.cs" />
+    <Compile Include="..\..\src\AiDiskCleaner\Services\PurposeHistory.cs" Link="PurposeHistory.cs" />
     <!-- 离线桩面（只读引用，不改动共享测试文件） -->
     <Compile Include="..\SafetyCheck\Stubs.cs" Link="Stubs.cs" />
 
@@ -93,8 +93,6 @@
     <Compile Include="..\..\src\AiDiskCleaner\Services\FolderPurposeService.cs" Link="FolderPurposeService.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\ShellReveal.cs" Link="ShellReveal.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\RecognitionStore.cs" Link="RecognitionStore.cs" />
-    <!-- 接线文件（用 MainWindowStub 补依赖，保证它也能被编译并真的被调用到） -->
-    <Compile Include="..\..\src\AiDiskCleaner\MainWindow.RecognitionPersistence.cs" Link="MainWindow.RecognitionPersistence.cs" />
   
     <Compile Include="..\..\src\AiDiskCleaner\Services\RecognitionKey.cs" Link="RecognitionKey.cs" />
     <Compile Include="..\..\src\AiDiskCleaner\Services\CleanRules\CleanRuleEligibility.cs" Link="CleanRuleEligibility.cs" />
