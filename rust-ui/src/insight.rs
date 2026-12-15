@@ -1,0 +1,650 @@
+//! Bounded, local metadata. Direct markers describe this directory; only
+//! freshness, non-component content and protection travel up the tree.
+use crate::{
+    model::{self, Advice, Entry, Kind},
+    tr,
+};
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const MIB: u64 = 1024 * 1024;
+const UNKNOWN_TIME: u16 = 1;
+const CONTENT: u16 = 1 << 1;
+const GUARDED: u16 = 1 << 2;
+const PROJECT: u16 = 1 << 3;
+const ASSETS: u16 = 1 << 4;
+const SETTINGS: u16 = 1 << 5;
+const DEPENDENCIES: u16 = 1 << 6;
+const EXECUTABLE: u16 = 1 << 7;
+const LIBRARY: u16 = 1 << 8;
+const UNINSTALLER: u16 = 1 << 9;
+const GAME: u16 = 1 << 10;
+const SOURCE: u16 = 1 << 11;
+const CACHE: u16 = 1 << 12;
+// Identification hints only; the snapshot size and the local cleanup policy stay the same.
+const MODEL_WEIGHTS: u16 = 1 << 13;
+const CREATIVE_PROJECT: u16 = 1 << 14;
+const VIRTUAL_DISK: u16 = 1 << 15;
+
+// Chromium and Electron ship these alongside their executables. Treat them
+// as application components without adding fields to the snapshot. A generic
+// .pak is still game evidence; a real game marker always wins independently.
+fn chromium_resource(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b"chrome_100_percent.pak")
+        || name.eq_ignore_ascii_case(b"chrome_200_percent.pak")
+        || name.eq_ignore_ascii_case(b"resources.pak")
+        || name.eq_ignore_ascii_case(b"icudtl.pak")
+}
+
+/// Fixed 16-byte snapshot payload. No names or per-file records survive.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub struct Facts {
+    newest: u32,
+    flags: u16,
+    files: u16,
+    folders: u16,
+    media: u16,
+    docs: u16,
+    packages: u16,
+}
+
+impl Facts {
+    pub fn to_bytes(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(&self.newest.to_le_bytes());
+        for (dst, value) in bytes[4..].as_chunks_mut::<2>().0.iter_mut().zip([
+            self.flags,
+            self.files,
+            self.folders,
+            self.media,
+            self.docs,
+            self.packages,
+        ]) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        let read = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+        Self {
+            newest: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            flags: read(4),
+            files: read(6),
+            folders: read(8),
+            media: read(10),
+            docs: read(12),
+            packages: read(14),
+        }
+    }
+
+    pub fn absorb_newest(&mut self, child: &Self) {
+        self.newest = self.newest.max(child.newest);
+        self.flags |= child.flags & (UNKNOWN_TIME | CONTENT | GUARDED);
+    }
+
+    pub fn observe(&mut self, name: &OsStr, is_dir: bool, modified: Option<SystemTime>) {
+        match modified
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|age| u32::try_from(age.as_secs()).ok())
+        {
+            Some(t) => self.newest = self.newest.max(t),
+            None => self.flags |= UNKNOWN_TIME,
+        }
+        let name = name.as_encoded_bytes();
+        if is_dir {
+            self.folders = self.folders.saturating_add(1);
+            let mut short = [0; 32];
+            let Some(lower) = short.get_mut(..name.len()) else {
+                return;
+            };
+            lower.copy_from_slice(name);
+            lower.make_ascii_lowercase();
+            self.flags |= match &*lower {
+                b".git" => GUARDED | PROJECT,
+                b".ssh" | b".gnupg" | b".codex" | b".claude" | b".gemini" | b"appdata"
+                | b"xwechat_files" | b"telegram desktop" | b"windowsapps" | b"saved games"
+                | b"vmware" | b"virtualbox vms" | b"virtual machines" | b"wsl" | b"lxss" => GUARDED,
+                b"assets" => ASSETS,
+                b"projectsettings" => SETTINGS,
+                b"node_modules" | b".venv" | b"venv" | b".npm" => DEPENDENCIES,
+                b"steamapps" | b".egstore" => GAME,
+                b"gpucache" | b"code cache" | b"shadercache" | b"__pycache__" | b"npm-cache"
+                | b".pytest_cache" | b".mypy_cache" => CACHE,
+                _ => 0,
+            };
+            return;
+        }
+        self.files = self.files.saturating_add(1);
+        // ASCII suffixes only. Avoid allocating a lowercase copy per file.
+        let ext = name.rsplit(|&c| c == b'.').next().unwrap_or_default();
+        let mut suffix = [0; 16];
+        let ext = if ext.len() < name.len() && ext.len() <= suffix.len() {
+            let lower = &mut suffix[..ext.len()];
+            lower.copy_from_slice(ext);
+            lower.make_ascii_lowercase();
+            std::str::from_utf8(lower).unwrap_or("")
+        } else {
+            ""
+        };
+        match ext {
+            "dll" => self.flags |= LIBRARY,
+            "exe" => {
+                self.flags |= EXECUTABLE;
+                if name
+                    .get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b"unins"))
+                {
+                    self.flags |= UNINSTALLER;
+                }
+            }
+            "sys" | "pdb" | "ocx" => (),
+            _ => self.flags |= CONTENT,
+        }
+        if name.eq_ignore_ascii_case(b"ntuser.dat") || name.eq_ignore_ascii_case(b".git") {
+            self.flags |= GUARDED;
+        }
+        let project = match ext {
+            "sln" | "csproj" | "vcxproj" | "uproject" => true,
+            "toml" => {
+                name.eq_ignore_ascii_case(b"Cargo.toml")
+                    || name.eq_ignore_ascii_case(b"pyproject.toml")
+            }
+            "json" => name.eq_ignore_ascii_case(b"package.json"),
+            "mod" => name.eq_ignore_ascii_case(b"go.mod"),
+            "xml" => name.eq_ignore_ascii_case(b"pom.xml"),
+            "txt" => name.eq_ignore_ascii_case(b"CMakeLists.txt"),
+            "gradle" => name.eq_ignore_ascii_case(b"build.gradle"),
+            "godot" => name.eq_ignore_ascii_case(b"project.godot"),
+            _ => false,
+        };
+        if project {
+            self.flags |= PROJECT;
+        }
+        self.flags |= match ext {
+            "safetensors" | "gguf" | "onnx" => MODEL_WEIGHTS,
+            "psd" | "prproj" | "aep" | "blend" => CREATIVE_PROJECT,
+            "vhdx" | "vhd" | "vdi" | "vmdk" => VIRTUAL_DISK,
+            _ => 0,
+        };
+        match model::file_kind(ext) {
+            Kind::Media => self.media = self.media.saturating_add(1),
+            Kind::Docs => self.docs = self.docs.saturating_add(1),
+            Kind::Installers => self.packages = self.packages.saturating_add(1),
+            Kind::Games if ext == "pak" && chromium_resource(name) => self.flags |= LIBRARY,
+            Kind::Games => self.flags |= GAME,
+            Kind::Dev if matches!(ext, "rs" | "py" | "cpp" | "cs" | "go" | "java") => {
+                self.flags |= SOURCE
+            }
+            _ => (),
+        }
+    }
+
+    /// The index contains only aggregate counts and fixed flags, no file names.
+    pub(crate) fn file_mix(&self) -> [u16; 3] {
+        [self.media, self.docs, self.packages]
+    }
+
+    /// Direct counts are saturated, never recursive. A maximum means at least that many.
+    pub(crate) fn direct_counts(&self) -> (u16, u16) {
+        (self.files, self.folders)
+    }
+
+    pub(crate) fn project_marker(self) -> bool {
+        self.has(PROJECT)
+    }
+
+    pub(crate) fn unity(self) -> bool {
+        self.has(ASSETS) && self.has(SETTINGS)
+    }
+
+    pub(crate) fn virtual_disk(self) -> bool {
+        self.has(VIRTUAL_DISK)
+    }
+
+    pub(crate) fn model_weights(self) -> bool {
+        self.has(MODEL_WEIGHTS)
+    }
+
+    pub(crate) fn creative_project(self) -> bool {
+        self.has(CREATIVE_PROJECT)
+    }
+
+    pub(crate) fn libraries(self) -> bool {
+        self.has(LIBRARY)
+    }
+
+    pub(crate) fn dominant_files(self) -> Option<Kind> {
+        [Kind::Media, Kind::Docs, Kind::Installers]
+            .into_iter()
+            .zip(self.file_mix())
+            .find_map(|(kind, n)| self.dominant(n).then_some(kind))
+    }
+
+    pub(crate) fn executable(self) -> bool {
+        self.has(EXECUTABLE)
+    }
+    pub(crate) fn has_sources(self) -> bool {
+        self.project() || self.has(SOURCE)
+    }
+
+    pub(crate) fn identity(&self) -> bool {
+        self.project() || self.has(EXECUTABLE | UNINSTALLER)
+    }
+
+    pub(crate) fn markers(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.project(), "project"),
+            (self.has(SOURCE), "source"),
+            (self.has(EXECUTABLE | UNINSTALLER), "app"),
+            (self.has(GAME), "game"),
+            (self.has(CACHE), "cache"),
+            (self.has(ASSETS) && self.has(SETTINGS), "unity-project"),
+            (self.has(DEPENDENCIES), "dependencies"),
+            (self.software(), "installed-app"),
+            (self.has(MODEL_WEIGHTS), "model-weights"),
+            (self.has(CREATIVE_PROJECT), "creative-project"),
+            (self.has(VIRTUAL_DISK), "virtual-disk"),
+        ]
+        .into_iter()
+        .filter_map(|(present, tag)| present.then_some(tag))
+    }
+
+    fn has(&self, flags: u16) -> bool {
+        self.flags & flags != 0
+    }
+
+    fn project(&self) -> bool {
+        self.has(PROJECT | DEPENDENCIES) || self.has(ASSETS) && self.has(SETTINGS)
+    }
+
+    pub(crate) fn software(&self) -> bool {
+        self.has(UNINSTALLER) || self.has(EXECUTABLE) && self.has(LIBRARY)
+    }
+
+    fn dominant(&self, n: u16) -> bool {
+        n >= 2 && self.files < u16::MAX && u32::from(n) * 3 >= u32::from(self.files) * 2
+    }
+
+    fn unchanged(&self, entry: &Entry) -> bool {
+        if entry.size < 500 * MIB || !self.has(CONTENT) || self.has(UNKNOWN_TIME) {
+            return false;
+        }
+        let Some(modified) = entry.modified else {
+            return false;
+        };
+        let newest = UNIX_EPOCH + Duration::from_secs(u64::from(self.newest));
+        modified
+            .max(newest)
+            .elapsed()
+            .is_ok_and(|age| age >= Duration::from_secs(365 * 86_400))
+    }
+}
+
+pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
+    let base @ (kind, advice, _) = model::analyze(entry);
+    if !entry.is_dir || advice == Advice::Protected {
+        return base;
+    }
+    let kind = if facts.project() || facts.has(SOURCE) {
+        Kind::Dev
+    } else if facts.has(GAME) {
+        Kind::Games
+    } else if kind == Kind::Other && facts.software() {
+        Kind::Apps
+    } else if (kind == Kind::Other || advice == Advice::Clean) && facts.dominant(facts.media) {
+        Kind::Media
+    } else if (kind == Kind::Other || advice == Advice::Clean) && facts.dominant(facts.docs) {
+        Kind::Docs
+    } else if kind == Kind::Other && facts.dominant(facts.packages) {
+        Kind::Installers
+    } else {
+        kind
+    };
+    if facts.has(GUARDED) {
+        return (
+            kind,
+            Advice::Protected,
+            tr!("内含受保护的项目、配置或个人数据。请进入目录单独查看其他内容。"),
+        );
+    }
+    if !entry.complete || entry.size == 0 {
+        return base;
+    }
+    if facts.software() && !facts.project() {
+        return (
+            kind,
+            Advice::Review,
+            tr!("发现应用入口和组件或卸载程序，可能是软件安装目录。请优先通过应用管理卸载。"),
+        );
+    }
+    // A resource package under a cache-like name must not become eligible
+    // for cleanup just because it no longer sets the game bit.
+    if advice == Advice::Clean && facts.libraries() && !facts.has_sources() && !facts.has(GAME) {
+        return (Kind::Apps, Advice::Review, tr!("程序运行组件"));
+    }
+    if advice == Advice::Clean
+        && !facts.project()
+        && !facts.has(SOURCE | GAME)
+        && !facts.dominant(facts.docs)
+        && !facts.dominant(facts.media)
+    {
+        return base;
+    }
+    if facts.unchanged(entry) && advice != Advice::Clean {
+        return (
+            kind,
+            Advice::Suggested,
+            tr!("至少一年未修改且占用达到 500 MB。修改时间不代表最后使用时间，请先核对再归档。"),
+        );
+    }
+    if facts.has(DEPENDENCIES) {
+        return (
+            Kind::Dev,
+            Advice::Review,
+            tr!("目录内有开发依赖。请保留项目源码和配置，确认可以重新安装后再单独整理依赖。"),
+        );
+    }
+    if facts.project() || facts.has(SOURCE) {
+        return (
+            Kind::Dev,
+            Advice::Review,
+            tr!("发现工程配置或源码，请保留项目，单独核对构建输出和缓存。"),
+        );
+    }
+    if facts.has(GAME) {
+        return (
+            Kind::Games,
+            Advice::Review,
+            tr!("可能包含游戏本体、模组与存档，请优先通过游戏平台管理。"),
+        );
+    }
+    if advice == Advice::Review && facts.has(CACHE) {
+        return (
+            kind,
+            Advice::Review,
+            tr!("发现缓存子目录，请进入后单独核对缓存，保留其他内容。"),
+        );
+    }
+    if base.0 == Kind::Other || advice == Advice::Clean {
+        match kind {
+            Kind::Media if facts.dominant(facts.media) => {
+                return (
+                    kind,
+                    Advice::Suggested,
+                    tr!("可能包含照片、音视频或创作素材，请逐项整理并保留原件。"),
+                );
+            }
+            Kind::Docs if facts.dominant(facts.docs) => {
+                return (
+                    kind,
+                    Advice::Suggested,
+                    tr!("请核对文档版本和备份，优先整理重复副本并保留原件。"),
+                );
+            }
+            Kind::Installers if facts.dominant(facts.packages) => {
+                return (
+                    kind,
+                    Advice::Suggested,
+                    tr!("可能包含下载文件或安装包，请核对是否已安装或完整解压。"),
+                );
+            }
+            _ => (),
+        }
+    }
+    base
+}
+
+/// Rank by actionability first; the scan resolves ties by size. Keep broad
+/// directory names out of the candidate budget unless backed by evidence.
+pub fn priority(entry: &Entry, facts: &Facts) -> u8 {
+    if !entry.is_dir || !entry.complete || entry.size == 0 || facts.has(GUARDED) {
+        return 0;
+    }
+    let (kind, advice, _) = classify(entry, facts);
+    match advice {
+        Advice::Protected => 0,
+        Advice::Clean => 4,
+        Advice::Suggested if matches!(kind, Kind::Dev | Kind::Other) => 3,
+        Advice::Suggested if entry.size >= 8 * MIB => 2,
+        Advice::Review if facts.project() || facts.software() || facts.has(GAME) => 1,
+        _ if entry.size >= 8 * MIB && version(&entry.name).is_some() => 1,
+        _ => 0,
+    }
+}
+
+pub(crate) fn version(name: &str) -> Option<[u16; 4]> {
+    let plain = name.strip_prefix(['v', 'V']).unwrap_or(name);
+    let mut parts = plain.split('.');
+    let mut out = [0; 4];
+    for (i, n) in out.iter_mut().enumerate() {
+        match parts.next() {
+            Some(part) if part.bytes().all(|b| b.is_ascii_digit()) => *n = part.parse().ok()?,
+            None if i == 3 => break,
+            _ => return None,
+        }
+    }
+    // Numeric photo and backup directories can also look like versions.
+    if parts.next().is_some() || (1900..=2200).contains(&out[0]) {
+        return None;
+    }
+    Some(out)
+}
+
+pub fn version_hints(entries: &[Entry]) -> Vec<(usize, String)> {
+    let mut latest = HashMap::<&Path, ([u16; 4], &str)>::new();
+    let mut candidates = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if !e.is_dir
+            || !e.complete
+            || e.size == 0
+            || !matches!(e.advice, Advice::Review | Advice::Suggested)
+        {
+            continue;
+        }
+        let (Some(parent), Some(v)) = (e.path.parent(), version(&e.name)) else {
+            continue;
+        };
+        let newest = latest.entry(parent).or_insert((v, &e.name));
+        if v > newest.0 {
+            *newest = (v, &e.name);
+        }
+        candidates.push((i, parent, v));
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(i, parent, v)| {
+            let (newest, name) = latest[parent];
+            (v < newest).then(|| {
+                (
+                    i,
+                    tr!(
+                        "同一位置有更高版本「{}」。请在应用或包管理器中核对旧版本是否仍被使用。",
+                        name
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directory(path: &str) -> Entry {
+        let path = Path::new(path);
+        Entry {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path: path.to_owned(),
+            is_dir: true,
+            size: 500 * MIB,
+            complete: true,
+            modified: Some(SystemTime::now()),
+            kind: Kind::Other,
+            advice: Advice::Review,
+        }
+    }
+    fn observed(files: &[&str], dirs: &[&str]) -> Facts {
+        let mut facts = Facts::default();
+        for &file in files {
+            facts.observe(OsStr::new(file), false, Some(UNIX_EPOCH));
+        }
+        for &dir in dirs {
+            facts.observe(OsStr::new(dir), true, Some(UNIX_EPOCH));
+        }
+        facts
+    }
+
+    #[test]
+    fn dominant_types_and_project_markers_survive_snapshot_roundtrip() {
+        let entry = directory("D:/Mix");
+        assert_eq!(std::mem::size_of::<Facts>(), 16);
+        for (facts, kind, advice) in [
+            (
+                observed(&["1.MKV", "图.jpg", "note.txt"], &[]),
+                Kind::Media,
+                Advice::Suggested,
+            ),
+            (
+                observed(&["a.DOCX", "b.pdf"], &[]),
+                Kind::Docs,
+                Advice::Suggested,
+            ),
+            (
+                observed(&["a.zip", "b.7z"], &[]),
+                Kind::Installers,
+                Advice::Suggested,
+            ),
+            (
+                observed(&["a.zip", "b.pdf"], &[]),
+                Kind::Other,
+                Advice::Review,
+            ),
+            (observed(&["cargo.TOML"], &[]), Kind::Dev, Advice::Review),
+            (
+                observed(&[], &["ASSETS", "ProjectSettings"]),
+                Kind::Dev,
+                Advice::Review,
+            ),
+            (observed(&[], &["node_modules"]), Kind::Dev, Advice::Review),
+            (observed(&["x.pak"], &[]), Kind::Games, Advice::Review),
+        ] {
+            assert_eq!(Facts::from_bytes(facts.to_bytes()), facts);
+            let found = classify(&entry, &facts);
+            assert_eq!((found.0, found.1), (kind, advice));
+        }
+    }
+
+    #[test]
+    fn chromium_programs_are_not_games_and_components_do_not_unlock_cleanup() {
+        let app = observed(
+            &[
+                "Editor.exe",
+                "libEGL.dll",
+                "CHROME_100_PERCENT.PAK",
+                "chrome_200_percent.pak",
+                "resources.PAK",
+            ],
+            &["locales", "resources"],
+        );
+        let restored = Facts::from_bytes(app.to_bytes());
+        assert!(!restored.markers().any(|m| m == "game"));
+        let found = classify(&directory("D:/Editor"), &restored);
+        assert_eq!((found.0, found.1), (Kind::Apps, Advice::Review));
+        assert_eq!(
+            classify(&directory("D:/SteamLibrary/Editor"), &restored).0,
+            Kind::Games
+        );
+        assert_eq!(
+            classify(&directory("D:/Games/Editor/Saves"), &restored).1,
+            Advice::Protected
+        );
+        let component = observed(&["resources.pak"], &[]);
+        assert_eq!(
+            classify(&directory("D:/Editor/GPUCache"), &component).1,
+            Advice::Review
+        );
+    }
+
+    #[test]
+    fn chromium_resources_do_not_override_game_assets_or_distribution_markers() {
+        for facts in [
+            observed(&["editor.exe", "maps.pak", "resources.pak"], &[]),
+            observed(&["chrome_200_percent.pak", "editor.exe", "audio.vpk"], &[]),
+            observed(&["resources.pak", "editor.exe"], &["steamapps"]),
+        ] {
+            assert!(facts.markers().any(|m| m == "game"));
+            let result = classify(&directory("D:/Client"), &facts);
+            assert_eq!((result.0, result.1), (Kind::Games, Advice::Review));
+        }
+    }
+
+    #[test]
+    fn stale_hint_requires_old_complete_tree_with_non_component_files() {
+        let mut entry = directory("D:/Mix");
+        entry.modified = Some(UNIX_EPOCH);
+        let mut facts = observed(&[], &["sub"]);
+        let binaries = observed(&["main.exe", "app.dll"], &[]);
+        facts.absorb_newest(&binaries);
+        assert_eq!(classify(&entry, &facts).1, Advice::Review);
+        let child = observed(&["old.dat"], &[]);
+        facts.absorb_newest(&child);
+        assert_eq!(classify(&entry, &facts).1, Advice::Suggested);
+        for when in [None, Some(SystemTime::now())] {
+            let mut edited = child;
+            edited.observe(OsStr::new("recent.bin"), false, when);
+            let mut parent = facts;
+            parent.absorb_newest(&edited);
+            assert_eq!(classify(&entry, &parent).1, Advice::Review);
+        }
+        entry.complete = false;
+        assert_eq!(classify(&entry, &facts).1, Advice::Review);
+        entry.complete = true;
+        entry.size -= 1;
+        assert_eq!(classify(&entry, &facts).1, Advice::Review);
+    }
+
+    #[test]
+    fn protected_contents_and_source_override_a_cache_name() {
+        let entry = directory("D:/Client/GPUCache");
+        assert!(priority(&entry, &Facts::default()) > 0);
+        let typed = directory("D:/Client/npm-cache");
+        let media = observed(&["001.jpg", "002.png"], &[]);
+        assert_eq!(classify(&typed, &media).1, Advice::Suggested);
+        for facts in [
+            observed(&["app.exe", "app.dll"], &[]),
+            observed(&["main.rs"], &[]),
+            observed(&["a.pdf", "b.txt"], &[]),
+        ] {
+            assert_ne!(classify(&entry, &facts).1, Advice::Clean);
+        }
+        let mut parent = observed(&[], &["sub"]);
+        parent.absorb_newest(&observed(&[], &[".git"]));
+        assert_eq!(classify(&entry, &parent).1, Advice::Protected);
+        assert_eq!(priority(&entry, &parent), 0);
+        let system = directory("C:/Windows/GPUCache");
+        assert_eq!(priority(&system, &Facts::default()), 0);
+    }
+
+    #[test]
+    fn version_hints_compare_numeric_peers_only() {
+        let mut rows = [
+            directory("D:/Sdk/v3.9.4"),
+            directory("D:/Sdk/3.10.0"),
+            directory("D:/Other/3.8.0"),
+            directory("D:/Sdk/2024.10.12"),
+            directory("D:/Sdk/2025.10.12"),
+            directory("D:/Sdk/4.0.0"),
+        ];
+        rows[5].advice = Advice::Protected;
+        let hints = version_hints(&rows);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].0, 0);
+        assert!(hints[0].1.contains("3.10.0"));
+    }
+}

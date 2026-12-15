@@ -1,0 +1,319 @@
+//! Directory-level explanations are separate from the cleaning policy. Only
+//! direct children of the current view can trigger additional metadata reads.
+use super::{Entry, Index, is_link, open_dir};
+use crate::{
+    insight::Facts,
+    model::{self, Advice, Kind},
+    tr,
+};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
+};
+
+const MIB: u64 = 1024 * 1024;
+const MAX_INDEXED: usize = 16_384;
+const MAX_FOLDERS: usize = 16;
+const MAX_ITEMS: usize = 4096;
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct FolderHint {
+    unpacked: u64,
+    old_packages: u64,
+    unfinished: u64,
+    media: u64,
+    dependencies: u64,
+    versions: usize,
+}
+
+impl FolderHint {
+    pub(crate) fn text(&self) -> String {
+        let mut details = Vec::new();
+        if self.unpacked > 0 {
+            details.push(tr!(
+                "有同名解压目录的压缩包 {}",
+                model::bytes(self.unpacked)
+            ));
+        }
+        if self.old_packages > 0 {
+            details.push(tr!(
+                "至少 90 天未修改的安装包、压缩包或镜像 {}",
+                model::bytes(self.old_packages)
+            ));
+        }
+        if self.unfinished > 0 {
+            details.push(tr!(
+                "至少 30 天未修改的未完成下载 {}",
+                model::bytes(self.unfinished)
+            ));
+        }
+        if self.media > 0 {
+            details.push(tr!(
+                "至少 180 天未修改的大视频 {}",
+                model::bytes(self.media)
+            ));
+        }
+        if self.dependencies > 0 {
+            details.push(tr!("开发依赖 {}", model::bytes(self.dependencies)));
+        }
+        if self.versions >= 2 {
+            details.push(tr!("{} 个并存的版本目录", self.versions));
+        }
+        tr!(
+            "{}。请进入目录逐项核对，保留原件和仍在使用的内容。",
+            details.join(" · ")
+        )
+    }
+    fn file(
+        &mut self,
+        name: &str,
+        size: u64,
+        modified: Option<SystemTime>,
+        siblings: &HashSet<String>,
+    ) {
+        if size < 8 * MIB {
+            return;
+        }
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            return;
+        };
+        let days = modified
+            .and_then(|date| date.elapsed().ok())
+            .map_or(0, |age| age.as_secs() / 86_400);
+        let ext = ext.to_ascii_lowercase();
+        let archive = matches!(
+            ext.as_str(),
+            "zip" | "7z" | "rar" | "tar" | "tgz" | "gz" | "xz"
+        );
+        // Classify each file once, even when old and already unpacked.
+        let bucket = if archive && siblings.contains(&stem.to_lowercase()) {
+            &mut self.unpacked
+        } else if days >= 30
+            && matches!(
+                ext.as_str(),
+                "part" | "crdownload" | "aria2" | "bc!" | "xltd" | "qkdownloading"
+            )
+        {
+            &mut self.unfinished
+        } else if days >= 90
+            && (matches!(ext.as_str(), "msi" | "msix" | "appx" | "apk")
+                || size >= 256 * MIB
+                    && (archive || matches!(ext.as_str(), "iso" | "img" | "esd" | "wim")))
+        {
+            &mut self.old_packages
+        } else if days >= 180
+            && size >= 1024 * MIB
+            && matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "webm" | "avi" | "wmv")
+        {
+            &mut self.media
+        } else {
+            return;
+        };
+        *bucket = bucket.saturating_add(size);
+    }
+}
+
+pub(super) fn collect(
+    scope: &Path,
+    rows: &[(Entry, Facts)],
+    fresh: &Index,
+    cached: Option<&Index>,
+    cancel: &AtomicBool,
+) -> Vec<(PathBuf, FolderHint)> {
+    let mut candidates: Vec<_> = rows
+        .iter()
+        .filter(|(entry, _)| {
+            entry.path.parent() == Some(scope)
+                && entry.complete
+                && entry.size >= 100 * MIB
+                && matches!(entry.advice, Advice::Review | Advice::Suggested)
+        })
+        .collect();
+    let download = |entry: &Entry| {
+        matches!(
+            entry.name.to_ascii_lowercase().as_str(),
+            "download" | "downloads" | "下载" | "下载目录" | "下载文件"
+        )
+    };
+    candidates.sort_unstable_by_key(|(entry, facts)| {
+        std::cmp::Reverse((download(entry), facts.file_mix()[2] > 0, entry.size))
+    });
+    let mut lookup_budget = MAX_INDEXED;
+    let (mut folders, mut items) = (MAX_FOLDERS, MAX_ITEMS);
+    let mut result = Vec::new();
+    for (entry, facts) in candidates {
+        if cancel.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let index = if fresh.get(&entry.path).is_some() {
+            fresh
+        } else if let Some(index) = cached {
+            index
+        } else {
+            continue;
+        };
+        let mut hint = FolderHint::default();
+        let mut siblings = HashSet::new();
+        let [media, _, packages] = facts.file_mix();
+        let probe = folders > 0
+            && items > 0
+            && facts.direct_counts().0 > 0
+            && (download(entry) || packages > 0 || media > 0 && entry.size >= 1024 * MIB)
+            && !facts.software()
+            && !facts.has_sources()
+            && !matches!(entry.kind, Kind::Games | Kind::Apps | Kind::Cache);
+        for (part, total) in index.children_of(&entry.path).take(lookup_budget.min(4096)) {
+            lookup_budget -= 1;
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            if total.skipped != 0 || total.bytes == 0 {
+                continue;
+            }
+            let name = part.to_string_lossy().to_lowercase();
+            if matches!(name.as_str(), "node_modules" | "venv" | ".venv" | ".npm") {
+                hint.dependencies = hint.dependencies.saturating_add(total.bytes);
+            } else if crate::insight::version(&name).is_some() {
+                hint.versions += 1;
+            }
+            if probe && packages > 0 {
+                siblings.insert(name);
+            }
+        }
+        if hint.dependencies < 100 * MIB {
+            hint.dependencies = 0;
+        }
+        if hint.versions < 2 {
+            hint.versions = 0;
+        }
+        if probe {
+            folders -= 1;
+            if let Ok(dir) = open_dir(&entry.path) {
+                for item in dir.take(items.min(1024)) {
+                    items -= 1;
+                    if cancel.load(Ordering::Relaxed) {
+                        return Vec::new();
+                    }
+                    if let Ok(item) = item
+                        && let Ok(meta) = item.metadata()
+                        && meta.is_file()
+                        && !is_link(&meta)
+                        && meta.len() >= 8 * MIB
+                        && let Ok(name) = item.file_name().into_string()
+                    {
+                        hint.file(&name, meta.len(), meta.modified().ok(), &siblings);
+                    }
+                }
+            }
+        }
+        if hint != FolderHint::default() {
+            result.push((entry.path.clone(), hint));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        page::{Filter, Page},
+        scan::{Update, scan_indexed},
+    };
+    #[test]
+    fn overlapping_evidence_counts_each_file_once_and_never_assumes_age() {
+        let mut hint = FolderHint::default();
+        let dirs = HashSet::from(["manual".to_owned()]);
+        for (name, mb) in [
+            ("Manual.ZIP", 300),
+            ("one.ISO", 512),
+            ("clip.mp4", 1200),
+            ("task.part", 32),
+            ("old.dll", 32),
+        ] {
+            hint.file(name, mb * MIB, Some(SystemTime::UNIX_EPOCH), &dirs);
+        }
+        hint.file("unknown.iso", 512 * MIB, None, &dirs);
+        assert_eq!(
+            (
+                hint.unpacked,
+                hint.old_packages,
+                hint.media,
+                hint.unfinished
+            ),
+            (300 * MIB, 512 * MIB, 1200 * MIB, 32 * MIB)
+        );
+    }
+    #[test]
+    fn prior_snapshot_augments_a_new_page_without_overwriting_the_f5_baseline() {
+        let root = std::env::temp_dir().join("growth-fixture");
+        let entry = Entry {
+            path: root.join("large_folder"),
+            name: "large_folder".into(),
+            is_dir: true,
+            size: 4000 * MIB,
+            complete: true,
+            modified: None,
+            kind: Kind::Other,
+            advice: Advice::Review,
+        };
+        let mut page = Page::new(root.clone());
+        page.apply(Update::Listed(vec![entry.clone()]));
+        page.apply(Update::Previous(vec![(entry.path.clone(), 1000 * MIB)]));
+        page.apply(Update::Done);
+        assert_eq!(page.entries[0].advice, Advice::Suggested);
+        let mut next = Page::new(root);
+        next.compare_with(&page);
+        next.apply(Update::Listed(vec![entry.clone()]));
+        next.apply(Update::Previous(vec![(entry.path, 1000 * MIB)]));
+        next.apply(Update::Done);
+        assert_eq!(next.entries[0].advice, Advice::Review);
+    }
+
+    #[test]
+    fn parent_suggestion_is_visible_without_entering_it_including_on_reuse() {
+        let root = std::env::temp_dir().join(format!("directory-hints-{}", std::process::id()));
+        let dir = root.join("collection");
+        let sub = dir.join("bundle");
+        std::fs::create_dir_all(&sub).unwrap();
+        let data = sub.join("data.dat");
+        let package = dir.join("Bundle.zip");
+        std::fs::File::create(&data)
+            .unwrap()
+            .set_len(94 * MIB)
+            .unwrap();
+        std::fs::File::create(&package)
+            .unwrap()
+            .set_len(10 * MIB)
+            .unwrap();
+        let mut cached = None;
+        for _ in 0..2 {
+            let mut page = Page::new(root.clone());
+            scan_indexed(
+                &root,
+                &AtomicBool::new(false),
+                cached.take(),
+                |msg| match msg {
+                    Update::Indexed(index) => cached = Some(index),
+                    other => page.apply(other),
+                },
+            );
+            page.filter = Filter::Advice(Advice::Suggested);
+            page.rebuild();
+            assert_eq!(page.visible, vec![0]);
+            assert!(
+                page.explanation(0).contains("10 MB"),
+                "{}",
+                page.explanation(0)
+            );
+            assert_eq!(page.totals[&Filter::All], 104 * MIB);
+        }
+        std::fs::remove_file(data).unwrap();
+        std::fs::remove_file(package).unwrap();
+        for path in [sub, dir, root] {
+            std::fs::remove_dir(path).unwrap();
+        }
+    }
+}

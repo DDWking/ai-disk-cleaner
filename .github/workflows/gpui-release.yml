@@ -1,0 +1,173 @@
+name: Release GPUI preview
+
+# Separate from the WPF release path (.github/workflows/release.yml, tags v*.*.*, scripts/release.ps1).
+# Tags gpui-v*.*.* never match v*.*.*, and the WPF workflows do not reference Rust.
+on:
+  push:
+    tags:
+      - 'gpui-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing gpui-v<version> tag to publish (e.g. gpui-v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, package and publish GPUI preview
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { ($env:INPUT_TAG).Trim() } else { $env:REF_NAME }
+          if ($tag -cnotmatch '^gpui-v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$') { throw "Tag '$tag' is not a gpui-v<semver> tag (expected e.g. gpui-v0.1.0)." }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "resolved tag: $tag"
+
+      - name: Checkout (full history and tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag, main ancestry and Cargo.toml version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ($LASTEXITCODE -ne 0) { throw 'git fetch origin main failed' }
+          $tagRef = "refs/tags/$tag"
+          $tagCommit = ((git rev-parse --verify "$tagRef^{commit}" 2>$null) | Select-Object -First 1)
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagCommit)) {
+            git fetch --no-tags origin "+${tagRef}:${tagRef}"
+            if ($LASTEXITCODE -ne 0) { throw "Tag '$tag' does not exist on origin; push the tag before dispatching this workflow." }
+            $tagCommit = ((git rev-parse --verify "$tagRef^{commit}") | Select-Object -First 1)
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagCommit)) { throw "Could not resolve tag '$tag'." }
+          }
+          git switch --detach $tagCommit
+          if ($LASTEXITCODE -ne 0) { throw "git switch --detach $tagCommit failed." }
+          git merge-base --is-ancestor $tagCommit origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tag '$tag' ($tagCommit) is not an ancestor of origin/main; only tags on main can be released." }
+          $text = Get-Content -LiteralPath 'rust-ui/Cargo.toml' -Raw
+          if ($text -notmatch '(?ms)^\[package\]\s*\r?\n(.*?)(?=^\[|\z)') { throw 'rust-ui/Cargo.toml has no [package] table.' }
+          $section = $Matches[1]
+          if ($section -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') { throw 'rust-ui/Cargo.toml [package] has no version = "..." entry.' }
+          $version = $Matches[1]
+          $expected = "gpui-v$version"
+          if ($tag -cne $expected) { throw "Tag mismatch: '$tag' must equal '$expected' (rust-ui/Cargo.toml [package] version $version)." }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "tag $tag -> rust-ui/Cargo.toml version $version; ancestor of origin/main: OK; checked out $tagCommit"
+
+      - name: 'Install pinned Rust toolchain (rust-ui/rust-toolchain.toml: 1.100.1)'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain install 1.100.1 failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.100.1
+          if ($LASTEXITCODE -ne 0) { throw 'rustup target add x86_64-pc-windows-msvc failed' }
+          rustup toolchain list
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-ui -> target
+
+      - name: Locate Windows SDK fxc.exe and rc.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $roots = @()
+          if ($env:WindowsSdkDir) { $roots += $env:WindowsSdkDir }
+          $pf86 = [Environment]::GetFolderPath('ProgramFilesX86')
+          if ($pf86) { $roots += (Join-Path $pf86 'Windows Kits\10') }
+          foreach ($root in $roots) {
+            $bin = Join-Path $root 'bin'
+            if (!(Test-Path -LiteralPath $bin -PathType Container)) { continue }
+            $versions = @(Get-ChildItem -LiteralPath $bin -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending)
+            foreach ($version in $versions) {
+              $fxc = Join-Path $version.FullName 'x64\fxc.exe'
+              $rc = Join-Path $version.FullName 'x64\rc.exe'
+              if ((Test-Path -LiteralPath $fxc -PathType Leaf) -and (Test-Path -LiteralPath $rc -PathType Leaf)) {
+                "GPUI_FXC_PATH=$fxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+                Write-Host "GPUI_FXC_PATH=$fxc (rc.exe present next to it)"
+                exit 0
+              }
+            }
+          }
+          throw 'Windows SDK fxc.exe/rc.exe not found under Windows Kits 10; rust-ui/build.rs needs rc.exe.'
+
+      - name: Run rust-ui/check.ps1 (fmt, clippy, tests, build)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./rust-ui/check.ps1
+
+      - name: Build portable release (rust-ui/release.ps1, checks already ran)
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./rust-ui/release.ps1 -OutDir dist/release -Tag $env:RELEASE_TAG -SkipChecks
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DashaoHuo-GPUI-${{ steps.tag.outputs.tag }}-win-x64
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          CARGO_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $version = $env:CARGO_VERSION
+          $zip = "dist/release/DashaoHuo-GPUI-v$version-win-x64-portable.zip"
+          $sums = 'dist/release/SHA256SUMS.txt'
+          foreach ($f in @($zip, $sums)) { if (!(Test-Path -LiteralPath $f -PathType Leaf)) { throw "Missing release artifact: $f" } }
+          $banner = @(
+            '> **Rust/GPUI 迁移预览（Preview）**：本版本是向 Rust/GPUI 迁移过程中的预览构建，供提前测试；稳定版仍是 WPF 发布线（v*.*.* 标签）。',
+            '> 完整说明与已知限制见仓库 README / MIGRATION 与发布说明。',
+            ''
+          ) -join [Environment]::NewLine
+          $body = ((git for-each-ref '--format=%(contents)' "refs/tags/$tag" | Out-String).Trim())
+          $title = "大扫货 GPUI 迁移预览 $tag"
+          if ($body) {
+            $notes = $banner + [Environment]::NewLine + $body + [Environment]::NewLine
+            $notesFile = Join-Path $env:RUNNER_TEMP 'gpui-release-notes.md'
+            [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
+            # --prerelease keeps the WPF stable release as GitHub's "Latest" while this preview is marked as preview.
+            gh release create $tag $zip $sums --verify-tag --prerelease --notes-file $notesFile --title $title
+          } else {
+            Write-Host 'Tag body is empty; falling back to --generate-notes for release notes.'
+            gh release create $tag $zip $sums --verify-tag --prerelease --generate-notes --title $title
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)." }
+          Write-Host "published release: $tag | title: $title"

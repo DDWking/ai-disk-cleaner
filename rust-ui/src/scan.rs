@@ -1,0 +1,1192 @@
+use crate::index::{Total, ticks};
+mod batch;
+mod insights;
+mod quality;
+pub use quality::Diagnostics;
+mod suggestions;
+pub use suggestions::FolderHint;
+mod timing;
+pub use crate::index::{Index, IndexCache, RefreshTarget, overlaps};
+use crate::model::{Entry, classify};
+use crate::tr;
+use std::sync::Arc;
+use std::{
+    fs::{self, Metadata, ReadDir},
+    io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+pub use timing::{local_log_root, scan_report};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    Directory,
+    Mft,
+    Cached,
+    Incremental,
+    Snapshot,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Directory => tr!("目录扫描"),
+            Self::Mft => tr!("NTFS 快速扫描"),
+            Self::Cached => tr!("目录索引"),
+            Self::Incremental => tr!("USN 增量扫描"),
+            Self::Snapshot => tr!("磁盘快照"),
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Stats {
+    pub diagnostics: Diagnostics,
+    pub source: Source,
+    pub elapsed: Duration,
+    pub mft_elapsed: Duration,
+    pub measure_elapsed: Duration,
+    pub insights_elapsed: Duration,
+    pub journal_elapsed: Duration,
+    pub snapshot_elapsed: Duration,
+    pub reused: usize,
+    pub changed_dirs: usize,
+    pub indexed_dirs: usize,
+    pub truncated: bool,
+    pub fallback: Option<&'static str>,
+    pub journal_fallback: bool,
+    pub cache_error: bool,
+    pub refresh_target: Option<RefreshTarget>,
+}
+
+impl Stats {
+    pub fn duration_label(&self) -> String {
+        match self.elapsed.as_millis() {
+            0 => "<1 ms".into(),
+            ms => format!("{ms} ms"),
+        }
+    }
+
+    pub fn stage_label(&self, duration: Duration) -> String {
+        match duration.as_millis() {
+            0 => "<1 ms".into(),
+            ms => format!("{ms} ms"),
+        }
+    }
+}
+
+fn affected_by_delta(path: &Path, changed_parents: &[PathBuf], replaced: &[PathBuf]) -> bool {
+    changed_parents
+        .iter()
+        .any(|parent| parent == path || parent.starts_with(path))
+        || replaced
+            .iter()
+            .any(|item| item.starts_with(path) || path.starts_with(item))
+}
+
+#[derive(Clone, Copy)]
+struct ReusePlan<'a> {
+    cached: Option<&'a Index>,
+    incremental: bool,
+    changed_parents: &'a [PathBuf],
+    replaced: &'a [PathBuf],
+}
+
+pub enum Update {
+    Listed(Vec<Entry>),
+    /// Index in Listed, logical bytes, all descendants readable.
+    Size(usize, u64, bool),
+    /// Entries visited (including skips), entries skipped.
+    Progress(u64, u64),
+    Stats(Box<Stats>),
+    Indexed(Arc<Index>),
+    /// Folder sizes and the complete index are ready; deep suggestions continue.
+    CapacityReady,
+    /// Additional evidence for listed directories, followed by ranked descendants.
+    /// Descendant sizes are already included in their listed ancestors.
+    Insights(Vec<(Entry, crate::insight::Facts)>),
+    Identities(Vec<(PathBuf, crate::identity::Role)>),
+    Previous(Vec<(PathBuf, u64)>),
+    Suggestions(Vec<(PathBuf, FolderHint)>),
+    Legacy(crate::legacy::Labels),
+    Done,
+    Error(String),
+}
+
+#[cfg(windows)]
+pub(crate) fn is_link(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_link(meta: &Metadata) -> bool {
+    meta.is_symlink()
+}
+
+pub(crate) fn open_dir(path: &Path) -> io::Result<ReadDir> {
+    // Recheck queued directories: the first listing may be minutes old.
+    let meta = fs::symlink_metadata(path)?;
+    if is_link(&meta) || !meta.is_dir() {
+        return Err(io::Error::other(tr!("已跳过链接或非目录项")));
+    }
+    fs::read_dir(path)
+}
+
+pub(crate) fn open_root(path: &Path) -> io::Result<ReadDir> {
+    // A folder supplied on the command line can itself be below a junction.
+    let absolute = std::path::absolute(path)?;
+    for parent in absolute
+        .ancestors()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if is_link(&fs::symlink_metadata(parent)?) {
+            return Err(io::Error::other(tr!("路径经过链接，已停止扫描")));
+        }
+    }
+    open_dir(&absolute)
+}
+
+struct Walker<'a, F> {
+    cancel: &'a AtomicBool,
+    send: F,
+    visited: u64,
+    skipped: u64,
+    diagnostics: Diagnostics,
+    reused: usize,
+    reported: Instant,
+}
+
+impl<F: FnMut(Update)> Walker<'_, F> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn next_item(&mut self, dir: &mut ReadDir) -> Option<(fs::DirEntry, Metadata)> {
+        while !self.cancelled() {
+            let item = dir.next()?;
+            self.visited += 1;
+            if self.visited.is_multiple_of(128)
+                && self.reported.elapsed() >= Duration::from_millis(80)
+            {
+                (self.send)(Update::Progress(self.visited, self.skipped));
+                self.reported = Instant::now();
+                if self.cancelled() {
+                    return None;
+                }
+            }
+            if let Some(entry) = self.diagnostics.entry(item) {
+                return Some(entry);
+            }
+            self.skipped += 1;
+        }
+        None
+    }
+
+    fn measure(
+        &mut self,
+        path: &Path,
+        index: &mut Index,
+        id: Option<usize>,
+        plan: ReusePlan<'_>,
+    ) -> Total {
+        let Some(dir) = self.diagnostics.open(path) else {
+            self.skipped += 1;
+            return Total {
+                skipped: 1,
+                ..Total::default()
+            };
+        };
+        // Keep only the current chain of iterators, never a list of all files.
+        let mut stack = vec![(dir, id, Total::default(), self.skipped)];
+        while let Some((dir, parent, sum, _)) = stack.last_mut() {
+            if self.cancelled() {
+                break;
+            }
+            match self.next_item(dir) {
+                Some((item, meta)) if meta.is_dir() => {
+                    let child_path = item.path();
+                    let name = item.file_name();
+                    let modified = meta.modified().ok();
+                    sum.facts.observe(&name, true, modified);
+                    if let Some(total) = plan
+                        .cached
+                        .filter(|_| {
+                            !plan.incremental
+                                || !affected_by_delta(
+                                    &child_path,
+                                    plan.changed_parents,
+                                    plan.replaced,
+                                )
+                        })
+                        .and_then(|index| index.get(&child_path))
+                    {
+                        if plan.incremental
+                            && let (Some(parent), Some(source)) = (parent.as_ref(), plan.cached)
+                        {
+                            // Copy a clean cached branch into the new index so
+                            // the committed snapshot remains complete.
+                            let _ =
+                                index.copy_subtree_from(source, &child_path, *parent, self.cancel);
+                        }
+                        sum.add(total);
+                        self.reused += 1;
+                        self.diagnostics.cached =
+                            self.diagnostics.cached.saturating_add(total.skipped);
+                        self.skipped = self.skipped.saturating_add(total.skipped);
+                        continue;
+                    }
+                    match self.diagnostics.open(&child_path) {
+                        Some(child) => {
+                            let id = parent.and_then(|p| index.insert(p, name));
+                            let total = Total {
+                                modified: ticks(modified),
+                                ..Total::default()
+                            };
+                            stack.push((child, id, total, self.skipped));
+                        }
+                        None => self.skipped += 1,
+                    }
+                }
+                Some((item, meta)) => {
+                    sum.facts
+                        .observe(&item.file_name(), false, meta.modified().ok());
+                    sum.bytes = sum.bytes.saturating_add(meta.len());
+                }
+                None => {
+                    let (_, id, mut total, before) = stack.pop().unwrap();
+                    total.skipped = self.skipped - before;
+                    if let Some(id) = id {
+                        index.set(id, total);
+                    }
+                    if let Some((_, _, parent, _)) = stack.last_mut() {
+                        parent.add(total);
+                    } else {
+                        return total;
+                    }
+                }
+            }
+        }
+        Total::default()
+    }
+}
+
+/// Run on a worker thread. Cancelled and failed scans never emit Done, so a
+/// partial snapshot cannot be mistaken for a finished cache entry.
+pub fn scan(path: &Path, cancel: &AtomicBool, mut send: impl FnMut(Update)) {
+    scan_indexed(path, cancel, None, |msg| {
+        if !matches!(
+            msg,
+            Update::Indexed(_)
+                | Update::Stats(_)
+                | Update::Insights(_)
+                | Update::Previous(_)
+                | Update::Suggestions(_)
+                | Update::Identities(_)
+                | Update::CapacityReady
+        ) {
+            send(msg);
+        }
+    });
+}
+
+pub fn scan_indexed(
+    path: &Path,
+    cancel: &AtomicBool,
+    cached: Option<Arc<Index>>,
+    send: impl FnMut(Update),
+) {
+    scan_with_mode(path, cancel, cached, false, true, send);
+}
+
+fn scan_with_mode(
+    path: &Path,
+    cancel: &AtomicBool,
+    mut cached: Option<Arc<Index>>,
+    background: bool,
+    allow_fresh_snapshot: bool,
+    mut send: impl FnMut(Update),
+) {
+    let started = Instant::now();
+    let mut stats = Stats::default();
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let volume_root = path.parent().is_none();
+    if volume_root {
+        cached = cached.filter(|index| index.root() == path && index.is_complete());
+    }
+    let index_root = cached.as_ref().is_none_or(|index| index.root() == path);
+    let journal_started = Instant::now();
+    let scan_cursor = if volume_root {
+        crate::index::journal::capture(path)
+    } else {
+        None
+    };
+    let mut changed_dirs = Vec::new();
+    let mut replaced_dirs = Vec::new();
+    let mut incremental = false;
+    if volume_root && let Some(previous) = cached.as_ref() {
+        let fresh_snapshot = previous.snapshot_fresh();
+        match (previous.cursor(), scan_cursor) {
+            (Some(since), Some(until)) => {
+                if let Some(delta) = crate::index::journal::changes(path, since, until, cancel) {
+                    if !delta.parents.is_empty() || !delta.replaced.is_empty() {
+                        changed_dirs = delta.parents;
+                        replaced_dirs = delta.replaced;
+                        incremental = true;
+                        stats.source = Source::Incremental;
+                    } else {
+                        stats.source = Source::Cached;
+                    }
+                } else if fresh_snapshot && allow_fresh_snapshot {
+                    stats.source = Source::Snapshot;
+                    stats.journal_fallback = true;
+                } else {
+                    cached = None;
+                    stats.journal_fallback = true;
+                }
+            }
+            _ if fresh_snapshot && allow_fresh_snapshot => {
+                // A recent snapshot without a USN cursor retains the same
+                // bounded freshness guarantee as older releases.
+                stats.source = Source::Snapshot;
+                stats.journal_fallback = true;
+            }
+            _ => {
+                cached = None;
+                stats.journal_fallback = true;
+            }
+        }
+    }
+    stats.journal_elapsed = journal_started.elapsed();
+    stats.changed_dirs = changed_dirs.len() + replaced_dirs.len();
+    if cached.is_some() && !volume_root {
+        stats.source = Source::Cached;
+    }
+    let mut fresh = Index::new(path);
+    fresh.set_cursor(scan_cursor);
+    let mut root = match open_root(path) {
+        Ok(dir) => dir,
+        Err(error) => {
+            stats.diagnostics.record_error(&error);
+            stats.elapsed = started.elapsed();
+            send(Update::Stats(Box::new(stats)));
+            send(Update::Progress(0, 1));
+            send(Update::Error(error.to_string()));
+            return;
+        }
+    };
+    let mut walker = Walker {
+        cancel,
+        send,
+        visited: 0,
+        skipped: 0,
+        diagnostics: Diagnostics::default(),
+        reused: 0,
+        reported: Instant::now(),
+    };
+    let mut entries = Vec::new();
+    let mut folders = Vec::new();
+    while let Some((item, meta)) = walker.next_item(&mut root) {
+        let path = item.path();
+        let is_dir = meta.is_dir();
+        // Only filter display rows; measure() counts binaries in folder sizes.
+        if !is_dir
+            && path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("exe")
+            })
+        {
+            continue;
+        }
+        // NTFS directory enumeration can lag the directory handle after a
+        // child has been added. Refresh visible directories only.
+        let modified = if is_dir {
+            fs::symlink_metadata(&path)
+                .ok()
+                .filter(|m| m.is_dir() && !is_link(m))
+                .and_then(|m| m.modified().ok())
+        } else {
+            meta.modified().ok()
+        };
+        if is_dir {
+            folders.push((entries.len(), path.clone(), modified));
+        }
+        let (kind, advice) = classify(&path, is_dir, modified);
+        entries.push(Entry {
+            name: item.file_name().to_string_lossy().into_owned(),
+            path,
+            is_dir,
+            size: if is_dir { 0 } else { meta.len() },
+            complete: !is_dir,
+            modified,
+            kind,
+            advice,
+        });
+    }
+    drop(root);
+    if walker.cancelled() {
+        return;
+    }
+    (walker.send)(Update::Listed(entries));
+    if walker.cancelled() {
+        return;
+    }
+    let mut mft_index = None;
+    #[cfg(windows)]
+    if cached.is_none() && volume_root && !folders.is_empty() {
+        let mft_started = Instant::now();
+        let mut reported = Instant::now();
+        let result = crate::mft::scan(path, cancel, &mut walker.diagnostics.mft_orphans, |count| {
+            if reported.elapsed() >= Duration::from_millis(80) {
+                stats.source = Source::Mft;
+                stats.mft_elapsed = mft_started.elapsed();
+                stats.elapsed = started.elapsed();
+                (walker.send)(Update::Stats(Box::new(stats.clone())));
+                (walker.send)(Update::Progress(count, walker.skipped));
+                reported = Instant::now();
+            }
+        });
+        if walker.cancelled() {
+            return;
+        }
+        match result {
+            Ok((index, count)) if index.is_complete() => {
+                let mut index = index;
+                index.set_cursor(scan_cursor);
+                stats.source = Source::Mft;
+                stats.mft_elapsed = mft_started.elapsed();
+                walker.visited = count;
+                let index = Arc::new(index);
+                cached = Some(index.clone());
+                mft_index = Some(index);
+            }
+            Ok(_) => {
+                stats.source = Source::Directory;
+                stats.fallback = Some(tr!("目录索引超出预算"));
+                stats.mft_elapsed = mft_started.elapsed();
+                (walker.send)(Update::Progress(walker.visited, walker.skipped));
+            }
+            Err(reason) => {
+                stats.source = Source::Directory;
+                stats.fallback = Some(reason);
+                stats.mft_elapsed = mft_started.elapsed();
+                (walker.send)(Update::Progress(walker.visited, walker.skipped));
+            }
+        }
+    }
+    stats.diagnostics = walker.diagnostics;
+    (walker.send)(Update::Stats(Box::new(stats.clone())));
+    // Allocate the top level before descending so one large subtree cannot
+    // evict later siblings from the snapshot budget.
+    let measure_started = Instant::now();
+    let pending: Vec<_> = folders
+        .iter()
+        .map(|(row, path, modified)| {
+            let total = cached.as_ref().and_then(|snapshot| {
+                (!incremental || !affected_by_delta(path, &changed_dirs, &replaced_dirs))
+                    .then(|| snapshot.get(path))
+                    .flatten()
+            });
+            let id = if total.is_none() {
+                let id = path.file_name().and_then(|s| fresh.insert(0, s.to_owned()));
+                if let Some(id) = id {
+                    fresh.set_modified(id, ticks(*modified));
+                }
+                id
+            } else {
+                None
+            };
+            (*row, path, id, total)
+        })
+        .collect();
+    let mut work = Vec::new();
+    for (index, folder, id, total) in pending {
+        if walker.cancelled() {
+            return;
+        }
+        if let Some(total) = total {
+            if mft_index.is_none() {
+                walker.reused += 1;
+                walker.diagnostics.cached = walker.diagnostics.cached.saturating_add(total.skipped);
+            } else {
+                // The validated MFT index excludes only reparse points.
+                walker.diagnostics.links = walker.diagnostics.links.saturating_add(total.skipped);
+            }
+            walker.skipped = walker.skipped.saturating_add(total.skipped);
+            if volume_root
+                && incremental
+                && mft_index.is_none()
+                && let Some(source) = cached.as_deref()
+            {
+                let _ = fresh.copy_subtree_from(source, folder, 0, cancel);
+            }
+            (walker.send)(Update::Size(index, total.bytes, total.skipped == 0));
+        } else {
+            work.push((index, folder.clone(), id));
+        }
+    }
+    if cached.is_none() && volume_root && !work.is_empty() {
+        // Background refreshes still fan out, with a smaller reader pool.
+        batch::measure(&mut walker, &mut fresh, work, background);
+    } else {
+        for (row, folder, id) in work {
+            if walker.cancelled() {
+                return;
+            }
+            let total = walker.measure(
+                &folder,
+                &mut fresh,
+                id,
+                ReusePlan {
+                    cached: cached.as_deref(),
+                    incremental,
+                    changed_parents: &changed_dirs,
+                    replaced: &replaced_dirs,
+                },
+            );
+            if walker.cancelled() {
+                return;
+            }
+            if let Some(id) = id {
+                fresh.set(id, total);
+            }
+            (walker.send)(Update::Size(row, total.bytes, total.skipped == 0));
+        }
+    }
+    stats.diagnostics = walker.diagnostics;
+    stats.measure_elapsed = measure_started.elapsed();
+    if cached.is_some() && mft_index.is_none() {
+        stats.reused = walker.reused;
+    }
+    if walker.cancelled() {
+        return;
+    }
+    let fresh = Arc::new(fresh);
+    let publish_index = if let Some(index) = mft_index {
+        Some(index)
+    } else if index_root && !incremental && cached.is_some() {
+        cached.clone()
+    } else if index_root && fresh.is_complete() {
+        Some(fresh.clone())
+    } else {
+        None
+    };
+    stats.truncated = !fresh.is_complete()
+        || publish_index
+            .as_ref()
+            .is_some_and(|index| !index.is_complete());
+    if let Some(index) = &publish_index {
+        stats.indexed_dirs = index.directories();
+    }
+    stats.elapsed = started.elapsed();
+    (walker.send)(Update::Stats(Box::new(stats.clone())));
+    if let Some(index) = &publish_index {
+        (walker.send)(Update::Indexed(index.clone()));
+    }
+    if !walker.cancelled() {
+        (walker.send)(Update::CapacityReady);
+    }
+    if !walker.cancelled() {
+        (walker.send)(Update::Progress(walker.visited, walker.skipped));
+    }
+    if walker.cancelled() {
+        return;
+    }
+    let analysis_started = Instant::now();
+    if !background && !folders.is_empty() {
+        let (rows, roles) = if let Some(index) = publish_index.as_deref() {
+            insights::collect(folders, index, None, &[], &[], cancel)
+        } else {
+            insights::collect(
+                folders,
+                &fresh,
+                cached.as_deref(),
+                &changed_dirs,
+                &replaced_dirs,
+                cancel,
+            )
+        };
+        if walker.cancelled() {
+            return;
+        }
+        (walker.send)(Update::Identities(roles));
+        let suggestions = suggestions::collect(
+            path,
+            &rows,
+            publish_index.as_deref().unwrap_or(&fresh),
+            cached.as_deref(),
+            cancel,
+        );
+        if walker.cancelled() {
+            return;
+        }
+        if !suggestions.is_empty() {
+            (walker.send)(Update::Suggestions(suggestions));
+        }
+        (walker.send)(Update::Insights(rows));
+        if walker.cancelled() {
+            return;
+        }
+    }
+    stats.insights_elapsed = analysis_started.elapsed();
+    stats.elapsed = started.elapsed();
+    (walker.send)(Update::Stats(Box::new(stats.clone())));
+    if !walker.cancelled() {
+        (walker.send)(Update::Done);
+    }
+}
+
+// Serialize writes and invalidation across worker generations. A cancelled
+// worker must never replace an explicit refresh with an older snapshot.
+pub(crate) static SNAPSHOT_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Rescan a previously restored volume on a worker, preserving the old snapshot
+/// until a complete replacement is available. Explicit refresh invalidates it.
+pub fn refresh_snapshot(
+    target: &RefreshTarget,
+    stop: &AtomicBool,
+) -> Result<Option<Arc<Index>>, String> {
+    // Rapidly toggling the preference must never run two scans concurrently.
+    static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _worker = WORKER.lock().unwrap_or_else(|p| p.into_inner());
+    if stop.load(Ordering::Acquire) || !target.current() {
+        return Ok(None);
+    }
+    let cached = Index::load(target.root(), true).map(|(index, _)| Arc::new(index));
+    let mut index = None;
+    let mut done = false;
+    let mut error = None;
+    scan_with_mode(target.root(), stop, cached, true, false, |msg| match msg {
+        Update::Progress(..) => std::thread::sleep(Duration::from_millis(20)),
+        Update::Indexed(snapshot) => index = Some(snapshot),
+        Update::Done => done = true,
+        Update::Error(reason) => error = Some(reason),
+        _ => (),
+    });
+    if let Some(reason) = error {
+        return Err(reason);
+    }
+    let Some(index) = index.filter(|v| done && v.directories() != 0) else {
+        return Ok(None);
+    };
+    target
+        .replace(&index, stop)
+        .map(|ok| ok.then_some(index))
+        .map_err(|e| e.to_string())
+}
+
+pub fn forget_volume(path: &Path) -> bool {
+    let _guard = SNAPSHOT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    path.ancestors()
+        .last()
+        .is_some_and(|root| Index::forget(root).is_ok())
+}
+
+pub fn browse(
+    path: &Path,
+    cancel: &AtomicBool,
+    mut cached: Option<Arc<Index>>,
+    refresh: bool,
+    mut send: impl FnMut(Update),
+) {
+    let started = Instant::now();
+    let snapshot_started = Instant::now();
+    let mut target = None;
+    let volume_root = path.parent().is_none();
+    let mut cache_error = false;
+    if refresh || (cached.is_none() && volume_root) {
+        let _guard = SNAPSHOT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        cached = None;
+        if volume_root {
+            // Decode once. Only the fresh-snapshot fallback below gets a
+            // refresh ticket; stale indexes must pass journal verification.
+            if let Some((index, ticket)) = Index::load(path, true) {
+                cached = Some(Arc::new(index));
+                target = Some(ticket);
+            }
+        } else if let Some(root) = path.ancestors().last() {
+            // A subtree refresh can't update all cached ancestor totals.
+            cache_error = Index::forget(root).is_err();
+        }
+    }
+    // A verified snapshot can serve as the previous baseline even if its
+    // directory contents must be rescanned. Do not clone the entire index.
+    let mut previous = if volume_root {
+        cached.as_ref().filter(|old| old.root() == path).map(|old| {
+            old.children_of(path)
+                .filter(|(_, total)| total.skipped == 0)
+                .take(4096)
+                .map(|(name, total)| (path.join(name), total.bytes))
+                .collect::<Vec<_>>()
+        })
+    } else {
+        None
+    };
+    let snapshot_load_elapsed = snapshot_started.elapsed();
+    let mut snapshot = None;
+    let mut stats = Stats::default();
+    let mut counts = (0, 0);
+    scan_with_mode(path, cancel, cached, false, !refresh, |msg| match msg {
+        Update::Progress(visited, skipped) => {
+            counts = (visited, skipped);
+            send(Update::Progress(visited, skipped));
+        }
+        Update::Indexed(index) => {
+            snapshot = Some(index.clone());
+            send(Update::Indexed(index));
+        }
+        Update::Stats(mut current) => {
+            if current.source == Source::Snapshot {
+                current.refresh_target = target.clone();
+            }
+            current.snapshot_elapsed = current
+                .snapshot_elapsed
+                .saturating_add(snapshot_load_elapsed);
+            current.cache_error = cache_error;
+            stats = (*current).clone();
+            send(Update::Stats(current));
+        }
+        Update::Done => {
+            if let Some(index) = snapshot.take() {
+                if volume_root {
+                    let persist_started = Instant::now();
+                    let _guard = SNAPSHOT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let measured = !matches!(stats.source, Source::Cached | Source::Snapshot);
+                    if measured {
+                        stats.cache_error |= index.persist().is_err();
+                    }
+                    match index.growth_history(
+                        measured,
+                        previous.as_deref().unwrap_or_default(),
+                        cancel,
+                    ) {
+                        Ok(rows) => previous = Some(rows),
+                        Err(_) => stats.cache_error = true,
+                    }
+                    stats.snapshot_elapsed = stats
+                        .snapshot_elapsed
+                        .saturating_add(persist_started.elapsed());
+                    if measured {
+                        stats.refresh_target = None;
+                    }
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+            }
+            let labels = crate::legacy::Labels::load(path);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(prior) = previous.take().filter(|items| !items.is_empty()) {
+                send(Update::Previous(prior));
+            }
+            send(Update::Legacy(labels));
+            stats.elapsed = started.elapsed();
+            send(Update::Stats(Box::new(stats.clone())));
+            send(Update::Done);
+            timing::record(path, cancel, refresh, &stats, counts);
+        }
+        other => send(other),
+    });
+}
+
+/// Synthetic file rows use a non-filesystem namespace on Windows. No scan,
+/// directory creation or real path lookup is needed to populate the table.
+pub fn sample() -> Vec<Entry> {
+    const TYPES: [(&str, &str); 8] = [
+        ("会议纪要", "docx"),
+        ("桌面录制", "mp4"),
+        ("项目归档", "zip"),
+        ("临时数据", "tmp"),
+        ("旅行照片", "jpg"),
+        ("运行记录", "log"),
+        ("产品原型", "pdf"),
+        ("播客音频", "mp3"),
+    ];
+    (0..100_000_u64)
+        .map(|n| {
+            let (label, ext) = TYPES[n as usize % TYPES.len()];
+            let name = format!("{label}-{:06}.{ext}", n + 1);
+            let path = PathBuf::from("<示例>").join(&name);
+            let modified =
+                Some(UNIX_EPOCH + Duration::from_secs(1_796_601_600 - n * 379 % 63_072_000));
+            let (kind, advice) = classify(&path, false, modified);
+            Entry {
+                name,
+                path,
+                is_dir: false,
+                size: 1024 + (n * 2_654_435_761 % 268_435_399),
+                complete: true,
+                modified,
+                kind,
+                advice,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_after_listing_never_completes_or_measures_children() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let cancel = AtomicBool::new(false);
+        scan(&root, &cancel, |msg| match msg {
+            Update::Listed(_) => cancel.store(true, Ordering::Relaxed),
+            Update::Progress(..) => (),
+            _ => panic!("unexpected scan result"),
+        });
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn directory_link_is_not_traversed_or_accepted_as_a_root() {
+        let root = std::env::temp_dir().join(format!("scan-link-{}", std::process::id()));
+        let link = root.join("alias");
+        let target = root.join("target");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&target).unwrap();
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(&target, &link);
+        #[cfg(not(windows))]
+        let result = std::os::unix::fs::symlink(&target, &link);
+        if let Err(err) = result {
+            fs::remove_dir(target).unwrap();
+            fs::remove_dir(root).unwrap();
+            // Creating symlinks on Windows can require Developer Mode.
+            if cfg!(windows) && err.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{err}");
+        }
+        let mut counts = (0, 0);
+        scan(&root, &AtomicBool::new(false), |update| {
+            if let Update::Progress(visited, skipped) = update {
+                counts = (visited, skipped);
+            }
+        });
+        let rejected = open_root(&link).is_err();
+        #[cfg(windows)]
+        fs::remove_dir(link).unwrap();
+        #[cfg(not(windows))]
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(target).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert!(rejected);
+        assert_eq!(counts, (2, 1));
+    }
+
+    #[test]
+    fn after_cleanup_recounts_ancestors_and_recreated_folder_but_reuses_siblings() {
+        let root = std::env::temp_dir().join(format!("index-delta-{}", std::process::id()));
+        let parent = root.join("parent");
+        let changed = parent.join("changed");
+        let clean = parent.join("clean");
+        let other = root.join("other");
+        let bin = root.join("$Recycle.Bin");
+        fs::create_dir(&root).unwrap();
+        for dir in [&parent, &changed, &clean, &other, &bin] {
+            fs::create_dir(dir).unwrap();
+        }
+        for dir in [&changed, &clean, &other] {
+            fs::write(dir.join("data"), b"1234567").unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let mut cache = IndexCache::default();
+        scan_indexed(&root, &stop, None, |event| {
+            if let Update::Indexed(index) = event {
+                cache.remember(index)
+            }
+        });
+        fs::rename(changed.join("data"), bin.join("old")).unwrap();
+        fs::remove_dir(&changed).unwrap();
+        fs::create_dir(&changed).unwrap();
+        fs::write(changed.join("data"), b"12").unwrap();
+        cache.changed(&changed);
+        cache.changed(&bin);
+        assert!(cache.find(&changed).is_none());
+        assert!(cache.find(&parent).unwrap().get(&parent).is_none());
+        let mut rows = vec![];
+        let mut visited = 0;
+        let mut reused = 0;
+        scan_indexed(&root, &stop, cache.find(&root), |event| match event {
+            Update::Listed(entries) => rows = entries,
+            Update::Size(i, n, true) => rows[i].size = n,
+            Update::Progress(n, _) => visited = n,
+            Update::Stats(stats) => reused = stats.reused,
+            _ => (),
+        });
+        let size = |p: &Path| rows.iter().find(|r| r.path == p).unwrap().size;
+        assert_eq!((size(&parent), size(&bin), size(&other)), (9, 7, 7));
+        // Root: 3 entries, parent: 2, changed and bin: 1 each. No clean subtree reads.
+        assert_eq!(visited, 7);
+        // Both root/other and parent/clean are reused, at different depths.
+        assert_eq!(reused, 2);
+        for dir in [&changed, &clean, &other] {
+            fs::remove_file(dir.join("data")).unwrap();
+        }
+        fs::remove_file(bin.join("old")).unwrap();
+        for dir in [&changed, &clean, &parent, &other, &bin, &root] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn cached_subfolder_reads_immediate_entries_without_rewalking_grandchildren() {
+        let root = std::env::temp_dir().join(format!("index-scan-{}", std::process::id()));
+        let parent = root.join("parent");
+        let child = parent.join("child");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("core.dll"), b"1234567").unwrap();
+        let mut snapshot = None;
+        let stop = AtomicBool::new(false);
+        scan_indexed(&root, &stop, None, |event| {
+            if let Update::Indexed(index) = event {
+                snapshot = Some(index);
+            }
+        });
+        let mut result = None;
+        let mut visited = 0;
+        let mut reused = 0;
+        scan_indexed(&parent, &stop, snapshot, |event| match event {
+            Update::Size(_, size, complete) => result = Some((size, complete)),
+            Update::Progress(count, _) => visited = count,
+            Update::Stats(stats) => reused = stats.reused,
+            _ => (),
+        });
+        scan_indexed(&root, &stop, None, |event| match event {
+            Update::Size(..) => stop.store(true, Ordering::Relaxed),
+            Update::Indexed(_) | Update::Done => panic!("cancelled scans must not publish"),
+            _ => (),
+        });
+        fs::remove_file(child.join("core.dll")).unwrap();
+        for dir in [child, parent, root] {
+            fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(result, Some((7, true)));
+        assert_eq!((visited, reused), (1, 1));
+    }
+
+    #[test]
+    fn incremental_measure_recounts_changed_branch_and_copies_clean_sibling() {
+        let root = std::env::temp_dir().join(format!("incremental-scan-{}", std::process::id()));
+        let changed = root.join("changed");
+        let nested = changed.join("nested");
+        let stable = changed.join("stable");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&stable).unwrap();
+        fs::write(nested.join("data"), b"123").unwrap();
+        fs::write(stable.join("data"), b"1234567").unwrap();
+
+        let mut cached = Index::new(&root);
+        let changed_id = cached.insert(0, "changed".into()).unwrap();
+        let nested_id = cached.insert(changed_id, "nested".into()).unwrap();
+        let stable_id = cached.insert(changed_id, "stable".into()).unwrap();
+        cached.set(
+            nested_id,
+            Total {
+                bytes: 3,
+                ..Total::default()
+            },
+        );
+        cached.set(
+            stable_id,
+            Total {
+                bytes: 7,
+                ..Total::default()
+            },
+        );
+        cached.set(
+            changed_id,
+            Total {
+                bytes: 10,
+                ..Total::default()
+            },
+        );
+
+        fs::write(nested.join("data"), b"12345").unwrap();
+        let changed_parents = [nested.clone()];
+        let stop = AtomicBool::new(false);
+        let mut walker = Walker {
+            cancel: &stop,
+            send: |_| (),
+            visited: 0,
+            skipped: 0,
+            diagnostics: Diagnostics::default(),
+            reused: 0,
+            reported: Instant::now(),
+        };
+        let mut fresh = Index::new(&root);
+        let fresh_changed = fresh.insert(0, "changed".into()).unwrap();
+        let total = walker.measure(
+            &changed,
+            &mut fresh,
+            Some(fresh_changed),
+            ReusePlan {
+                cached: Some(&cached),
+                incremental: true,
+                changed_parents: &changed_parents,
+                replaced: &[],
+            },
+        );
+        fresh.set(fresh_changed, total);
+
+        fs::remove_file(nested.join("data")).unwrap();
+        fs::remove_file(stable.join("data")).unwrap();
+        fs::remove_dir(&nested).unwrap();
+        fs::remove_dir(&stable).unwrap();
+        fs::remove_dir(&changed).unwrap();
+        fs::remove_dir(&root).unwrap();
+
+        assert_eq!(total.bytes, 12);
+        assert_eq!(walker.visited, 3);
+        assert_eq!(walker.reused, 1);
+        assert_eq!(fresh.get(&nested).unwrap().bytes, 5);
+        assert_eq!(fresh.get(&stable).unwrap().bytes, 7);
+    }
+
+    #[test]
+    fn incremental_rename_delete_and_same_name_replacement_match_full_scan() {
+        let root = std::env::temp_dir().join(format!("delta-replace-{}", std::process::id()));
+        let parent = root.join("projects");
+        let original = parent.join("current");
+        let moved = parent.join("archived");
+        let deleted = parent.join("obsolete");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(original.join("src")).unwrap();
+        fs::create_dir(&deleted).unwrap();
+        fs::write(original.join("src/data"), b"old").unwrap();
+        fs::write(deleted.join("data"), b"gone").unwrap();
+        let stop = AtomicBool::new(false);
+        let baseline = || {
+            let mut result = None;
+            scan_indexed(&root, &stop, None, |event| {
+                if let Update::Indexed(index) = event {
+                    result = Some(index);
+                }
+            });
+            result.unwrap()
+        };
+        let cached = baseline();
+        fs::rename(&original, &moved).unwrap();
+        fs::remove_file(deleted.join("data")).unwrap();
+        fs::remove_dir(&deleted).unwrap();
+        fs::create_dir_all(original.join("src")).unwrap();
+        fs::write(original.join("src/data"), b"new content").unwrap();
+        let expected = baseline();
+        let mut fresh = Index::new(&root);
+        let id = fresh.insert(0, "projects".into()).unwrap();
+        let mut walker = Walker {
+            cancel: &stop,
+            send: |_| (),
+            visited: 0,
+            skipped: 0,
+            diagnostics: Diagnostics::default(),
+            reused: 0,
+            reported: Instant::now(),
+        };
+        let total = walker.measure(
+            &parent,
+            &mut fresh,
+            Some(id),
+            ReusePlan {
+                cached: Some(&cached),
+                incremental: true,
+                changed_parents: std::slice::from_ref(&parent),
+                replaced: &[original.clone(), moved.clone()],
+            },
+        );
+        fresh.set(id, total);
+        for dir in [&original, &moved] {
+            fs::remove_file(dir.join("src/data")).unwrap();
+            fs::remove_dir(dir.join("src")).unwrap();
+            fs::remove_dir(dir).unwrap();
+        }
+        fs::remove_dir(&parent).unwrap();
+        fs::remove_dir(&root).unwrap();
+        assert_eq!(total.bytes, 14);
+        assert_eq!(fresh.directories(), expected.directories());
+        for path in [parent, original.join("src"), moved.join("src"), deleted] {
+            assert_eq!(
+                fresh.get(&path).map(|t| t.bytes),
+                expected.get(&path).map(|t| t.bytes),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_binaries_still_contribute_to_parent_sizes() {
+        let root = std::env::temp_dir().join(format!("disk-scan-{}", std::process::id()));
+        let folder = root.join("资料");
+        let nested = folder.join("工具");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&nested).unwrap();
+        fs::write(root.join("app.ExE"), b"123").unwrap();
+        fs::write(root.join("notes.txt"), b"12").unwrap();
+        fs::write(folder.join("core.DLL"), b"1234").unwrap();
+        fs::write(nested.join("setup.exe"), b"12345").unwrap();
+
+        let mut rows = vec![];
+        let mut measured = None;
+        let mut counts = (0, 0);
+        let mut done = false;
+        scan(&root, &AtomicBool::new(false), |update| match update {
+            Update::Listed(list) => rows = list,
+            Update::Size(index, bytes, complete) => measured = Some((index, bytes, complete)),
+            Update::Progress(visited, skipped) => counts = (visited, skipped),
+            Update::Done => done = true,
+            Update::Error(err) => panic!("{err}"),
+            Update::Stats(_)
+            | Update::Indexed(_)
+            | Update::Legacy(_)
+            | Update::Insights(_)
+            | Update::Previous(_)
+            | Update::Suggestions(_)
+            | Update::Identities(_)
+            | Update::CapacityReady => unreachable!(),
+        });
+
+        let stop = AtomicBool::new(false);
+        scan(&root, &stop, |update| match update {
+            Update::Listed(_) => stop.store(true, Ordering::Relaxed),
+            Update::Progress(..) => (),
+            _ => panic!("received a result after cancellation"),
+        });
+
+        fs::remove_file(nested.join("setup.exe")).unwrap();
+        fs::remove_file(folder.join("core.DLL")).unwrap();
+        fs::remove_file(root.join("notes.txt")).unwrap();
+        fs::remove_file(root.join("app.ExE")).unwrap();
+        fs::remove_dir(nested).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::remove_dir(&root).unwrap();
+
+        assert!(done && stop.load(Ordering::Relaxed));
+        assert_eq!(rows.len(), 2);
+        let (index, bytes, complete) = measured.unwrap();
+        assert_eq!(rows[index].path, folder);
+        assert_eq!((bytes, complete), (9, true));
+        assert!(rows.iter().any(|e| e.name == "notes.txt" && e.size == 2));
+        assert_eq!(counts, (6, 0));
+    }
+}
