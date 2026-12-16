@@ -69,6 +69,10 @@ jobs:
 
       - name: Run rust-ui/check.ps1
         shell: pwsh
+        # Preflight rejects Windows short-name aliases in the default profile temp path.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./rust-ui/check.ps1
 
       - name: Upload check transcript

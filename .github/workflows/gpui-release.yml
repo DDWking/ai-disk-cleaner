@@ -49,6 +49,7 @@ jobs:
           persist-credentials: false
 
       - name: Validate tag, main ancestry and Cargo.toml version
+        id: validate
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
@@ -122,11 +123,18 @@ jobs:
 
       - name: Run rust-ui/check.ps1 (fmt, clippy, tests, build)
         shell: pwsh
+        # Preflight rejects Windows short-name aliases in the default profile temp path.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./rust-ui/check.ps1
 
       - name: Build portable release (rust-ui/release.ps1, checks already ran)
         shell: pwsh
         env:
+          # package.ps1 runs cargo test again.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./rust-ui/release.ps1 -OutDir dist/release -Tag $env:RELEASE_TAG -SkipChecks
 
@@ -143,7 +151,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-          CARGO_VERSION: ${{ steps.tag.outputs.version }}
+          CARGO_VERSION: ${{ steps.validate.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $ErrorActionPreference = 'Stop'
