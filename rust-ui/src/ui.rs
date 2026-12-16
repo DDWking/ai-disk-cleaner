@@ -477,7 +477,7 @@ impl Browser {
                             |s| s.child(self.purpose_panel(i, cx)),
                         )
                         .child(detail(tr!("用途分类"), e.kind.label().into()))
-                        .child(detail(tr!("清理建议"), e.advice.label().into()))
+                        .child(detail(tr!("清理建议"), self.page.advice_label(i).into()))
                         .child(detail(tr!("最近修改"), date(e.modified)))
                         .child(detail(tr!("大小"), self.amount(i)))
                         .when_some(self.drill.used.filter(|_| e.complete), |s, n| {
@@ -502,7 +502,7 @@ impl Browser {
                             div().py(px(10.)).text_color(rgb(MUTED)).child(
                                 if self.keep.contains(&e.path) {
                                     tr!("此项目已加入白名单。")
-                                } else if self.keep.covers(&e.path) {
+                                } else if !self.page.mixed_folder(i) && self.keep.covers(&e.path) {
                                     tr!("此项目位于白名单目录内，或包含白名单中的项目。")
                                 } else {
                                     self.page.explanation(i)
@@ -1183,27 +1183,30 @@ impl Browser {
                 .context
                 .as_ref()
                 .map_or_else(|| each.clone(), |ctx| format!("{ctx} · {each}"));
-            let purpose = tr!("重复文件 · 保留至少一份").to_owned();
+            let purpose = tr!("重复文件 · 保留至少一份");
             (
                 "duplicate-group",
                 tr!("{} 份", group.members.len()),
                 tr!("共 {}", bytes(group.bytes)),
                 Some(caption),
-                purpose,
+                purpose.to_owned(),
             )
         } else {
             (
                 "cache-group",
                 tr!("{} 项", group.members.len()),
                 bytes(group.bytes),
-                None,
-                purpose::display_text(&self.page, id),
+                group.context.clone(),
+                purpose::group_label(&self.page, id),
             )
         };
         let mut description = format!("{action} {} · {count} · {size}", group.title);
         if let Some(caption) = &summary {
-            description.push_str(&format!(" · {caption} · {purpose}"));
+            description.push_str(" · ");
+            description.push_str(caption);
         }
+        description.push_str(" · ");
+        description.push_str(&purpose);
         if let Some(text) = &picked {
             description.push_str(" · ");
             description.push_str(text);
@@ -1213,7 +1216,8 @@ impl Browser {
                 .id((key, id))
                 .accessibility_id(format!("{key}-{id}"))
                 .role(Role::Button)
-                .aria_label(description)
+                .aria_label(description.clone())
+                .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
                 .relative()
                 .w_full()
                 .h(px(38.))
@@ -1314,6 +1318,9 @@ impl Browser {
         let checked = self.basket.contains(&entry.path);
         let last_copy = self.basket.last_copy(&entry.path);
         let protected = entry.advice == Advice::Protected || last_copy;
+        let mixed = self.page.mixed_folder(i);
+        let clean = self.page.clean_inside(i);
+        let suggested = self.page.suggested_inside(i);
         let disabled = self.cleanup.executing()
             || protected
             || (!checked && self.page.status != Status::Ready)
@@ -1340,22 +1347,14 @@ impl Browser {
         } else {
             tr!("查看详情").to_owned()
         };
-        // Only identical cache names need the parent as a distinguishing title.
-        let source = parent
-            .filter(|_| child && self.page.grouped_name_is_shared(i))
-            .and_then(|p| p.file_name());
-        let title = if let Some(location) = copy {
-            location.to_owned()
+        let title = copy.unwrap_or(&entry.name).to_owned();
+        let subtitle = if child {
+            parent.map(|p| p.to_string_lossy().into_owned())
+        } else if entry.is_dir && entry.advice == Advice::Suggested {
+            self.page.folder_location(i)
         } else {
-            source.map_or_else(|| entry.name.clone(), |s| s.to_string_lossy().into_owned())
+            parent.map(|p| p.to_string_lossy().into_owned())
         };
-        let subtitle = parent.map(|p| {
-            if source.is_some() {
-                p.join(&entry.name).to_string_lossy().into_owned()
-            } else {
-                p.to_string_lossy().into_owned()
-            }
-        });
         let accessible_name = if child && (parent.is_some() || copy.is_some()) {
             entry.path.display().to_string()
         } else {
@@ -1499,30 +1498,42 @@ impl Browser {
                                 }
                             })),
                     )
-                    .when(self.page.clean_inside(i) > 0, |s| {
-                        let hint = tr!("含 {} 可清理", bytes(self.page.clean_inside(i)));
-                        s.child(
-                            row()
-                                .id(("inside", i))
-                                .role(Role::Button)
-                                .aria_label(hint.clone())
-                                .text_color(rgb(0x20805f))
-                                .text_size(px(11.))
-                                .ml(px(8.))
-                                .max_w(relative(0.5))
-                                .min_w_0()
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
-                                .child(label(hint))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let path = this.page.entries[i].path.clone();
-                                    this.visit(path, window, cx);
-                                    this.page.filter = Filter::Advice(Advice::Clean);
-                                    this.page.query.clear();
-                                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                    this.relist(cx);
-                                })),
-                        )
+                    .when(clean > 0 || suggested > 0, |s| {
+                        let mut hints = column().ml(px(8.)).max_w(relative(0.52)).min_w_0();
+                        for (advice, size) in
+                            [(Advice::Clean, clean), (Advice::Suggested, suggested)]
+                        {
+                            if size == 0 {
+                                continue;
+                            }
+                            let (id, color, hint) = if advice == Advice::Clean {
+                                ("inside", 0x20805f, tr!("含 {} 可清理", bytes(size)))
+                            } else {
+                                ("inside-suggested", RUST, tr!("含 {} 建议整理", bytes(size)))
+                            };
+                            hints = hints.child(
+                                row()
+                                    .id((id, i))
+                                    .role(Role::Button)
+                                    .aria_label(hint.clone())
+                                    .text_color(rgb(color))
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .hover(|s| s.underline())
+                                    .child(label(hint))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let path = this.page.entries[i].path.clone();
+                                        this.visit(path, window, cx);
+                                        this.page.filter = Filter::Advice(advice);
+                                        this.page.query.clear();
+                                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.relist(cx);
+                                    })),
+                            );
+                        }
+                        s.child(hints)
                     }),
             )
             .child(
@@ -1535,7 +1546,9 @@ impl Browser {
                     .cursor_pointer()
                     .text_color(rgb(LIGHT.body))
                     .hover(|s| s.text_color(rgb(RUST)))
-                    .when(copy.is_none(), |s| s.child(advice_dot(entry.advice)))
+                    .when(copy.is_none() && !mixed, |s| {
+                        s.child(advice_dot(entry.advice))
+                    })
                     .when(copy.is_some(), |s| {
                         s.text_size(px(12.))
                             .text_color(rgb(if checked { RUST } else { MUTED }))
@@ -1889,8 +1902,7 @@ impl Browser {
                                 .child("AI"),
                         )
                         .child(if self.ai.active.is_some() {
-                            let disk = self.ai.origin.ancestors().last().unwrap_or(&self.ai.origin);
-                            let source = launch::name(disk);
+                            let source = launch::name(&self.ai.origin);
                             match self.ai.progress {
                                 Some((done, total)) if total > 0 => {
                                     format!("{source}  {done}/{total}")

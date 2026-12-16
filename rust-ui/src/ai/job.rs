@@ -170,7 +170,7 @@ impl Plan<'_> {
                     {
                         if self.scope.is_some() && deep_key.is_none() {
                             uncertain.consider(item, id, &key, Some(decision));
-                        } else if deep_key.is_some() && self.scope.is_some_and(|s| !s.filtered) {
+                        } else if deep_key.is_some() && self.scope.is_some() {
                             // A refined parent can have an independent child label to restore.
                             refined_parents.push(item);
                         }
@@ -304,9 +304,7 @@ impl Plan<'_> {
                 if self.cancelled() {
                     return;
                 }
-                if !scope.filtered {
-                    parents_to_check.push(item);
-                }
+                parents_to_check.push(item);
                 let Some(mut card) =
                     evidence::indexed_sample(scope, item, self.keep, &privacy, self.stop, true)
                 else {

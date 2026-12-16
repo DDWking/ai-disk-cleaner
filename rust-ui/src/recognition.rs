@@ -5,6 +5,15 @@ use dashao_huo::{
     ai_config::{Account, Choice, Config, DriveUsage, Editor, Health, Protocol, RequestMeter},
     ai_wire,
 };
+use std::path::Path;
+
+#[cfg(feature = "automation")]
+mod trace;
+
+fn drive_root(path: &Path) -> Option<&Path> {
+    let root = path.ancestors().last()?;
+    DriveUsage::disk(root).map(|_| root)
+}
 
 pub struct Form {
     pub config: Config,
@@ -41,7 +50,6 @@ pub struct Recognition {
     pub usage: (u64, u64),
     by_disk: HashMap<u8, Option<DriveUsage>>,
     pub origin: PathBuf,
-    pub filtered: bool,
     pub progress: Option<(usize, usize)>,
     // The history may evict the originating page during an ongoing job.
     // Keep results by absolute path, not by page number or displayed row.
@@ -153,9 +161,10 @@ impl Browser {
             return;
         }
         let scope = ai::Scope {
-            root: root.clone(),
+            // Match the environment hints used by the drive-wide job, even
+            // when this page only shows a directory several levels down.
+            root: drive_root(&root).unwrap_or(&root).to_owned(),
             index: self.indexes.find(&root),
-            filtered: true,
             excluded: page.manual_paths().cloned().collect(),
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -489,13 +498,26 @@ impl Browser {
         .detach();
     }
 
-    pub fn can_identify(&self) -> bool {
-        self.page.status == Status::Ready
+    pub fn recognition_root(&self) -> Option<&Path> {
+        drive_root(&self.page.path)
+    }
+
+    pub fn recognition_scan_pending(&self, root: &Path) -> bool {
+        self.scans.running.contains_key(root) || (self.page.path == root && self.page.busy())
+    }
+
+    fn can_identify(&self, root: &Path) -> bool {
+        !self.recognition_scan_pending(root)
             && !self.saving_purpose
-            && !self.page.sample()
             && self.keep_loaded
             && !self.keep_busy
             && !self.cleanup.busy()
+            && !self.ai.busy()
+    }
+
+    pub fn can_identify_current_drive(&self) -> bool {
+        self.recognition_root()
+            .is_some_and(|root| self.can_identify(root))
     }
 
     pub fn identify(&mut self, reuse: ai::Reuse, cx: &mut Context<Self>) {
@@ -505,9 +527,13 @@ impl Browser {
             cx.notify();
             return;
         }
-        if !self.can_identify() || self.ai.waiting {
+        let Some(root) = self
+            .recognition_root()
+            .filter(|root| self.can_identify(root))
+        else {
             return;
-        }
+        };
+        let root = root.to_owned();
         let config = match self.draft(cx) {
             Ok(c) => c,
             Err(e) => {
@@ -526,15 +552,8 @@ impl Browser {
             cx.notify();
             return;
         }
-        let items = self.page.recognition_items(usize::MAX);
-        let root = self.page.path.clone();
-        let filtered = self.page.recognition_filtered();
-        let index = self.indexes.find(&root);
-        if items.is_empty() && (filtered || index.is_none()) {
-            self.ai.status = tr!("当前筛选下没有可识别的文件夹").into();
-            cx.notify();
-            return;
-        }
+        let index = self.indexes.find_whole(&root);
+        let needs_index = index.is_none();
         let excluded = std::iter::once(&self.page)
             .chain(&self.cache)
             .flat_map(Page::manual_paths)
@@ -544,7 +563,6 @@ impl Browser {
         let mut scope = ai::Scope {
             root: root.clone(),
             index,
-            filtered,
             excluded,
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -552,14 +570,19 @@ impl Browser {
         self.ai.cancel_restores(Some(&root));
         self.ai.active = Some(stop.clone());
         self.ai.origin = root.clone();
-        self.ai.filtered = filtered;
         self.ai.progress = None;
-        self.ai.status = tr!("正在整理目录线索…").into();
+        self.ai.status = if needs_index {
+            tr!("正在准备全盘目录索引…")
+        } else {
+            tr!("正在整理目录线索…")
+        }
+        .into();
         let keep = self.keep.clone();
         let meter = config.meter.clone();
         let disk = DriveUsage::disk(&root);
         enum JobMessage {
             Event(Event),
+            Indexed(Arc<scan::Index>),
             Finished(Option<DriveUsage>),
         }
         let (tx, rx) = mpsc::sync_channel(2048);
@@ -572,8 +595,29 @@ impl Browser {
                     return;
                 }
             }
+            match scan::recognition_index(&scope.root, scope.index.take(), &signal) {
+                Ok(Some(index)) if !signal.load(Ordering::Acquire) => {
+                    if needs_index && tx.send(JobMessage::Indexed(index.clone())).is_err() {
+                        return;
+                    }
+                    scope.index = Some(index);
+                }
+                Ok(_) => {
+                    let _ = tx.send(JobMessage::Finished(None));
+                    return;
+                }
+                Err(reason) => {
+                    let _ = tx.send(JobMessage::Event(Event::Failed { count: 0, reason }));
+                    let _ = tx.send(JobMessage::Finished(None));
+                    return;
+                }
+            }
             let mut usage = DriveUsage::default();
-            ai::run_indexed(&config, &items, &keep, &signal, scope, reuse, |event| {
+            #[cfg(feature = "automation")]
+            let mut trace = trace::Session::default();
+            ai::run_indexed(&config, &keep, &signal, scope, reuse, |event| {
+                #[cfg(feature = "automation")]
+                trace.observe(&event);
                 if let Event::Usage { input, output } = &event {
                     usage.input = usage.input.saturating_add(*input);
                     usage.output = usage.output.saturating_add(*output);
@@ -583,6 +627,10 @@ impl Browser {
                 }
             });
             usage.requests = config.meter.counts().0;
+            #[cfg(feature = "automation")]
+            if !signal.load(Ordering::Acquire) {
+                let _ = trace.publish();
+            }
             if usage.requests > 0
                 && let Some(disk) = disk
             {
@@ -600,11 +648,13 @@ impl Browser {
                     .timer(Duration::from_millis(50))
                     .await;
                 let mut events = Vec::new();
+                let mut indexed = None;
                 let mut finished = false;
                 let mut completed_usage = None;
                 while events.len() < 2048 {
                     match rx.try_recv() {
                         Ok(JobMessage::Event(e)) => events.push(e),
+                        Ok(JobMessage::Indexed(index)) => indexed = Some(index),
                         Ok(JobMessage::Finished(usage)) => {
                             completed_usage = usage;
                             finished = true;
@@ -618,12 +668,20 @@ impl Browser {
                         Err(mpsc::TryRecvError::Empty) => break,
                     }
                 }
-                if events.is_empty() && !finished {
+                if events.is_empty() && indexed.is_none() && !finished {
                     continue;
                 }
                 if this
                     .update(cx, |this, cx| {
                         let cancelled = stop.load(Ordering::Acquire);
+                        if !cancelled && let Some(index) = indexed {
+                            if !this.recognition_scan_pending(&root)
+                                && this.indexes.find_whole(&root).is_none()
+                            {
+                                this.indexes.remember(index);
+                            }
+                            this.ai.status = tr!("正在整理目录线索…").into();
+                        }
                         let mut updates = HashMap::new();
                         for e in events {
                             match e {
@@ -745,6 +803,18 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn browsing_a_nested_folder_keeps_the_drive_as_the_recognition_root() {
+        let root = Path::new(r"Q:\");
+        let folder = Path::new(r"Q:\Work\Project");
+        assert_eq!(drive_root(root), Some(root));
+        assert_eq!(drive_root(folder), Some(root));
+        assert_eq!(drive_root(Path::new(r"R:\Work")), Some(Path::new(r"R:\")));
+        for path in ["", r"Q:relative", r"\\server\share\Work"] {
+            assert_eq!(drive_root(Path::new(path)), None);
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn refreshing_a_child_cancels_only_overlapping_offline_reads() {
         let mut state = Recognition::default();

@@ -713,6 +713,5 @@ mod tests {
         assert_eq!(page.entries[0].advice, Advice::Protected);
         assert_eq!(page.purpose(0).unwrap().0, "Editor");
         assert!(page.manual_paths().any(|p| p == &path));
-        assert!(page.recognition_items(10).is_empty());
     }
 }

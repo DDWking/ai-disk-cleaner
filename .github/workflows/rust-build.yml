@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - 'rust-ui/**'
+      - 'testing/**'
       - '.github/workflows/rust-build.yml'
   pull_request:
     paths:
       - 'rust-ui/**'
+      - 'testing/**'
       - '.github/workflows/rust-build.yml'
 
 permissions:
@@ -67,13 +69,24 @@ jobs:
           }
           throw 'Windows SDK fxc.exe/rc.exe not found under Windows Kits 10; rust-ui/build.rs needs rc.exe.'
 
-      - name: Run rust-ui/check.ps1
+      - name: Run Test Center (includes rust-ui/check.ps1)
         shell: pwsh
         # Preflight rejects Windows short-name aliases in the default profile temp path.
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./rust-ui/check.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./testing/run.ps1 -CI
+
+      - name: Upload offline test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashao-huo-test-center
+          path: |
+            dist/test-center/index.html
+            dist/test-center/report.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload check transcript
         if: always()

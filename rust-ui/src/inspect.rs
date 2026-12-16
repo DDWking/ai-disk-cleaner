@@ -65,6 +65,7 @@ impl Browser {
                             conflict |= this.basket.remember_group(group.iter());
                         }
                         this.page.apply_duplicates(&groups, &this.keep);
+                        this.suggestions.apply(&mut this.page, &this.keep);
                         this.cursor = None;
                         this.locations.hovered = None;
                         if conflict {

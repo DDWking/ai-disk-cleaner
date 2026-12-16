@@ -533,6 +533,7 @@ impl Browser {
             }
             // A Shell error may still have changed part of the subtree.
             // Re-read affected branches even when final confirmation was lost.
+            self.suggestions.invalidate(&entry.path);
             self.ai.invalidate(&entry.path);
             self.indexes.changed(&entry.path);
             for page in &self.cache {

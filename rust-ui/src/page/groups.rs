@@ -1,6 +1,7 @@
 //! Result groups are only a table presentation. `visible` always contains real
 //! paths, so filtering, recognition, the basket and cleanup never see a header.
-use super::{Advice, Filter, Kind, Page, Sort, Status};
+use super::{Advice, Filter, Page, Sort, Status};
+use crate::model::{Entry, Kind};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -24,9 +25,213 @@ impl TableRow {
 
 #[derive(PartialEq, Eq, Hash)]
 enum Family<'a> {
+    Source(&'a Path, Use),
+    Scattered(Use),
     Copies(usize),
-    Cache(String),
+    Folder(String, &'a Path),
+    Fragments(&'a Path, crate::model::Kind),
     CodexGit(&'a Path),
+}
+
+const MIB: u64 = 1 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Use {
+    Yarn,
+    Uv,
+    Network,
+    Cache,
+    Logs,
+    Packages,
+    Components,
+    Other(Kind),
+}
+
+impl Use {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Yarn => crate::tr!("Yarn 包缓存"),
+            Self::Uv => crate::tr!("uv 包缓存"),
+            Self::Network => crate::tr!("应用网络缓存"),
+            Self::Cache => crate::tr!("应用缓存"),
+            Self::Logs => crate::tr!("程序运行日志"),
+            Self::Packages => crate::tr!("安装包与下载归档"),
+            Self::Components => crate::tr!("应用与运行组件"),
+            Self::Other(k) => k.label(),
+        }
+    }
+}
+
+// The real anchor is the key; a shortened location is only ever a caption.
+fn source(e: &Entry) -> (&Path, Use) {
+    let mut owner = e.path.parent().unwrap_or(&e.path);
+    let mut usage = match e.kind {
+        Kind::Cache => Use::Cache,
+        Kind::Installers => Use::Packages,
+        Kind::Apps | Kind::Dev if e.advice == Advice::Protected => Use::Components,
+        k => Use::Other(k),
+    };
+    for p in e.path.ancestors() {
+        let Some(parent) = p.parent() else { break };
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let prev = parent.file_name().unwrap_or_default();
+        if (name == "cache" && prev.eq_ignore_ascii_case("yarn"))
+            || (name == "yarn" && prev.eq_ignore_ascii_case(".cache"))
+        {
+            return (p, Use::Yarn);
+        }
+        if (name == "cache" && prev.eq_ignore_ascii_case("uv"))
+            || (name == "uv" && prev.eq_ignore_ascii_case(".cache"))
+        {
+            return (p, Use::Uv);
+        }
+        if ["local", "locallow", "roaming"]
+            .iter()
+            .any(|s| prev.eq_ignore_ascii_case(s))
+            && parent
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|s| s.eq_ignore_ascii_case("appdata"))
+            || [
+                "projects",
+                "program files",
+                "program files (x86)",
+                "programdata",
+                "extensions",
+                "plugins",
+            ]
+            .iter()
+            .any(|s| prev.eq_ignore_ascii_case(s))
+        {
+            owner = p;
+        }
+        match name.as_str() {
+            "shared dictionary" | "network" | "cache_data" | "http cache" | "httpcache"
+            | "service worker" | "cachestorage" => usage = Use::Network,
+            "log" | "logs" | "crashpad" | "crashdumps" => usage = Use::Logs,
+            "cache" | "caches" | "code cache" | "gpucache" | "dawncache" | "shadercache"
+            | ".cache" | "cacheddata"
+                if usage != Use::Network =>
+            {
+                usage = Use::Cache
+            }
+            _ => (),
+        }
+    }
+    (owner, usage)
+}
+
+fn family(e: &Entry) -> Option<Family<'_>> {
+    let (owner, usage) = source(e);
+    if matches!(
+        usage,
+        Use::Yarn | Use::Uv | Use::Network | Use::Logs | Use::Components
+    ) || Some(owner) != e.path.parent()
+    {
+        return Some(Family::Source(owner, usage));
+    }
+    if e.is_dir
+        && let Some(key) = directory_family(e)
+    {
+        return Some(key);
+    }
+    if e.size >= 500 * MIB
+        || e.size >= 50 * MIB && matches!(usage, Use::Other(Kind::Docs | Kind::Media | Kind::Games))
+    {
+        return None;
+    }
+    Some(Family::Source(owner, usage))
+}
+
+fn fragment(name: &str) -> bool {
+    !name.is_empty()
+        && (name.bytes().all(|c| c.is_ascii_digit())
+            || (name.len() <= 2 && name.bytes().all(|c| c.is_ascii_alphanumeric()))
+            || (name.len() >= 8 && name.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')))
+}
+
+// Use actual paths for membership. A display label, including a redacted one,
+// is never sufficiently precise to identify an application or a project.
+fn directory_family(e: &crate::model::Entry) -> Option<Family<'_>> {
+    let parent = e.path.parent()?;
+    let name = e.name.to_lowercase();
+    if fragment(&name) {
+        return parent
+            .file_name()
+            .map(|_| Family::Fragments(parent, e.kind));
+    }
+    if e.advice == Advice::Clean
+        && matches!(
+            name.as_str(),
+            "gpucache" | "__pycache__" | "code cache" | "shadercache" | "dawncache"
+        )
+    {
+        return Some(Family::Folder(name, Path::new("")));
+    }
+    // Fold a repeated leaf only across sibling partitions of one source.
+    let part = parent.file_name()?.to_str()?;
+    let scope = parent.parent()?;
+    let version = part.trim_start_matches(['v', 'V']);
+    let partition = fragment(part) && (part.len() > 2 || part.bytes().any(|b| b.is_ascii_digit()));
+    if scope.file_name().is_none()
+        || !(partition
+            || (version.contains('.')
+                && version
+                    .split('.')
+                    .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))))
+    {
+        return None;
+    }
+    Some(Family::Folder(name, scope))
+}
+
+fn safe_label(name: &str) -> bool {
+    !name.contains(['@', '/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+        && !name.to_ascii_lowercase().contains("wxid_")
+        && !name
+            .as_bytes()
+            .windows(5)
+            .any(|s| s.iter().all(u8::is_ascii_digit))
+}
+
+fn location(path: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for p in path.ancestors() {
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "users" | "accounts" | "profiles" | "wechat files" | "xwechat_files"
+                )
+            })
+        {
+            break;
+        }
+        if fragment(name) || !safe_label(name) {
+            continue;
+        }
+        parts.push(name);
+        if parts.len() == 2
+            || matches!(
+                name.to_ascii_lowercase().as_str(),
+                "appdata" | "downloads" | "documents" | "desktop"
+            )
+        {
+            break;
+        }
+    }
+    parts.reverse();
+    (!parts.is_empty()).then(|| parts.join(" › "))
 }
 
 fn codex_temp(dir: &Path) -> bool {
@@ -54,7 +259,10 @@ fn git_temp_parent(entry: &crate::model::Entry) -> Option<&Path> {
 #[derive(Default)]
 pub struct ResultGroup {
     pub copies: Option<CopyInfo>,
+    pub codex_git: bool,
     pub title: String,
+    pub context: Option<String>,
+    pub purpose: Option<String>,
     pub members: Vec<usize>,
     pub bytes: u64,
     pub latest: Option<SystemTime>,
@@ -175,24 +383,33 @@ impl Page {
         }
         None
     }
-    // For names that vary within a group, keep each real name in the first line.
-    pub fn grouped_name_is_shared(&self, i: usize) -> bool {
-        git_temp_parent(&self.entries[i]).is_none()
+    pub fn folder_location(&self, i: usize) -> Option<String> {
+        location(self.relative_parent(i)?)
+    }
+    fn common_purpose(&self, members: &[usize]) -> Option<String> {
+        let text = self.purpose(members[0])?.0.trim();
+        (!text.is_empty()
+            && safe_label(text)
+            && members
+                .iter()
+                .skip(1)
+                .all(|&i| self.purpose(i).is_some_and(|p| p.0.trim() == text)))
+        .then(|| text.to_owned())
     }
     pub(super) fn arrange_rows(&mut self) {
         self.layout.rows.clear();
         self.layout.groups.clear();
         self.layout.copy_locations.clear();
         let show_copies = self.filter.active(Filter::Advice(Advice::Suggested))
-            && self
+            && (self
                 .duplicates
                 .as_ref()
-                .is_some_and(|hits| !hits.is_empty());
-        let show_directories = (self.filter != Filter::All && self.entries.len() > self.direct)
-            || codex_temp(&self.path);
+                .is_some_and(|hits| !hits.is_empty())
+                || !self.rollup.copies.is_empty());
+        let show_directories = self.filter != Filter::All || codex_temp(&self.path);
         if self.status != Status::Ready
             || !self.query.trim().is_empty()
-            || self.visible.len() < 2
+            || self.visible.is_empty()
             || (!show_copies && !show_directories)
         {
             return;
@@ -200,58 +417,116 @@ impl Page {
         let mut buckets = HashMap::new();
         for &i in &self.visible {
             let e = &self.entries[i];
-            if !e.complete || e.advice == Advice::Protected {
+            if !e.complete || (e.advice == Advice::Protected && self.filter == Filter::All) {
                 continue;
             }
-            if !e.is_dir {
+            if !e.is_dir && self.is_duplicate(i) {
                 // A matching filename or length never constitutes a duplicate.
-                if show_copies && let Some(hit) = self.duplicates.as_ref().and_then(|m| m.get(&i)) {
+                if show_copies && let Some(hit) = self.duplicate(i) {
                     buckets
-                        .entry((
-                            Family::Copies(hit.group),
-                            Kind::Other,
-                            Advice::Suggested,
-                            "",
-                        ))
+                        .entry((Family::Copies(hit.group), Advice::Suggested))
                         .or_insert_with(Vec::new)
                         .push(i);
                 }
                 continue;
             }
-            let family = if let Some(parent) = git_temp_parent(e) {
+            let family = if e.is_dir
+                && let Some(parent) = git_temp_parent(e)
+            {
                 Family::CodexGit(parent)
-            } else if i >= self.direct && e.kind == Kind::Cache {
-                Family::Cache(e.name.to_ascii_lowercase())
+            } else if self.filter != Filter::All {
+                // This only groups names for browsing; it says nothing about
+                // the contents or whether any copy is redundant.
+                let Some(family) = family(e) else {
+                    continue;
+                };
+                family
             } else {
                 continue;
             };
-            let purpose = self.purpose(i).map_or(e.kind.label(), |(text, _)| text);
+            // A group header has one advice indicator. Never combine different
+            // actions; individual labels and paths remain available on expansion.
             buckets
-                .entry((family, e.kind, e.advice, purpose))
+                .entry((family, e.advice))
                 .or_insert_with(Vec::new)
                 .push(i);
         }
-        let mut children = HashSet::new();
+        // Preserve valuable sources, then pool small tails by purpose and risk.
+        // No threshold removes a member. Search always exposes the original rows.
+        let mut fallback = HashMap::new();
+        buckets.retain(|(key, advice), members| {
+            let usage = match key {
+                Family::Source(_, usage) => *usage,
+                Family::Fragments(..) | Family::Folder(..)
+                    if members.len() == 1 && self.entries[members[0]].size < MIB =>
+                {
+                    source(&self.entries[members[0]]).1
+                }
+                _ => return true,
+            };
+            let total = members
+                .iter()
+                .fold(0u64, |n, &i| n.saturating_add(self.entries[i].size));
+            if matches!(usage, Use::Yarn | Use::Uv) || (members.len() > 1 && total >= MIB) {
+                return true;
+            }
+            if total < 50 * MIB {
+                fallback
+                    .entry((Family::Scattered(usage), *advice))
+                    .or_insert_with(Vec::new)
+                    .append(members);
+                return false;
+            }
+            true
+        });
+        if !fallback.is_empty() {
+            let mut order = vec![0; self.entries.len()];
+            for (pos, &i) in self.visible.iter().enumerate() {
+                order[i] = pos;
+            }
+            for members in fallback.values_mut() {
+                members.sort_unstable_by_key(|&i| order[i]);
+            }
+            buckets.extend(fallback);
+        }
+        let mut grouped = HashSet::new();
         let mut groups = HashMap::new();
-        // Finish borrowing labels and paths before building display metadata.
+        // Release borrowed paths before building display metadata.
         let candidates: Vec<_> = buckets
             .into_iter()
             .filter_map(|((family, ..), members)| {
                 let copies = matches!(family, Family::Copies(_));
-                if copies {
-                    // A facet can hide a sibling. Do not show a misleading partial total.
-                    if members.len() < 2
-                        || self.duplicates.as_ref()?.get(&members[0])?.copies != members.len()
-                    {
-                        return None;
-                    }
-                } else if members.len() < 3 {
+                // A facet can hide a verified copy. Never present a partial set.
+                if (members.len() < 2
+                    && !(matches!(family, Family::Scattered(_) | Family::Source(..))
+                        && self.entries[members[0]].size < MIB))
+                    || (copies && self.duplicate(members[0])?.copies != members.len())
+                {
                     return None;
                 }
-                Some((copies, matches!(family, Family::CodexGit(_)), members))
+                let context = match &family {
+                    Family::Folder(_, scope) | Family::Fragments(scope, _) => location(scope),
+                    _ => None,
+                };
+                let aggregate = match family {
+                    Family::Source(scope, usage) => Some((
+                        location(scope).unwrap_or_else(|| usage.label().into()),
+                        usage,
+                    )),
+                    Family::Scattered(usage) => Some((crate::tr!("零散{}", usage.label()), usage)),
+                    _ => None,
+                };
+                Some((
+                    aggregate,
+                    copies,
+                    matches!(family, Family::CodexGit(_)),
+                    matches!(family, Family::Fragments(..)),
+                    context,
+                    members,
+                ))
             })
             .collect();
-        for (copies, git, members) in candidates {
+        for (aggregate, copies, git, fragments, context, members) in candidates {
             // The first path, unlike a scan index, is stable if the page has
             // to be reloaded from disk on the way back.
             let id = *members
@@ -260,8 +535,28 @@ impl Page {
                 .unwrap();
             let mut group = ResultGroup {
                 copies: copies.then(|| self.describe_copies(&members)),
-                title: if git {
+                codex_git: git,
+                purpose: if let Some((_, usage)) = &aggregate {
+                    Some(usage.label().into())
+                } else if git || copies {
+                    None
+                } else {
+                    self.common_purpose(&members)
+                },
+                context,
+                title: if let Some((title, _)) = aggregate {
+                    title
+                } else if git {
                     crate::tr!("Codex Git 临时目录").into()
+                } else if fragments {
+                    if members
+                        .iter()
+                        .all(|&i| self.entries[i].name.bytes().all(|c| c.is_ascii_digit()))
+                    {
+                        crate::tr!("数字编号目录").into()
+                    } else {
+                        crate::tr!("短码与编号目录").into()
+                    }
                 } else {
                     self.entries[id].name.clone()
                 },
@@ -273,55 +568,42 @@ impl Page {
                 let e = &self.entries[i];
                 group.bytes = group.bytes.saturating_add(e.size);
                 group.latest = group.latest.max(e.modified);
-                if i != id {
-                    children.insert(i);
-                }
+                grouped.insert(i);
             }
             groups.insert(id, group);
         }
         if groups.is_empty() {
             return;
         }
-        let mut top: Vec<_> = self
-            .visible
-            .iter()
-            .copied()
-            .filter(|i| !children.contains(i))
-            .collect();
-        if self.sort == Sort::Name {
-            top.sort_by(|&i, &j| {
-                let name = |n: usize| groups.get(&n).map_or(&self.entries[n].name, |g| &g.title);
-                let cmp = name(i).cmp(name(j));
-                if self.ascending { cmp } else { cmp.reverse() }
-            });
-        } else if matches!(self.sort, Sort::Size | Sort::Date) {
-            top.sort_by(|&i, &j| {
-                let value = |n: usize| {
-                    let e = &self.entries[n];
-                    groups
-                        .get(&n)
-                        .map_or((e.size, e.modified), |g| (g.bytes, g.latest))
-                };
-                let (a, b) = (value(i), value(j));
-                let cmp = if self.sort == Sort::Size {
-                    a.0.cmp(&b.0)
-                } else {
-                    a.1.cmp(&b.1)
-                };
-                (if self.ascending { cmp } else { cmp.reverse() })
-                    .then_with(|| self.entries[i].name.cmp(&self.entries[j].name))
-            });
-        }
-        for i in top {
-            if let Some(group) = groups.get(&i) {
-                self.layout.rows.push(TableRow::Group(i));
-                if group.expanded {
-                    self.layout
-                        .rows
-                        .extend(group.members.iter().copied().map(TableRow::Child));
-                }
-            } else {
-                self.layout.rows.push(TableRow::Entry(i));
+        // Only headers need a new sort. The real entries are already ordered
+        // for the chosen column, both within each group and in the loose block.
+        let mut headers: Vec<_> = groups.keys().copied().collect();
+        headers.sort_unstable_by(|&i, &j| {
+            let (a, b) = (&groups[&i], &groups[&j]);
+            let cmp = match self.sort {
+                Sort::Name => a.title.cmp(&b.title),
+                Sort::Size => a.bytes.cmp(&b.bytes),
+                Sort::Date => a.latest.cmp(&b.latest),
+                Sort::Kind => self.entries[i].kind.cmp(&self.entries[j].kind),
+            };
+            (if self.ascending { cmp } else { cmp.reverse() })
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| self.entries[i].path.cmp(&self.entries[j].path))
+        });
+        self.layout.rows.extend(
+            self.visible
+                .iter()
+                .copied()
+                .filter(|i| !grouped.contains(i))
+                .map(TableRow::Entry),
+        );
+        for id in headers {
+            let group = &groups[&id];
+            self.layout.rows.push(TableRow::Group(id));
+            if group.expanded {
+                self.layout
+                    .rows
+                    .extend(group.members.iter().copied().map(TableRow::Child));
             }
         }
         self.layout.groups = groups;
@@ -331,7 +613,12 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{basket::Basket, keep::KeepList, model::Entry, scan::Update};
+    use crate::{
+        basket::Basket,
+        keep::KeepList,
+        model::{Entry, Kind},
+        scan::Update,
+    };
     use std::time::{Duration, UNIX_EPOCH};
     fn example() -> Page {
         let mut page = Page::new(PathBuf::from("Q:/"));
@@ -377,6 +664,48 @@ mod tests {
         page
     }
     #[test]
+    fn singles_precede_groups_in_both_directions_and_children_follow_their_header() {
+        use TableRow::{Child, Entry, Group};
+        let mut page = example();
+        for (name, size) in [("Editor", 10240 * MIB), ("Player", 80 * MIB)] {
+            let mut item = page.entries[1].clone();
+            item.name = name.into();
+            item.path = page.entries[0].path.join(name);
+            item.size = size;
+            page.entries.push(item);
+        }
+        page.ordered_by = None;
+        page.rebuild();
+        assert_eq!(page.layout.rows, [Entry(5), Entry(6), Group(1), Group(4)]);
+        assert!(page.toggle_group(2));
+        assert_eq!(
+            page.layout.rows,
+            [
+                Entry(5),
+                Entry(6),
+                Group(1),
+                Child(2),
+                Child(1),
+                Child(3),
+                Group(4)
+            ]
+        );
+        page.ascending = true;
+        page.rebuild();
+        assert_eq!(
+            page.layout.rows,
+            [
+                Entry(6),
+                Entry(5),
+                Group(4),
+                Group(1),
+                Child(3),
+                Child(1),
+                Child(2)
+            ]
+        );
+    }
+    #[test]
     fn collapsed_group_preserves_real_candidates_and_selection_through_search_and_sort() {
         let mut page = example();
         let keep = KeepList::default();
@@ -387,7 +716,7 @@ mod tests {
         };
         assert_eq!(page.result_group(id).unwrap().bytes, 60);
         assert_eq!(page.totals[&page.filter], 100);
-        assert_eq!(page.recognition_items(10).len(), 4);
+        assert_eq!(page.visible.len(), 4);
         assert!(page.toggle_group(0));
         assert!(basket.is_empty());
         assert_eq!(page.row_count(), 5);
@@ -406,29 +735,238 @@ mod tests {
         assert!(page.toggle_group(0));
         page.ascending = true;
         page.rebuild();
+        assert_eq!(page.row_at(0), Some(TableRow::Group(4)));
         assert_eq!(page.row_at(1), Some(TableRow::Group(id)));
         assert_eq!(page.row_at(2), Some(TableRow::Child(3)));
         page.sort = Sort::Date;
         page.ascending = false;
         page.rebuild();
-        assert_eq!(page.row_at(0), Some(TableRow::Entry(4)));
+        assert_eq!(page.row_at(0), Some(TableRow::Group(4)));
         assert_eq!(page.row_at(1), Some(TableRow::Group(id)));
+        assert_eq!(page.row_at(2), Some(TableRow::Child(2)));
         assert_eq!(page.row_count(), 5);
     }
     #[test]
-    fn grouping_respects_purpose_protection_and_completed_measurements() {
+    fn tool_caches_fold_across_labels_and_case_with_scattered_cache_sorted_by_total() {
+        let mut page = example();
+        let rows = [
+            ("one/__pycache__", 6),
+            ("two/__PyCache__", 3),
+            ("three/ShaderCache", 100),
+        ]
+        .into_iter()
+        .map(|(relative, size)| {
+            let path = PathBuf::from("Q:/Studio").join(relative);
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (
+                Entry {
+                    name,
+                    path,
+                    size,
+                    modified: Some(UNIX_EPOCH + Duration::from_secs(size)),
+                    ..page.entries[1].clone()
+                },
+                Default::default(),
+            )
+        })
+        .collect();
+        page.apply(Update::Insights(rows));
+        page.apply(Update::Done);
+        assert_eq!(page.entries[5].kind, Kind::Dev);
+        page.entries[6].kind = Kind::Cache;
+        page.identified(page.entries[6].path.clone(), "Python 模块缓存".into());
+        page.finish_batch();
+        assert_eq!(page.group_count(), 3);
+        assert_eq!(page.result_group(4).unwrap().bytes, 140);
+        assert_eq!(page.result_group(5).unwrap().bytes, 9);
+        assert_eq!(page.totals[&page.filter], 209);
+        assert_eq!(
+            page.layout.rows,
+            [TableRow::Group(4), TableRow::Group(1), TableRow::Group(5),]
+        );
+        page.ascending = true;
+        page.rebuild();
+        assert_eq!(
+            page.layout.rows,
+            [TableRow::Group(5), TableRow::Group(1), TableRow::Group(4)]
+        );
+        assert!(page.toggle_group(0));
+        assert_eq!(page.row_at(1), Some(TableRow::Child(6)));
+        assert_eq!(page.row_at(3), Some(TableRow::Group(1)));
+        for sort in [Sort::Kind, Sort::Name, Sort::Date] {
+            page.sort = sort;
+            page.rebuild();
+            assert!(matches!(page.row_at(0), Some(TableRow::Group(_))));
+            assert!(
+                page.layout
+                    .rows
+                    .iter()
+                    .all(|row| !matches!(row, TableRow::Entry(_)))
+            );
+            assert_eq!(page.row_count(), 5);
+        }
+        page.query = "__pycache__".into();
+        page.rebuild();
+        assert_eq!((page.group_count(), page.row_count()), (0, 2));
+    }
+
+    #[test]
+    fn suggested_shards_stay_under_their_source_and_reveal_real_names() {
+        let mut page = example();
+        for (i, part) in [
+            "Editor/4f",
+            "Editor/b",
+            "Player/4f",
+            "Player/c",
+            "Editor/assets",
+            "Player/assets",
+            "Editor/30",
+            "Player/12",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = page.entries[0].path.join(part);
+            page.entries.push(Entry {
+                name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                path,
+                advice: Advice::Suggested,
+                kind: Kind::Other,
+                size: 10,
+                ..page.entries[1].clone()
+            });
+            if i == 6 {
+                page.entries[11].advice = Advice::Protected;
+            }
+            if i == 7 {
+                page.entries[12].complete = false;
+            }
+        }
+        page.filter = Filter::Advice(Advice::Suggested);
+        page.ordered_by = None;
+        page.rebuild();
+        assert_eq!(page.group_count(), 3);
+        for (id, source) in [(5, "Editor"), (7, "Player")] {
+            let group = page.result_group(id).unwrap();
+            assert_eq!(group.bytes, 20);
+            assert_eq!(group.members.len(), 2);
+            assert!(group.context.as_ref().unwrap().ends_with(source));
+            assert_eq!(group.title, crate::tr!("短码与编号目录"));
+            assert!(group.copies.is_none());
+            let pos = page.visible.iter().position(|&i| i == id).unwrap();
+            let row = page.reveal_row(pos).unwrap();
+            assert_eq!(page.row_at(row), Some(TableRow::Child(id)));
+        }
+        assert_eq!(page.result_group(9).unwrap().members.len(), 2);
+        assert!(page.result_group(9).unwrap().members.contains(&10));
+        assert_eq!(
+            location(Path::new("Q:/Users/PrivateName/Editor")).as_deref(),
+            Some("Editor")
+        );
+        assert_eq!(
+            location(Path::new("Q:/Editor/wxid_example/123456789/messages")).as_deref(),
+            Some("Editor › messages")
+        );
+    }
+
+    #[test]
+    fn ordinary_suggestions_fold_by_partition_without_claiming_duplicate_content() {
+        let mut page = example();
+        let rows = [
+            ("01/refs", 8),
+            ("02/REFS", 16),
+            ("03/refs", 32),
+            ("01/2010-2024考研英语解析", 55),
+            ("02/2010-2024考研英语解析", 20),
+        ]
+        .into_iter()
+        .map(|(relative, size)| {
+            let path = page.entries[0].path.join(relative);
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (
+                Entry {
+                    name,
+                    path,
+                    size,
+                    ..page.entries[1].clone()
+                },
+                Default::default(),
+            )
+        })
+        .collect();
+        page.apply(Update::Insights(rows));
+        page.apply(Update::Done);
+        for (i, kind) in [
+            (5, Kind::Media),
+            (6, Kind::Docs),
+            (7, Kind::Other),
+            (8, Kind::Docs),
+            (9, Kind::Docs),
+        ] {
+            page.decided(
+                page.entries[i].path.clone(),
+                crate::ai::Decision {
+                    purpose: if i >= 8 {
+                        "考研英语真题".into()
+                    } else {
+                        format!("资料 {i}")
+                    },
+                    kind: Some(kind),
+                    advice: Some(if i == 7 {
+                        Advice::Review
+                    } else {
+                        Advice::Suggested
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        page.filter = Filter::Advice(Advice::Suggested);
+        page.finish_batch();
+        assert_eq!(page.layout.rows, [TableRow::Group(8), TableRow::Group(5)]);
+        let refs = page.result_group(5).unwrap();
+        assert_eq!(refs.purpose, None);
+        assert_eq!(
+            page.result_group(8).unwrap().purpose.as_deref(),
+            Some("考研英语真题")
+        );
+        assert_eq!(refs.members, [6, 5]);
+        assert_eq!(refs.bytes, 24);
+        assert!(refs.copies.is_none());
+        assert_eq!(page.totals[&page.filter], 99);
+        assert!(page.toggle_group(1));
+        assert_eq!(page.row_at(2), Some(TableRow::Child(6)));
+        assert_eq!(page.purpose(6).unwrap().0, "资料 6");
+        assert_eq!(page.relative_parent(6), Some(Path::new("Studio/02")));
+        page.query = "refs".into();
+        page.rebuild();
+        assert_eq!((page.group_count(), page.row_count()), (0, 2));
+    }
+
+    #[test]
+    fn grouping_keeps_individual_labels_and_excludes_locked_or_incomplete_items() {
         let mut page = example();
         page.filter = Filter::Kind(Kind::Cache);
+        page.entries[1].advice = Advice::Suggested;
+        page.rebuild();
+        assert_eq!(page.result_group(2).unwrap().members, [2, 3]);
+        assert_eq!(page.result_group(1).unwrap().members, [1]);
         page.entries[1].advice = Advice::Protected;
         page.rebuild();
-        assert_eq!(page.group_count(), 0);
+        assert_eq!(page.result_group(2).unwrap().members, [2, 3]);
+        page.entries[2].complete = false;
+        page.rebuild();
+        assert!(page.layout.rows.contains(&TableRow::Entry(2)));
+        assert!(
+            page.layout
+                .groups
+                .values()
+                .all(|group| group.members.iter().all(|&i| page.entries[i].complete))
+        );
         page.entries[1].advice = Advice::Clean;
-        page.entries[1].complete = false;
+        page.entries[2].complete = true;
         page.rebuild();
-        assert_eq!(page.group_count(), 0);
-        page.entries[1].complete = true;
-        page.rebuild();
-        assert_eq!(page.group_count(), 1);
+        assert_eq!(page.group_count(), 2);
         page.imported.insert(
             page.entries[1].path.clone(),
             crate::legacy::Label {
@@ -437,7 +975,8 @@ mod tests {
             },
         );
         page.rebuild();
-        assert_eq!(page.group_count(), 0);
+        assert_eq!(page.result_group(1).unwrap().members, [2, 1, 3]);
+        assert_eq!(page.purpose(1).unwrap().0, "不同的自定义用途");
         page.filter = Filter::All;
         page.rebuild();
         assert_eq!(page.row_count(), 1);
@@ -474,17 +1013,17 @@ mod tests {
         let mut page = temp_page("Q:/workspace/.codex/.tmp");
         assert_eq!(page.visible, [3, 1, 0, 2, 4]);
         assert_eq!(page.row_count(), 3);
-        assert_eq!(page.row_at(0), Some(TableRow::Group(0)));
+        assert_eq!(page.row_at(2), Some(TableRow::Group(0)));
         assert_eq!(page.result_group(0).unwrap().bytes, 60);
         assert_eq!(page.totals[&Filter::All], 96);
-        assert_eq!(page.reveal_row(0), Some(1));
-        assert_eq!(page.reveal_row(4), Some(2));
+        assert_eq!(page.reveal_row(0), Some(0));
+        assert_eq!(page.reveal_row(4), Some(1));
         assert_eq!(page.row_count(), 3);
-        assert_eq!(page.reveal_row(3), Some(3));
-        assert_eq!(page.row_at(3), Some(TableRow::Child(2)));
-        assert_eq!(page.reveal_row(1), Some(1));
-        assert_eq!(page.row_at(1), Some(TableRow::Child(1)));
-        assert_eq!(page.reveal_row(4), Some(5));
+        assert_eq!(page.reveal_row(3), Some(5));
+        assert_eq!(page.row_at(5), Some(TableRow::Child(2)));
+        assert_eq!(page.reveal_row(1), Some(3));
+        assert_eq!(page.row_at(3), Some(TableRow::Child(1)));
+        assert_eq!(page.reveal_row(4), Some(1));
         page.query = "27EFJQ".into();
         page.rebuild();
         assert_eq!(page.row_count(), 1);
@@ -492,16 +1031,18 @@ mod tests {
         page.query.clear();
         page.filter = Filter::Advice(Advice::Clean);
         page.rebuild();
-        assert_eq!(page.group_count(), 1);
+        assert_eq!(page.group_count(), 2);
         page.entries[1].advice = Advice::Protected;
         page.filter = Filter::All;
         page.rebuild();
-        assert_eq!(page.row_count(), 5);
+        assert_eq!(page.result_group(0).unwrap().members, [0, 2]);
+        assert_eq!(page.row_count(), 6);
+        assert!(page.layout.rows.contains(&TableRow::Entry(1)));
     }
     #[test]
     fn restore_view_after_revisit_or_eviction_uses_paths_not_old_indices() {
         let mut page = temp_page("Q:/workspace/.codex/.tmp");
-        assert!(page.toggle_group(0));
+        assert!(page.toggle_group(2));
         page.filter = Filter::Advice(Advice::Clean);
         page.sort = Sort::Name;
         page.ascending = true;
@@ -520,8 +1061,8 @@ mod tests {
         assert_eq!(restored.sort, Sort::Name);
         assert!(restored.ascending);
         assert_eq!(restored.offset, -76.0);
-        assert_eq!(restored.row_count(), 6);
-        assert_eq!(restored.row_at(1), Some(TableRow::Child(4)));
+        assert_eq!(restored.row_count(), 5);
+        assert!(restored.layout.rows.contains(&TableRow::Child(4)));
         restored.restore_view(search);
         assert_eq!(restored.query, "27EFJQ");
         assert_eq!(restored.offset, -12.0);

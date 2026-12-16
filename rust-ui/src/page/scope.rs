@@ -4,12 +4,70 @@ use super::*;
 use crate::basket::Basket;
 use std::path::Path;
 
+#[derive(Default)]
+pub(super) struct Inside {
+    clean: u64,
+    suggested: u64,
+    mixed: bool,
+}
+
 impl Page {
     pub fn direct_count(&self) -> usize {
         self.direct
     }
     pub fn clean_inside(&self, i: usize) -> u64 {
-        self.clean_inside.get(&i).copied().unwrap_or_default()
+        self.inside.get(&i).map_or(0, |s| s.clean)
+    }
+    pub fn suggested_inside(&self, i: usize) -> u64 {
+        self.inside.get(&i).map_or(0, |s| s.suggested)
+    }
+    pub fn mixed_folder(&self, i: usize) -> bool {
+        self.inside.get(&i).is_some_and(|s| s.mixed)
+    }
+    // The folder remains locked for selection, recognition and cleanup. Only
+    // its individual findings have an advice facet; the folder is for browsing.
+    fn display_advice(&self, i: usize) -> Option<Advice> {
+        let advice = self.entries[i].advice;
+        (advice != Advice::Protected || !self.mixed_folder(i)).then_some(advice)
+    }
+    pub fn advice_label(&self, i: usize) -> &'static str {
+        self.display_advice(i)
+            .map_or_else(|| tr!("仅处理子项"), Advice::label)
+    }
+    fn summarize_inside(&mut self) {
+        self.inside.clear();
+        // Aggregate before filtering or sorting: hiding a sibling must not turn
+        // a mixed folder back into a protected result. Each advice counts only
+        // the outermost complete finding on a branch, never the folder total.
+        for (&i, &parent) in &self.parents {
+            let e = &self.entries[i];
+            if !e.complete || e.size == 0 || !matches!(e.advice, Advice::Clean | Advice::Suggested)
+            {
+                continue;
+            }
+            let mut ancestor = Some(parent);
+            while let Some(p) = ancestor {
+                let folder = &self.entries[p];
+                if folder.advice == e.advice && folder.complete && folder.size > 0 {
+                    break;
+                }
+                let summary = self.inside.entry(p).or_default();
+                let bytes = if e.advice == Advice::Clean {
+                    &mut summary.clean
+                } else {
+                    &mut summary.suggested
+                };
+                *bytes = bytes.saturating_add(e.size);
+                ancestor = self.parents.get(&p).copied();
+            }
+        }
+        // An explicitly kept subtree has no eligible children. A kept sibling
+        // can still lock its parent; preserve intrinsically protected paths.
+        for (&i, summary) in &mut self.inside {
+            let e = &self.entries[i];
+            summary.mixed =
+                e.advice == Advice::Protected && model::analyze(e).1 != Advice::Protected;
+        }
     }
     pub fn decision(&self, i: usize) -> Option<&Decision> {
         let e = self.entries.get(i)?;
@@ -20,6 +78,9 @@ impl Page {
     }
     pub(super) fn local(&self, i: usize) -> (Kind, Advice, &'static str) {
         let e = &self.entries[i];
+        if self.stats.inside_application {
+            return model::component();
+        }
         let (kind, advice, reason) = match self.facts.get(&i) {
             Some(facts) => insight::classify(e, facts),
             None => model::analyze(e),
@@ -68,7 +129,7 @@ impl Page {
             }
         }
     }
-    fn index_parents(&mut self) {
+    pub(super) fn index_parents(&mut self) {
         self.parents.clear();
         if self.entries.len() == self.direct {
             return;
@@ -98,13 +159,28 @@ impl Page {
             }
         }
     }
-    fn register(&mut self, lookup: &mut HashMap<PathBuf, usize>, e: Entry) -> Option<usize> {
+    pub(super) fn register(
+        &mut self,
+        lookup: &mut HashMap<PathBuf, usize>,
+        e: Entry,
+    ) -> Option<usize> {
         if let Some(&i) = lookup.get(&e.path) {
             return (self.entries[i].is_dir == e.is_dir).then_some(i);
         }
+        if self.stats.inside_application {
+            return None;
+        }
         let mut relative = e.path.strip_prefix(&self.path).ok()?.iter();
         let top = self.path.join(relative.next()?);
-        let parent = &self.entries[*lookup.get(&top)?];
+        let top_index = *lookup.get(&top)?;
+        if self
+            .facts
+            .get(&top_index)
+            .is_some_and(|f| f.application(&top))
+        {
+            return None;
+        }
+        let parent = &self.entries[top_index];
         if !parent.is_dir || relative.next().is_none() || e.size > parent.size {
             return None;
         }
@@ -124,7 +200,6 @@ impl Page {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.is_dir)
             .map(|(i, e)| (e.path.clone(), i))
             .collect();
         for (e, facts) in rows {
@@ -150,9 +225,7 @@ impl Page {
         self.duplicates.is_some()
     }
     pub fn is_duplicate(&self, i: usize) -> bool {
-        self.duplicates
-            .as_ref()
-            .is_some_and(|hits| hits.contains_key(&i))
+        self.duplicate(i).is_some()
     }
     pub(super) fn clear_duplicates(&mut self) {
         let Some(hits) = self.duplicates.take() else {
@@ -172,9 +245,10 @@ impl Page {
         if self.status != Status::Ready || self.sample() {
             return;
         }
+        self.clear_shared();
         self.clear_duplicates();
         let mut hits = HashMap::new();
-        if !groups.is_empty() {
+        if !self.stats.inside_application && !groups.is_empty() {
             let mut lookup: HashMap<_, _> = self
                 .entries
                 .iter()
@@ -222,7 +296,12 @@ impl Page {
                     components.next().is_some()
                         && lookup.get(&self.path.join(top)).is_some_and(|&i| {
                             let parent = &self.entries[i];
-                            parent.is_dir && file.size <= parent.size
+                            parent.is_dir
+                                && file.size <= parent.size
+                                && !self
+                                    .facts
+                                    .get(&i)
+                                    .is_some_and(|f| f.application(&parent.path))
                         })
                 });
                 if !eligible {
@@ -258,7 +337,7 @@ impl Page {
         hit(&e.name)
             || hit(&e.path.to_string_lossy())
             || hit(e.kind.label())
-            || hit(e.advice.label())
+            || hit(self.advice_label(i))
             || self.purpose(i).is_some_and(|(text, _)| hit(text))
             || self
                 .decision(i)
@@ -272,7 +351,7 @@ impl Page {
     }
     pub(super) fn project(&mut self) {
         self.totals.clear();
-        self.clean_inside.clear();
+        self.summarize_inside();
         self.visible.clear();
         let query = self.query.trim().to_lowercase();
         let search = !query.is_empty();
@@ -289,39 +368,31 @@ impl Page {
             Filter::Kind(k) => (None, Some(k)),
             Filter::Both(a, k) => (Some(a), Some(k)),
         };
-        let mut disk = 0u64;
+        let mut disk = self.stats.hidden_file_bytes;
         for &i in &self.order {
             let e = &self.entries[i];
             if i < self.direct {
                 disk = disk.saturating_add(e.size);
-            }
-            if e.advice == Advice::Clean && e.complete && i >= self.direct {
-                let mut child = i;
-                while let Some(&parent) = self.parents.get(&child) {
-                    if self.entries[parent].advice == Advice::Clean {
-                        break;
-                    }
-                    let n = self.clean_inside.entry(parent).or_default();
-                    *n = n.saturating_add(e.size);
-                    child = parent;
-                }
             }
             if search && !matches[i] {
                 continue;
             }
             let covered = |filter: Filter| {
                 i >= self.direct
-                    && self
-                        .ancestors(i)
-                        .any(|p| (!search || matches[p]) && filter.matches(&self.entries[p]))
+                    && self.ancestors(i).any(|p| {
+                        (!search || matches[p])
+                            && filter.matches(self.entries[p].kind, self.display_advice(p))
+                    })
             };
-            let advice_ok = advice.is_none_or(|a| a == e.advice);
+            let displayed = self.display_advice(i);
+            let advice_ok = advice.is_none() || advice == displayed;
             let kind_ok = kind.is_none_or(|k| k == e.kind);
             // Facet amounts answer "what would this tab show with the other facet held?"
             let a = Filter::Advice(e.advice);
             let k = Filter::Kind(e.kind);
             let both = Filter::Both(e.advice, e.kind);
-            let count_a = kind_ok && !covered(if kind.is_some() { both } else { a });
+            let count_a =
+                displayed.is_some() && kind_ok && !covered(if kind.is_some() { both } else { a });
             let count_k = advice_ok && !covered(if advice.is_some() { both } else { k });
             if advice_ok
                 && kind_ok
@@ -553,6 +624,80 @@ mod tests {
         p.finish_batch();
         assert_eq!(p.entries[0].advice, Advice::Protected);
         assert_eq!(p.clean_inside(0), 30);
+    }
+    #[test]
+    fn mixed_folders_show_real_children_without_unlocking_or_counting_the_parent() {
+        let mut p = workspace();
+        let guard = folder("Q:/Studio/.git", 7);
+        let downloads = folder("Q:/Studio/Downloads", 24);
+        p.apply(Update::Insights(vec![
+            (guard, Facts::default()),
+            (downloads, Facts::default()),
+            (folder("Q:/Studio/Downloads/backup", 8), Facts::default()),
+        ]));
+        p.finish_batch();
+        let protected = Filter::Advice(Advice::Protected);
+        let suggested = Filter::Advice(Advice::Suggested);
+        let clean = Filter::Advice(Advice::Clean);
+        assert_eq!(p.visible, [0, 1]);
+        assert!(p.mixed_folder(0));
+        assert_eq!(p.entries[0].advice, Advice::Protected);
+        assert_eq!(p.clean_inside(0), 30);
+        assert_eq!(p.suggested_inside(0), 24);
+        assert_eq!(p.totals[&protected], 7);
+        assert_eq!(p.totals[&suggested], 24);
+        assert_eq!(p.totals[&clean], 43);
+        assert_eq!(p.totals[&Filter::All], 150);
+        let mut basket = Basket::default();
+        basket.toggle(&p.entries[0], &KeepList::default());
+        assert!(basket.is_empty());
+        p.filter = protected;
+        p.rebuild();
+        assert_eq!(p.visible, [5]);
+        p.filter = protected.toggle(Filter::Kind(p.entries[5].kind));
+        p.query = "studio".into();
+        p.rebuild();
+        assert_eq!(p.visible, [5]);
+        assert_eq!(p.totals[&protected], 7);
+        p.filter = suggested;
+        p.rebuild();
+        assert_eq!(p.visible, [6]);
+        p.query = "backup".into();
+        p.rebuild();
+        assert_eq!(p.visible, [7]);
+        assert_eq!(p.totals[&suggested], 8);
+        assert_eq!(p.suggested_inside(0), 24);
+    }
+    #[test]
+    fn protected_system_and_explicitly_kept_folders_stay_in_protection() {
+        let mut p = workspace();
+        let config = std::env::temp_dir().join(format!("mixed-keep-{}.json", std::process::id()));
+        let contents = serde_json::json!([
+            {"Path": "Q:/Studio"},
+            {"Path": "Q:/Other/personal"}
+        ]);
+        std::fs::write(&config, contents.to_string()).unwrap();
+        let keep = KeepList::open(config.clone()).unwrap();
+        std::fs::remove_file(config).unwrap();
+        p.filter = Filter::Advice(Advice::Protected);
+        p.refresh_protection(&keep);
+        assert_eq!(p.visible, [0]);
+        assert_eq!(p.clean_inside(0), 0);
+        assert!(p.mixed_folder(1));
+        assert_eq!(p.clean_inside(1), 13);
+        assert_eq!(p.totals[&p.filter], 100);
+        p.refresh_protection(&KeepList::default());
+        assert!(!p.mixed_folder(1));
+        assert!(p.visible.is_empty());
+        p.apply(Update::Listed(vec![folder("Q:/Users", 50)]));
+        p.apply(Update::Insights(vec![(
+            folder("Q:/Users/Example/GPUCache", 12),
+            Facts::default(),
+        )]));
+        p.apply(Update::Done);
+        assert_eq!(p.visible, [0]);
+        assert!(!p.mixed_folder(0));
+        assert_eq!(p.clean_inside(0), 12);
     }
     #[test]
     fn decisions_reproject_both_facets_and_search_but_never_grant_clean() {

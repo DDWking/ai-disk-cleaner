@@ -199,7 +199,7 @@ fn sample_scoped(
             let lower = name.to_ascii_lowercase();
             if matches!(
                 lower.as_str(),
-                "node_modules" | ".venv" | "conda-meta" | "steamapps" | "projectsettings"
+                "node_modules" | ".venv" | "venv" | "conda-meta" | "steamapps" | "projectsettings"
             ) {
                 markers.insert(lower);
             } else if dirs.len() < DIR_LIMIT {

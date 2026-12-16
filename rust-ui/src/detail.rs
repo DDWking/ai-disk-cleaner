@@ -144,11 +144,7 @@ pub fn largest(root: &Path, index: Option<&Index>, stop: &AtomicBool) -> io::Res
             continue;
         }
         let path = child.path();
-        if !meta.is_dir()
-            && path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")
-            })
-        {
+        if meta.is_file() && crate::model::hidden_file(&path) {
             continue;
         }
         let (size, complete) = if meta.is_dir() {
@@ -196,13 +192,13 @@ mod tests {
     use crate::index::Total;
     use std::fs;
     #[test]
-    fn indexed_directories_compete_with_files_but_binaries_are_not_individual_rows() {
+    fn indexed_directories_compete_with_files_but_hidden_files_are_not_individual_rows() {
         let root = std::env::temp_dir().join(format!("detail-index-{}", std::process::id()));
-        let dir = root.join("project");
+        let dir = root.join("project.tmp");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("core.dll"), [0; 100]).unwrap();
         let mut index = Index::new(&root);
-        let id = index.insert(0, "project".into()).unwrap();
+        let id = index.insert(0, "project.tmp".into()).unwrap();
         index.set(
             id,
             Total {
@@ -213,7 +209,15 @@ mod tests {
         for n in 1..=30 {
             fs::write(root.join(format!("file-{n}.txt")), vec![0; n]).unwrap();
         }
-        for name in ["hidden.DlL", "tool.EXE"] {
+        let hidden = [
+            "hidden.DlL",
+            "tool.EXE",
+            "pagefile.SYS",
+            "DumpStack.log.TmP",
+            "work.temp",
+            "trace.LoG",
+        ];
+        for name in hidden {
             fs::write(root.join(name), [0; 200]).unwrap();
         }
         let stop = AtomicBool::new(false);
@@ -238,7 +242,7 @@ mod tests {
             largest(&root, None, &stop).unwrap_err().kind(),
             io::ErrorKind::Interrupted
         );
-        for name in ["hidden.DlL", "tool.EXE"] {
+        for name in hidden {
             fs::remove_file(root.join(name)).unwrap();
         }
         for n in 1..=30 {

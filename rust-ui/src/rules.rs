@@ -9,6 +9,49 @@ use std::{
 type ResultRow = (Kind, Advice, &'static str);
 const MIB: u64 = 1024 * 1024;
 
+// These managers install executable plugins under cache-like paths. Never
+// infer an installation from an isolated "plugins" or "cache" directory.
+pub(crate) fn plugin_tree(path: &Path) -> bool {
+    path.ancestors().any(|p| {
+        let Some(name) = p.file_name() else {
+            return false;
+        };
+        if name.eq_ignore_ascii_case(".codex-plugin") || name.eq_ignore_ascii_case(".claude-plugin")
+        {
+            return true;
+        }
+        let is_plugins = name.eq_ignore_ascii_case("plugins");
+        let is_extensions = name.eq_ignore_ascii_case("extensions");
+        let is_skills = name.eq_ignore_ascii_case("skills");
+        if !is_plugins && !is_extensions && !is_skills {
+            return false;
+        }
+        let Some(parent) = p.parent().and_then(Path::file_name) else {
+            return false;
+        };
+        match parent
+            .to_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            ".codex" | ".claude" => is_plugins || is_skills,
+            ".agents" => is_skills,
+            ".vscode" | ".vscode-insiders" | ".cursor" | ".windsurf" | ".vscode-server" => {
+                is_extensions
+            }
+            _ => false,
+        }
+    })
+}
+
+pub(crate) fn download_marker(ext: &str) -> bool {
+    matches!(
+        ext,
+        "crdownload" | "qkdownloading" | "part" | "bc!" | "aria2" | "xltd"
+    )
+}
+
 // Match complete components. A path like `npm-cache-old` is not an npm cache.
 fn signature(path: &str, kind: Kind) -> Option<ResultRow> {
     let mut prev = "";
@@ -187,7 +230,7 @@ fn signature(path: &str, kind: Kind) -> Option<ResultRow> {
                 Advice::Suggested,
                 tr!("多个项目可能共用此组件仓库，请通过包管理器检查并清理不再使用的版本。"),
             ),
-            (_, _, "node_modules" | ".venv" | "venv" | ".npm") => (
+            (_, _, "node_modules" | ".npm") => (
                 Kind::Dev,
                 Advice::Suggested,
                 tr!("项目依赖或独立运行环境。请先确认能重新安装依赖，并保留源码和配置。"),
@@ -281,12 +324,106 @@ fn signature(path: &str, kind: Kind) -> Option<ResultRow> {
     found
 }
 
+// Match complete components, not names such as VisualElements or ACES which
+// also occur in user projects. The same guard runs when preflight walks a tree.
+fn installation(path: &str) -> bool {
+    let mut parts = path.split('\\').filter(|s| !s.is_empty());
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let root = if first.ends_with(':') {
+        parts.next().unwrap_or_default()
+    } else {
+        first
+    };
+    if matches!(root, "program files" | "program files (x86)") {
+        return true;
+    }
+    let (mut older, mut prev) = ("", root);
+    for part in parts {
+        if matches!((older, prev, part), ("appdata", "local", "programs"))
+            || matches!(
+                (prev, part),
+                ("resources", "app" | "app.asar" | "app.asar.unpacked")
+                    | ("current_new" | "current", "plugins")
+                    | ("support files", "opencolorio-configs")
+                    | ("required", "dynamiclinkmediaserver" | "dynamiclinkmanager")
+            )
+            || (prev.starts_with("adobe ")
+                && matches!(
+                    part,
+                    "support files" | "required" | "plug-ins" | "presets" | "locales"
+                ))
+        {
+            return true;
+        }
+        older = prev;
+        prev = part;
+    }
+    false
+}
+
+// A component name needs an installation anchor. Package stores contain
+// copies of dependency trees, so don't infer a live runtime from them.
+fn runtime_component(path: &str, dir: bool) -> bool {
+    let mut app = false;
+    let mut extension = false;
+    let mut store = false;
+    let (mut older, mut prev) = ("", "");
+    let mut parts = path.split('\\').peekable();
+    while let Some(part) = parts.next() {
+        if !dir && parts.peek().is_none() {
+            break;
+        }
+        app |= older == "appdata"
+            && matches!(prev, "local" | "locallow" | "roaming")
+            && !matches!(part, "temp" | "tmp" | "downloads");
+        extension |= matches!(older, "plugins" | "extensions" | "plug-ins")
+            || matches!(
+                prev,
+                ".codex"
+                    | ".agents"
+                    | ".claude"
+                    | ".cursor"
+                    | ".gemini"
+                    | ".windsurf"
+                    | ".opencode"
+            ) && matches!(part, "agents" | "skills" | "extensions" | "plugins");
+        store |= matches!(
+            (prev, part),
+            ("yarn" | "uv" | "pip", "cache") | (".cache", "uv" | "yarn" | "pip")
+        ) || matches!(part, "npm-cache" | ".pnpm-store");
+        if !store
+            && ((app || extension)
+                && matches!(
+                    part,
+                    "node_modules"
+                        | "site-packages"
+                        | "venv"
+                        | ".venv"
+                        | "skills"
+                        | "references"
+                        | "agents"
+                        | "icons"
+                        | "assets"
+                )
+                || part == "site-packages" && (prev == "lib" || prev.starts_with("python3.")))
+        {
+            return true;
+        }
+        older = prev;
+        prev = part;
+    }
+    false
+}
+
 pub(super) fn evaluate(
     path: &Path,
     dir: bool,
     modified: Option<SystemTime>,
     measured: Option<(u64, bool)>,
 ) -> ResultRow {
+    let original = path;
     let path = key(path);
     let name = path.rsplit('\\').next().unwrap_or_default();
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
@@ -304,6 +441,16 @@ pub(super) fn evaluate(
     } else {
         file_kind(ext)
     };
+    if plugin_tree(original) {
+        return (
+            Kind::Dev,
+            Advice::Protected,
+            tr!("此处保存已安装的插件或技能，删除会影响使用。请通过所属应用管理。"),
+        );
+    }
+    if installation(&path) {
+        return super::component();
+    }
     if blocked(&path) || name == "appdata" {
         return (
             kind,
@@ -323,9 +470,53 @@ pub(super) fn evaluate(
             tr!("此目录含应用配置或会话数据，请进入后单独检查缓存。"),
         );
     }
+    // Check the environment and its descendants, including when preflight
+    // sees them while inspecting a parent. A file named `venv` does not count.
+    if path.contains("venv")
+        && original.ancestors().skip(usize::from(!dir)).any(|p| {
+            p.file_name().is_some_and(super::python_env_name) && super::python_app(p).is_some()
+        })
+    {
+        return (
+            Kind::Dev,
+            Advice::Protected,
+            tr!(
+                "此目录可能是软件自带的 Python 运行环境。单独删除可能导致软件无法运行，请通过软件自身管理。"
+            ),
+        );
+    }
+    if name == "node_modules"
+        && dir
+        && (path.contains(r"\.dsh\")
+            || path.contains(r"\.dsh-beta\")
+            || path.contains(r"\.pi\agent\npm\"))
+    {
+        return super::component();
+    }
+    if runtime_component(&path, dir) {
+        return super::component();
+    }
     let hit = signature(&path, kind);
     if let Some(guard @ (_, Advice::Protected, _)) = hit {
         return guard;
+    }
+    if !dir && download_marker(ext) {
+        let stale = modified
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= Duration::from_secs(30 * 86_400));
+        return if stale && measured.is_none_or(|(bytes, complete)| complete && bytes >= 8 * MIB) {
+            (
+                Kind::Installers,
+                Advice::Suggested,
+                tr!("疑似未完成下载，至少 30 天未修改。请在下载器中确认是否还要续传。"),
+            )
+        } else {
+            (
+                Kind::Installers,
+                Advice::Review,
+                tr!("可能是正在下载或等待续传的文件，请先在下载器中核对任务。"),
+            )
+        };
     }
     let kind = hit.map_or(kind, |hit| hit.0);
     if let Some((size, complete)) = measured {
@@ -343,6 +534,34 @@ pub(super) fn evaluate(
                 tr!("未统计到可释放的空间。零字节不代表目录内没有文件。"),
             );
         }
+    }
+    if dir && matches!(name, "venv" | ".venv") {
+        return (
+            Kind::Dev,
+            Advice::Review,
+            tr!("目录名通常用于 Python 虚拟环境。请先核对项目依赖，确认能重建环境后再处理。"),
+        );
+    }
+    let old = |days: u64| {
+        modified
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= Duration::from_secs(days * 86_400))
+    };
+    // A log or recovery copy should not inherit cleanup advice from its folder.
+    // Keep the stronger path protections and completeness checks above.
+    if !dir && matches!(ext, "log" | "bak" | "old") {
+        if ext != "log" {
+            return (
+                kind,
+                Advice::Review,
+                tr!("可能是恢复或回退用的备份。确认有可用的新副本前，请保留。"),
+            );
+        }
+        return (
+            kind,
+            Advice::Review,
+            tr!("日志可能用于排查故障或恢复数据，建议保留，优先在所属软件内管理。"),
+        );
     }
     if let Some(hit) = hit {
         return hit;
@@ -398,8 +617,6 @@ pub(super) fn evaluate(
         };
         return (kind, result.0, result.1);
     }
-    let age = modified.and_then(|t| t.elapsed().ok());
-    let old = |days: u64| age.is_some_and(|age| age >= Duration::from_secs(days * 86_400));
     let large = |mb: u64| size.is_none_or(|n| n >= mb * MIB);
     let (advice, reason) = match ext {
         "prproj" | "aep" | "psd" | "cr2" | "nef" | "raw" => (
@@ -422,14 +639,6 @@ pub(super) fn evaluate(
             Advice::Clean,
             tr!("临时文件或故障转储已超过一天未修改。请确认程序已退出、无需继续诊断。"),
         ),
-        "crdownload" | "qkdownloading" | "part" | "bc!" | "aria2" | "xltd"
-            if old(30) && large(8) =>
-        {
-            (
-                Advice::Suggested,
-                tr!("疑似未完成下载，至少 30 天未修改。请在下载器中确认是否还要续传。"),
-            )
-        }
         "iso" | "img" | "wim" | "esd" if old(90) && large(256) => (
             Advice::Suggested,
             tr!("旧镜像至少 90 天未修改，请确认没有挂载，也不用于系统恢复或备份。"),
@@ -461,10 +670,6 @@ pub(super) fn evaluate(
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "wmv" if old(180) && large(1024) => (
             Advice::Suggested,
             tr!("大视频至少 180 天未修改，可考虑归档，保留原始素材。"),
-        ),
-        "log" | "bak" | "old" if old(30) => (
-            Advice::Suggested,
-            tr!("日志或备份已超过 30 天未修改，请核对是否仍用于恢复或排查问题。"),
         ),
         _ if old(180) && large(100) => (
             Advice::Suggested,
@@ -601,6 +806,87 @@ mod tests {
                 evaluate(Path::new(r"D:\Windows\uv\cache"), true, None, source).1,
                 Advice::Protected
             );
+        }
+    }
+
+    #[test]
+    fn loose_logs_and_recovery_copies_do_not_inherit_folder_or_generic_age_advice() {
+        let old = Some(SystemTime::UNIX_EPOCH);
+        for name in [
+            r"D:\app\helper.dll.BAK",
+            r"D:\npm-cache\installer.exe.old",
+            r"D:\.codex\logs\run.log",
+            r"D:\project\node_modules\events.log",
+        ] {
+            assert_eq!(
+                evaluate(Path::new(name), false, old, Some((512 * MIB, true))).1,
+                Advice::Review,
+                "{name}"
+            );
+        }
+        let path = Path::new(r"D:\trace.LOG");
+        for measured in [None, Some((512 * MIB, true)), Some((100 * MIB, false))] {
+            assert_eq!(evaluate(path, false, old, measured).1, Advice::Review);
+        }
+        assert_eq!(
+            evaluate(
+                Path::new(r"D:\repo\.git\trace.log"),
+                false,
+                old,
+                Some((200 * MIB, true))
+            )
+            .1,
+            Advice::Protected
+        );
+    }
+
+    #[test]
+    fn installed_plugins_override_cache_but_not_lookalikes() {
+        for name in [
+            r"D:\.CODEX\plugins\cache\openai-api-curated",
+            r"D:\.codex\plugins\cache\openai-primary-runtime\logs",
+            r"D:\.claude\plugins\cache\v1\GPUCache",
+            r"D:\.cursor\extensions\tool\Code Cache",
+            r"D:\.vscode\extensions\tool\npm-cache",
+            r"D:\.dsh-beta\profiles\desktop\node_modules",
+            r"D:\.pi\agent\npm\node_modules",
+        ] {
+            assert_eq!(
+                evaluate(Path::new(name), true, None, None).1,
+                Advice::Protected,
+                "{name}"
+            );
+        }
+        for name in [
+            r"D:\.codex\plugins-old\cache",
+            r"D:\.codex\cache",
+            r"D:\.claude\logs",
+            r"D:\plugins\GPUCache",
+            r"D:\.vscode\extensions-old\GPUCache",
+        ] {
+            assert_eq!(
+                evaluate(Path::new(name), true, None, None).1,
+                Advice::Clean,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn recent_downloads_do_not_inherit_cache_advice() {
+        for ext in [
+            "crdownload",
+            "qkdownloading",
+            "part",
+            "bc!",
+            "aria2",
+            "xltd",
+        ] {
+            let p = Path::new(r"D:\.codex\cache").join(format!("archive.{ext}"));
+            for size in [0, 100 * MIB] {
+                let result = evaluate(&p, false, Some(SystemTime::now()), Some((size, true)));
+                assert_eq!((result.0, result.1), (Kind::Installers, Advice::Review));
+            }
         }
     }
 

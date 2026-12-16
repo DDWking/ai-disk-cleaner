@@ -17,6 +17,9 @@ macro_rules! cues {
     };
 }
 cues! {
+    PythonEnv: Dev, true, tr!("Python 虚拟环境");
+    NugetCache: Dev, true, tr!("NuGet 软件包下载缓存");
+    Msys: Dev, true, tr!("MSYS2 编译与命令行工具");
     Sdk: Dev, true, tr!("Windows SDK 与开发工具");
     VisualStudio: Dev, true, tr!("Visual Studio 开发环境");
     Vscode: Dev, true, tr!("VS Code 代码编辑器");
@@ -68,6 +71,23 @@ fn children(index: &Index, path: &Path, names: &[&str]) -> bool {
     false
 }
 
+// The snapshot keeps directory names and executable flags, but no per-file
+// names. Look only at the small, indexed runtime layout, never on disk.
+pub(super) fn python_layout(index: &Index, path: &Path) -> bool {
+    let (mut scripts, mut packages) = (false, false);
+    for (part, total) in index.children_of(path).take(48) {
+        if total.skipped != 0 {
+            continue;
+        }
+        if part.eq_ignore_ascii_case("Scripts") {
+            scripts = total.facts.executable();
+        } else if part.eq_ignore_ascii_case("Lib") {
+            packages = children(index, &path.join(part), &["site-packages"]);
+        }
+    }
+    scripts && packages
+}
+
 pub(super) fn named(entry: &Entry, name: &str, facts: Facts, index: &Index) -> Option<Cue> {
     use Cue::*;
     // These names have a defined meaning at a protected volume root only.
@@ -104,6 +124,21 @@ pub(super) fn named(entry: &Entry, name: &str, facts: Facts, index: &Index) -> O
     let has = |names: &[&str]| children(index, &entry.path, names);
     let jetbrains = || has(&["bin", "jbr", "lib", "plugins"]);
     match name {
+        "v3-cache"
+            if entry
+                .path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|p| p.eq_ignore_ascii_case("NuGet")) =>
+        {
+            Some(NugetCache)
+        }
+        "msys64" | "msys32"
+            if has(&["usr", "etc", "var"])
+                && (has(&["mingw64"]) || has(&["ucrt64"]) || has(&["mingw32"])) =>
+        {
+            Some(Msys)
+        }
         "apifox" if facts.software() && has(&["locales", "resources"]) => Some(ApiTool),
         "xmind" if facts.software() && has(&["locales", "resources"]) => Some(MindMap),
         "arduino" | "arduino ide" if facts.software() && has(&["locales", "resources"]) => {
@@ -289,6 +324,21 @@ mod tests {
         };
         (entry, facts, index)
     }
+    #[test]
+    fn a_name_alone_is_not_evidence_of_a_runtime() {
+        for (name, dirs) in [
+            ("venv", vec![]),
+            (".venv", vec!["Scripts", "Lib"]),
+            ("msys64", vec!["usr"]),
+            ("v3-cache", vec![]),
+        ] {
+            let (e, facts, index) = fixture(name, &dirs, &[]);
+            assert!(!detect(&e, facts, &index).is_some_and(|r| r.specific()));
+        }
+        let (e, facts, index) = fixture("msys64", &["usr", "etc", "var", "ucrt64"], &[]);
+        assert_eq!(detect(&e, facts, &index), Some(Role::Context(Cue::Msys)));
+    }
+
     #[test]
     fn old_game_flag_needs_independent_runtime_layout_and_respects_real_games() {
         for (dirs, app) in [

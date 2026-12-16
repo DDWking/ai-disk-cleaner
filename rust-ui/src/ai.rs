@@ -35,7 +35,6 @@ use std::{
 pub struct Scope {
     pub root: PathBuf,
     pub index: Option<Arc<crate::scan::Index>>,
-    pub filtered: bool,
     pub excluded: Vec<PathBuf>,
 }
 
@@ -256,14 +255,13 @@ fn restore_from(
 
 pub fn run_indexed(
     config: &Config,
-    items: &[Entry],
     keep: &KeepList,
     stop: &AtomicBool,
     scope: Scope,
     reuse: Reuse,
     send: impl FnMut(Event),
 ) {
-    let items = evidence::candidates(&scope, items, keep, stop);
+    let items = evidence::candidates(&scope, keep, stop);
     job::Plan {
         config,
         keep,

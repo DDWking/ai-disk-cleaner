@@ -456,13 +456,10 @@ mod tests {
         let totals = page.totals.clone();
         page.apply(Update::Legacy(dir.load(SAVED + 10)));
         page.apply(Update::Done);
-        page.visible = vec![0, 1];
         assert!(!page.explanation(0).contains("无法确认用途"));
         assert_eq!(page.purpose_counts(), (0, 2));
         assert_eq!(page.purpose(1), Some(("开发工具", crate::tr!("旧版分类"))));
-        let candidates = page.recognition_items(1);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].path, other.path);
+        assert_eq!(page.manual_paths().collect::<Vec<_>>(), vec![&manual.path]);
         page.identified(manual.path.clone(), "冲突用途".into());
         page.identified(other.path.clone(), "最新用途".into());
         assert_eq!(

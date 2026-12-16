@@ -44,6 +44,9 @@ impl Source {
 #[derive(Clone, Default, Debug)]
 pub struct Stats {
     pub diagnostics: Diagnostics,
+    /// Direct files omitted from rows. Nested files are already in folder totals.
+    pub hidden_file_bytes: u64,
+    pub inside_application: bool,
     pub source: Source,
     pub elapsed: Duration,
     pub mft_elapsed: Duration,
@@ -305,6 +308,71 @@ pub fn scan_indexed(
     scan_with_mode(path, cancel, cached, false, true, send);
 }
 
+/// Prepare a missing drive index for AI without rebuilding a browser page.
+/// The scan still validates a saved snapshot and uses the normal scan limits.
+pub fn recognition_index(
+    root: &Path,
+    resident: Option<Arc<Index>>,
+    cancel: &AtomicBool,
+) -> Result<Option<Arc<Index>>, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let mut wide: Vec<_> = root.as_os_str().encode_wide().collect();
+        wide.push(0);
+        // SAFETY: wide is the NUL-terminated drive root.
+        if !matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, 2 | 3) {
+            return Err(tr!("仅支持本机磁盘识别").into());
+        }
+    }
+    if cancel.load(Ordering::Acquire) || resident.is_some() {
+        return Ok(resident);
+    }
+    let cached = Index::load(root, true).map(|(index, _)| Arc::new(index));
+    let mut index = None;
+    let mut error = None;
+    let mut done = false;
+    scan_with_mode(root, cancel, cached, true, true, |msg| match msg {
+        Update::Indexed(snapshot) => index = Some(snapshot),
+        Update::Error(reason) => error = Some(reason),
+        Update::Done => done = true,
+        _ => (),
+    });
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    if let Some(reason) = error {
+        return Err(reason);
+    }
+    index
+        .filter(|_| done)
+        .map(Some)
+        .ok_or_else(|| tr!("未能建立完整的磁盘目录索引").into())
+}
+
+/// Check a custom installation when entering it without a drive index, or
+/// validating an old selection. Only inspect direct names, never file contents.
+pub(crate) fn application_root(path: &Path, stop: &AtomicBool) -> bool {
+    if path.parent().is_none() || stop.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Ok(items) = open_dir(path) else {
+        return false;
+    };
+    let mut facts = crate::insight::Facts::default();
+    for item in items.take(512).flatten() {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Ok(ty) = item.file_type() else { continue };
+        if ty.is_file() || ty.is_dir() {
+            facts.observe(&item.file_name(), ty.is_dir(), None);
+        }
+    }
+    facts.application(path)
+}
+
 fn scan_with_mode(
     path: &Path,
     cancel: &AtomicBool,
@@ -394,15 +462,15 @@ fn scan_with_mode(
     };
     let mut entries = Vec::new();
     let mut folders = Vec::new();
+    let mut scope_facts = crate::insight::Facts::default();
     while let Some((item, meta)) = walker.next_item(&mut root) {
         let path = item.path();
         let is_dir = meta.is_dir();
-        // Only filter display rows; measure() counts binaries in folder sizes.
-        if !is_dir
-            && path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("exe")
-            })
-        {
+        if !volume_root {
+            scope_facts.observe(&item.file_name(), is_dir, None);
+        }
+        if !is_dir && crate::model::hidden_file(&path) {
+            stats.hidden_file_bytes = stats.hidden_file_bytes.saturating_add(meta.len());
             continue;
         }
         // NTFS directory enumeration can lag the directory handle after a
@@ -433,6 +501,26 @@ fn scan_with_mode(
     drop(root);
     if walker.cancelled() {
         return;
+    }
+    // Keep the same component lock when opening a subfolder directly. The
+    // normal navigation path uses the in-memory index for every ancestor.
+    stats.inside_application = !volume_root
+        && (scope_facts.application(path)
+            || path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| p.parent().is_some())
+                .any(|p| {
+                    cached
+                        .as_deref()
+                        .and_then(|index| index.get(p))
+                        .map_or_else(|| application_root(p, cancel), |t| t.facts.application(p))
+                }));
+    if walker.cancelled() {
+        return;
+    }
+    if stats.hidden_file_bytes > 0 || stats.inside_application {
+        (walker.send)(Update::Stats(Box::new(stats.clone())));
     }
     (walker.send)(Update::Listed(entries));
     if walker.cancelled() {
@@ -600,9 +688,35 @@ fn scan_with_mode(
         return;
     }
     let analysis_started = Instant::now();
-    if !background && !folders.is_empty() {
+    if !background && stats.inside_application {
+        // Installed applications don't collect cleanup findings. Still identify
+        // their direct Python runtimes from the in-memory directory structure.
+        let mut roles = Vec::new();
+        for (_, folder, _) in &folders {
+            if !folder
+                .file_name()
+                .is_some_and(crate::model::python_env_name)
+            {
+                continue;
+            }
+            let index = if fresh.get(folder).is_some() {
+                &*fresh
+            } else if let Some(index) = cached.as_deref() {
+                index
+            } else {
+                continue;
+            };
+            if let Some(role) = crate::identity::python_runtime(folder, index) {
+                roles.push((folder.clone(), role));
+            }
+        }
+        if !roles.is_empty() {
+            (walker.send)(Update::Identities(roles));
+        }
+    }
+    if !background && !folders.is_empty() && !stats.inside_application {
         let (rows, roles) = if let Some(index) = publish_index.as_deref() {
-            insights::collect(folders, index, None, &[], &[], cancel)
+            insights::collect(folders, index, None, &[], &[], volume_root, cancel)
         } else {
             insights::collect(
                 folders,
@@ -610,6 +724,7 @@ fn scan_with_mode(
                 cached.as_deref(),
                 &changed_dirs,
                 &replaced_dirs,
+                volume_root,
                 cancel,
             )
         };
@@ -811,9 +926,9 @@ pub fn sample() -> Vec<Entry> {
         ("会议纪要", "docx"),
         ("桌面录制", "mp4"),
         ("项目归档", "zip"),
-        ("临时数据", "tmp"),
+        ("故障转储", "dmp"),
         ("旅行照片", "jpg"),
-        ("运行记录", "log"),
+        ("工作笔记", "txt"),
         ("产品原型", "pdf"),
         ("播客音频", "mp3"),
     ];
@@ -1130,6 +1245,68 @@ mod tests {
                 expected.get(&path).map(|t| t.bytes),
                 "{path:?}"
             );
+        }
+    }
+
+    #[test]
+    fn hidden_direct_files_contribute_once_without_becoming_actions() {
+        use crate::{
+            basket::Basket,
+            keep::KeepList,
+            model::Advice,
+            page::{Filter, Page},
+        };
+        let root = std::env::temp_dir().join(format!("file-visibility-{}", std::process::id()));
+        let folder = root.join("work.log");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&folder).unwrap();
+        let files = [
+            "pagefile.sys",
+            "hiberfil.SYS",
+            "swapfile.Sys",
+            "DumpStack.log.TmP",
+            "session.temp",
+            "AMFTrace.log",
+            "debug.LoG",
+            ".log",
+            "app.exe",
+            "app.DLL",
+        ];
+        for name in files {
+            let f = fs::File::create(root.join(name)).unwrap();
+            f.set_len(10).unwrap();
+            f.set_modified(UNIX_EPOCH).unwrap();
+        }
+        fs::write(folder.join("nested.tmp"), [1; 5]).unwrap();
+        fs::write(root.join("notes.log.txt"), [1; 3]).unwrap();
+        let mut page = Page::new(root.clone());
+        // The browser consumes scan statistics, unlike the listing-only scan helper.
+        scan_indexed(&root, &AtomicBool::new(false), None, |msg| page.apply(msg));
+        for name in files {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        fs::remove_file(root.join("notes.log.txt")).unwrap();
+        fs::remove_file(folder.join("nested.tmp")).unwrap();
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(root).unwrap();
+        let expected_bytes = files.len() as u64 * 10 + 5 + 3;
+        assert_eq!(page.direct_count(), 2);
+        assert_eq!(page.entries[page.visible[0]].name, "work.log");
+        assert_eq!(page.entries[page.visible[1]].name, "notes.log.txt");
+        assert_eq!(page.totals[&Filter::All], expected_bytes);
+        let mut basket = Basket::default();
+        page.batch_clean(&mut basket, &KeepList::default());
+        assert!(basket.is_empty());
+        for filter in [
+            Filter::All,
+            Filter::Advice(Advice::Protected),
+            Filter::Advice(Advice::Clean),
+        ] {
+            page.filter = filter;
+            page.query = "dumpstack".into();
+            page.rebuild();
+            assert!(page.visible.is_empty());
+            assert_eq!(page.totals[&Filter::All], expected_bytes);
         }
     }
 

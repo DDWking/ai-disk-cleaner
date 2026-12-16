@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use dashao_huo::tr;
 use dashao_huo::{basket::Basket, i18n, keep::KeepList, model, page, scan};
+#[cfg(feature = "automation")]
+mod automation;
 mod cleanup;
 mod diagnostics;
 mod elevation;
@@ -105,6 +107,7 @@ struct Browser {
     cleanup: cleanup::Cleanup,
     basket: Basket,
     duplicate_check: DuplicateCheck,
+    suggestions: page::SuggestionHistory,
     preview_page: usize,
     page: Page,
     drives: Vec<PathBuf>,
@@ -171,6 +174,22 @@ impl Drop for Browser {
 impl Browser {
     fn new(window: &mut Window, cx: &mut Context<Self>, panel_width: f32) -> Self {
         placement::save_on_close(window, cx);
+        let targets = launch::Targets::discover();
+        let automatic = targets.automatic;
+        let mut browser = Self::with_targets(window, cx, panel_width, targets);
+        browser.update_keep(None, cx);
+        browser.load(false, cx);
+        browser.load_preferences(automatic, cx);
+        browser
+    }
+    // Construct the actual UI without starting any I/O. The developer harness
+    // uses the same inputs, subscriptions, navigation and rendering code.
+    fn with_targets(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        panel_width: f32,
+        targets: launch::Targets,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("搜索当前目录")));
         let subscription = cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -181,10 +200,9 @@ impl Browser {
                 }
             }
         });
-        let targets = launch::Targets::discover();
         let focus = cx.focus_handle().tab_stop(true);
         window.focus(&focus, cx);
-        let mut browser = Self {
+        Self {
             purpose_edit: None,
             saving_purpose: false,
             refresh: Default::default(),
@@ -203,6 +221,7 @@ impl Browser {
             cleanup: Default::default(),
             basket: Basket::default(),
             duplicate_check: DuplicateCheck::default(),
+            suggestions: Default::default(),
             preview_page: 0,
             page: Page::new(targets.first),
             drives: targets.drives,
@@ -236,11 +255,7 @@ impl Browser {
                 include_bytes!("../../src/AiDiskCleaner/Assets/logo-256.png").to_vec(),
             )),
             _subscription: subscription,
-        };
-        browser.update_keep(None, cx);
-        browser.load(false, cx);
-        browser.load_preferences(targets.automatic, cx);
-        browser
+        }
     }
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.stop.store(true, Ordering::Relaxed);
@@ -320,6 +335,7 @@ impl Browser {
         self.keep_loaded = true;
         self.keep = Arc::new(keep);
         if changed {
+            self.suggestions = Default::default();
             self.ai.protect(&self.keep);
             self.basket.protect(&self.keep);
             self.duplicate_check.reset();
@@ -476,6 +492,9 @@ impl Browser {
                                 diagnostics::record(diagnostics::Fault::Cache);
                             }
                             this.ai.restore(page, &this.keep);
+                            if current {
+                                this.suggestions.apply(page, &this.keep);
+                            }
                         }
                         let busy = page.busy();
                         if disk {
@@ -566,6 +585,7 @@ impl Browser {
             self.basket.clear();
         }
         if reload {
+            self.suggestions.invalidate(&path);
             self.ai.invalidate(&path);
             self.refresh.stop();
             self.prefs.start_allowed = false;
@@ -600,6 +620,10 @@ impl Browser {
         }
         if let Some(view) = restore {
             target.restore_view(view);
+        }
+        if !reload {
+            self.suggestions.remember(&mut self.page);
+            self.suggestions.apply(&mut target, &self.keep);
         }
         let old = std::mem::replace(&mut self.page, target);
         if !reload {
@@ -800,6 +824,10 @@ impl Browser {
 }
 
 fn main() {
+    #[cfg(feature = "automation")]
+    if let Some(code) = automation::try_run() {
+        std::process::exit(code);
+    }
     diagnostics::install();
     if elevation::relaunch() {
         return;

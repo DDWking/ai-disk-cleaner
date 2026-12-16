@@ -115,6 +115,82 @@ impl FolderHint {
     }
 }
 
+/// Directory totals include descendants. Rank only bytes attributable to
+/// direct files, so large trees cannot crowd out an isolated old archive.
+#[derive(Default)]
+pub(super) struct FileProbes(std::collections::BTreeSet<(bool, u64, PathBuf, usize)>);
+
+impl FileProbes {
+    pub(super) fn consider(
+        &mut self,
+        path: PathBuf,
+        depth: usize,
+        total: super::Total,
+        bytes: u64,
+    ) {
+        if bytes < 8 * MIB || total.facts.direct_counts().0 == 0 {
+            return;
+        }
+        let (kind, advice) = model::classify(&path, true, None);
+        if advice == Advice::Protected {
+            return;
+        }
+        let priority = matches!(kind, Kind::Docs | Kind::Media | Kind::Installers)
+            || total.facts.file_mix()[2] > 0;
+        self.0.insert((priority, bytes, path, depth));
+        if self.0.len() > 128 {
+            self.0.pop_first();
+        }
+    }
+
+    pub(super) fn collect(self, cancel: &AtomicBool) -> Vec<(Entry, Facts)> {
+        let mut results = Vec::new();
+        let mut remaining = 16_384usize;
+        for (_, mut bytes, parent, depth) in self.0.into_iter().rev() {
+            if remaining == 0 || cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if super::insights::current_directory(&parent, depth).is_none() {
+                continue;
+            }
+            let Ok(dir) = open_dir(&parent) else {
+                continue;
+            };
+            for item in dir.take(remaining.min(2048)) {
+                remaining -= 1;
+                if cancel.load(Ordering::Relaxed) {
+                    return Vec::new();
+                }
+                let Ok(item) = item else { continue };
+                let Ok(meta) = item.metadata() else { continue };
+                if !meta.is_file() || is_link(&meta) || meta.len() == 0 || meta.len() > bytes {
+                    continue;
+                }
+                let path = item.path();
+                if model::hidden_file(&path) {
+                    continue;
+                }
+                let mut entry = Entry {
+                    name: item.file_name().to_string_lossy().into_owned(),
+                    path,
+                    is_dir: false,
+                    size: meta.len(),
+                    complete: true,
+                    modified: meta.modified().ok(),
+                    kind: Kind::Other,
+                    advice: Advice::Review,
+                };
+                (entry.kind, entry.advice, _) = model::analyze(&entry);
+                if entry.advice == Advice::Suggested {
+                    bytes -= entry.size;
+                    results.push((entry, Facts::default()));
+                }
+            }
+        }
+        results
+    }
+}
+
 pub(super) fn collect(
     scope: &Path,
     rows: &[(Entry, Facts)],
@@ -173,7 +249,10 @@ pub(super) fn collect(
                 continue;
             }
             let name = part.to_string_lossy().to_lowercase();
-            if matches!(name.as_str(), "node_modules" | "venv" | ".venv" | ".npm") {
+            if matches!(name.as_str(), "node_modules" | ".npm")
+                || matches!(name.as_str(), "venv" | ".venv")
+                    && model::python_app(&entry.path.join(part)).is_none()
+            {
                 hint.dependencies = hint.dependencies.saturating_add(total.bytes);
             } else if crate::insight::version(&name).is_some() {
                 hint.versions += 1;
@@ -222,6 +301,67 @@ mod tests {
         page::{Filter, Page},
         scan::{Update, scan_indexed},
     };
+    #[test]
+    fn protected_container_exposes_old_files_before_the_first_visit() {
+        let root = std::env::temp_dir().join(format!("suggestions-drive-{}", std::process::id()));
+        let docs = root.join("文档");
+        let guard = docs.join(".git");
+        std::fs::create_dir_all(&guard).unwrap();
+        let archive = docs.join("old.zip");
+        let hidden = docs.join("old.exe");
+        let logs = [docs.join("qa-startup.log"), docs.join("ffmpeg.dll.bak")];
+        for path in &logs {
+            let f = std::fs::File::create(path).unwrap();
+            f.set_len(512).unwrap();
+            f.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            assert!(!crate::duplicates::eligible_path(path));
+        }
+        for path in [&archive, &hidden] {
+            let f = std::fs::File::create(path).unwrap();
+            f.set_len(256 * MIB).unwrap();
+            f.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        }
+        let mut page = Page::new(root.clone());
+        let stop = AtomicBool::new(false);
+        scan_indexed(&root, &stop, None, |msg| match msg {
+            Update::Insights(mut rows) => {
+                assert_eq!(rows[0].0.advice, Advice::Protected);
+                let mut probes = FileProbes::default();
+                probes.consider(
+                    docs.clone(),
+                    1,
+                    super::super::Total {
+                        facts: rows[0].1,
+                        ..Default::default()
+                    },
+                    rows[0].0.size,
+                );
+                let files = probes.collect(&stop);
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0].0.path, archive);
+                rows.extend(files);
+                page.apply(Update::Insights(rows));
+            }
+            other => page.apply(other),
+        });
+        std::fs::remove_file(archive).unwrap();
+        std::fs::remove_file(hidden).unwrap();
+        for path in logs {
+            std::fs::remove_file(path).unwrap();
+        }
+        for path in [guard, docs, root] {
+            std::fs::remove_dir(path).unwrap();
+        }
+        assert_eq!(page.entries[0].advice, Advice::Protected);
+        assert_eq!(page.totals[&Filter::Advice(Advice::Suggested)], 256 * MIB);
+        assert_eq!(page.totals[&Filter::All], 512 * MIB + 1024);
+        assert!(page.mixed_folder(0));
+        assert_eq!(page.suggested_inside(0), 256 * MIB);
+        page.filter = Filter::Advice(Advice::Protected);
+        page.rebuild();
+        assert!(!page.visible.contains(&0));
+    }
+
     #[test]
     fn overlapping_evidence_counts_each_file_once_and_never_assumes_age() {
         let mut hint = FolderHint::default();

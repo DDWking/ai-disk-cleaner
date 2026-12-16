@@ -10,12 +10,83 @@ pub(crate) struct PurposeEdit {
     _events: Subscription,
 }
 
+fn known_label(title: &str, codex_git: bool) -> Option<&'static str> {
+    if codex_git {
+        return Some(tr!("Git 临时工作目录"));
+    }
+    Some(match title.to_ascii_lowercase().as_str() {
+        "__pycache__" => tr!("Python 字节码缓存"),
+        ".pytest_cache" => tr!("pytest 测试缓存"),
+        ".mypy_cache" => tr!("mypy 类型检查缓存"),
+        ".ruff_cache" => tr!("Ruff 代码检查缓存"),
+        "npm-cache" => tr!("npm 包下载缓存"),
+        "go-build" => tr!("Go 编译缓存"),
+        "crashpad" => tr!("应用崩溃报告"),
+        "gpucache" | "dawncache" => tr!("GPU 图形渲染缓存"),
+        "shadercache" | "dxcache" | "glcache" | "d3dscache" => tr!("着色器编译缓存"),
+        "code cache" => tr!("应用代码缓存"),
+        "log" | "logs" => tr!("程序运行日志"),
+        ".tmp" | "temp" | "tmp" => tr!("临时文件目录"),
+        "cache" | "caches" | "cache2" | "cacheddata" | ".cache" | "offlinecache" => tr!("应用缓存"),
+        ".parcel-cache" | "nv_cache" => tr!("缓存与临时"),
+        "emoji-resource" => tr!("表情资源目录"),
+        "assets" => tr!("资源目录"),
+        _ => return None,
+    })
+}
+
+pub(super) fn group_label(page: &Page, id: usize) -> String {
+    let group = page.result_group(id).unwrap();
+    if let Some(text) = &group.purpose {
+        return text.clone();
+    }
+    if let Some(text) = known_label(&group.title, group.codex_git) {
+        return text.into();
+    }
+    let kind = page.entries[id].kind;
+    if kind != Kind::Other && group.members.iter().all(|&i| page.entries[i].kind == kind) {
+        return kind.label().into();
+    }
+    let counts = group
+        .members
+        .iter()
+        .try_fold((0u64, 0u64), |(files, dirs), &i| {
+            let (f, d) = page.direct_counts(i)?;
+            (f != u16::MAX && d != u16::MAX).then_some((files + u64::from(f), dirs + u64::from(d)))
+        });
+    match counts {
+        Some((0, 0)) | None => group.context.as_ref().map_or_else(
+            || tr!("{} 个目录 · {}", group.members.len(), bytes(group.bytes)),
+            |s| tr!("位于 {}", s),
+        ),
+        Some((f, d)) => tr!("本层 {} 文件 · {} 子目录", f, d),
+    }
+}
+
 // An inventory is a display fallback only, never an editable label or a recognition result.
 pub(super) fn display_text(page: &Page, i: usize) -> String {
+    if let Some(app) = page.python_env_owner(i) {
+        return tr!("{} 的 Python 虚拟环境", app);
+    }
     if let Some((text, _)) = page.purpose(i) {
         return text.to_owned();
     }
     let entry = &page.entries[i];
+    if entry.is_dir && entry.complete && entry.advice == Advice::Suggested {
+        if let Some(text) = known_label(&entry.name, false).filter(|_| {
+            matches!(
+                entry.name.to_ascii_lowercase().as_str(),
+                "emoji-resource" | "assets"
+            )
+        }) {
+            return text.into();
+        }
+        if entry.kind == Kind::Other
+            && let Some(parent) = page.folder_location(i)
+        {
+            return tr!("位于 {}", parent);
+        }
+    }
     if !entry.is_dir || entry.kind != Kind::Other {
         return entry.kind.label().to_owned();
     }
@@ -284,6 +355,107 @@ impl Browser {
 mod tests {
     use super::{Advice, Kind, Page, Update, display_text, model};
     use dashao_huo::{insight::Facts, tr};
+
+    #[test]
+    fn file_purpose_distinguishes_backups_from_unclassified_files() {
+        for (name, label) in [
+            ("config.bak", tr!("备份或旧版本 · 建议保留")),
+            ("setup.exe.OLD", tr!("备份或旧版本 · 建议保留")),
+            ("catalog", Kind::Other.label()),
+        ] {
+            let mut page = Page::new("D:/sample".into());
+            page.apply(Update::Listed(vec![model::Entry {
+                name: name.into(),
+                path: page.path.join(name),
+                is_dir: false,
+                size: 1,
+                complete: true,
+                modified: None,
+                kind: Kind::Other,
+                advice: Advice::Review,
+            }]));
+            assert_eq!(display_text(&page, 0), label);
+        }
+    }
+
+    #[test]
+    fn python_runtimes_explain_ownership_and_resist_generic_ai_labels() {
+        use dashao_huo::scan::scan_indexed;
+        use std::{fs, path::Path, sync::atomic::AtomicBool};
+        let base = std::env::temp_dir().join(format!("env-purpose-{}", std::process::id()));
+        let area = base.join("AppData").join("Local");
+        let app = area.join("ExampleTool");
+        let project = base.join("project");
+        let scan = |path: &Path| {
+            let mut page = Page::new(path.to_owned());
+            scan_indexed(path, &AtomicBool::new(false), None, |msg| page.apply(msg));
+            page
+        };
+        fs::create_dir(&base).unwrap();
+        for (parent, name, private) in [(&app, "VeNv", true), (&project, ".venv", false)] {
+            let env = parent.join(name);
+            let lib = env.join("Lib");
+            let packages = lib.join("site-packages");
+            let cache = packages.join("__pycache__");
+            let scripts = env.join("Scripts");
+            fs::create_dir_all(&scripts).unwrap();
+            fs::create_dir_all(&cache).unwrap();
+            let exe = scripts.join("python.exe");
+            let cfg = env.join("pyvenv.cfg");
+            let dep = cache.join("module.pyc");
+            fs::write(&cfg, b"example").unwrap();
+            fs::File::create(&dep)
+                .unwrap()
+                .set_len(9 * 1024 * 1024)
+                .unwrap();
+            fs::write(&exe, b"fixture").unwrap();
+            let mut page = scan(parent);
+            let inner = scan(&packages);
+            let outer = private.then(|| scan(&area));
+            fs::remove_file(&exe).unwrap();
+            fs::remove_file(&dep).unwrap();
+            fs::remove_file(&cfg).unwrap();
+            for dir in [&cache, &packages, &lib, &scripts, &env, parent] {
+                fs::remove_dir(dir).unwrap();
+            }
+            assert_eq!(page.entries.len(), 1);
+            assert_eq!(inner.entries[0].advice, Advice::Protected);
+            assert_eq!(page.entries[0].kind, Kind::Dev);
+            let label = if private {
+                tr!("{} 的 Python 虚拟环境", "ExampleTool")
+            } else {
+                tr!("Python 虚拟环境").to_owned()
+            };
+            assert_eq!(display_text(&page, 0), label);
+            assert_eq!(
+                page.entries[0].advice,
+                if private {
+                    Advice::Protected
+                } else {
+                    Advice::Review
+                }
+            );
+            assert!(page.explanation(0).contains(if private {
+                "无法启动"
+            } else {
+                "重建环境"
+            }));
+            if let Some(outer) = outer {
+                let index = outer.entries.iter().position(|e| e.path == env).unwrap();
+                assert_eq!(display_text(&outer, index), label);
+                assert_eq!(outer.entries[index].advice, Advice::Protected);
+                assert_eq!(model::classify(&dep, false, None).1, Advice::Protected);
+            }
+            page.identified(env.clone(), Kind::Dev.label().into());
+            page.finish_batch();
+            page.apply_recognition(&[(env, Default::default())].into(), &Default::default());
+            assert_eq!(display_text(&page, 0), label);
+            assert!(page.decision(0).is_none());
+        }
+        for dir in [&area, &base.join("AppData"), &base] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
 
     #[test]
     fn inventory_is_not_a_purpose_and_zero_bytes_need_not_mean_empty() {

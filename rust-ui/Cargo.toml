@@ -4,7 +4,16 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+automation = ["dep:gpui"]
+
+[[example]]
+name = "gpui_qa"
+path = "src/main.rs"
+required-features = ["automation"]
+
 [dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, features = ["test-support"], optional = true }
 base64 = "0.22"
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 url = "2.5"

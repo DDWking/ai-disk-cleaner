@@ -127,6 +127,7 @@ fn component(name: &str) -> bool {
             | "packages"
             | "node_modules"
             | ".venv"
+            | "venv"
             | "obj"
             | "redist"
             | "engine"
@@ -221,6 +222,7 @@ impl Walk<'_> {
             }
             let app_part = inside_app && !boundary;
             if depth < COLLECTION_DEPTH
+                && !matches!(name.as_str(), "venv" | ".venv")
                 && !internal
                 && (group || super::model::analyze(&item).1 != Advice::Protected)
             {
@@ -244,84 +246,74 @@ impl Walk<'_> {
     }
 }
 
-pub(in crate::ai) fn candidates(
-    scope: &Scope,
-    items: &[Entry],
-    keep: &KeepList,
-    stop: &AtomicBool,
-) -> Vec<Entry> {
+pub(in crate::ai) fn candidates(scope: &Scope, keep: &KeepList, stop: &AtomicBool) -> Vec<Entry> {
     if stop.load(Ordering::Relaxed) || !scope.root.is_absolute() {
         return Vec::new();
     }
-    let index = scope
+    let Some(index) = scope
         .index
         .as_deref()
-        .filter(|index| scope.root.starts_with(index.root()));
-    let mut found = Vec::new();
-    if !scope.filtered
-        && let Some(index) = index
-    {
-        let mut walk = Walk {
-            scope,
-            keep,
-            stop,
-            index,
-            found,
-        };
-        walk.visit(&scope.root, 1, false, false);
-        found = walk.found;
-    }
-    // An explicit search/filter never broadens to an unrelated branch. When
-    // there is no index, retain the existing direct-item sampling path.
-    // Give small, unresolved folders on the current level a bounded opportunity.
-    // Keep the normal threshold throughout the recursive drive walk.
-    let mut small = Vec::new();
-    for item in items {
+        .filter(|index| scope.root == index.root())
+    else {
+        return Vec::new();
+    };
+    let mut walk = Walk {
+        scope,
+        keep,
+        stop,
+        index,
+        found: Vec::new(),
+    };
+    walk.visit(&scope.root, 1, false, false);
+    let mut found = walk.found;
+    // Give small, unresolved folders at the drive root a bounded opportunity.
+    let mut small = BTreeMap::new();
+    for (name, total) in index.children_of(&scope.root) {
         if stop.load(Ordering::Relaxed) {
             return Vec::new();
         }
-        if !permitted(scope, &item.path) || !eligible(item, keep) {
+        if total.bytes == 0 || total.bytes >= MIN_SIZE || total.skipped != 0 {
             continue;
         }
-        if let Some(index) = index
-            && let Some(total) = index.get(&item.path)
+        let path = scope.root.join(name);
+        if !permitted(scope, &path) {
+            continue;
+        }
+        let item = directory(path, total);
+        if item.kind == Kind::Other
+            && eligible(&item, keep)
+            && crate::identity::primary(&item, total.facts, index).is_none()
         {
-            if total.skipped != 0 || insight::classify(item, &total.facts).1 == Advice::Protected {
-                continue;
-            }
-            if !scope.filtered
-                && (total.bytes >= MIN_SIZE
-                    || total.bytes == 0
-                    || item.path.parent() != Some(scope.root.as_path()))
-            {
-                continue;
-            }
-            let role = crate::identity::primary(item, total.facts, index);
-            if role.as_ref().is_some_and(|r| r.specific()) {
-                continue;
-            }
-            if !scope.filtered {
-                if role.is_none() && insight::classify(item, &total.facts).0 == Kind::Other {
-                    small.push(item);
-                }
-                continue;
+            small.insert((Reverse(item.size), item.path.clone()), item);
+            if small.len() > 24 {
+                small.pop_last();
             }
         }
-        found.push(item.clone());
     }
-    if stop.load(Ordering::Relaxed) {
-        return Vec::new();
+    found.extend(small.into_values());
+    found.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
+    // Use the same local product probe budget on every run, regardless of
+    // which pages have already been opened and labeled by the browser.
+    #[cfg(windows)]
+    {
+        use crate::identity::{self, Role, product::Resolver};
+        let mut products = Resolver::new(stop);
+        found.retain(|item| {
+            let Some(total) = index.get(&item.path) else {
+                return false;
+            };
+            match identity::detect(item, total.facts, index) {
+                Some(role @ (Role::Application | Role::Programs)) => {
+                    !products.refine(item, total.facts, index, role).specific()
+                }
+                _ => true,
+            }
+        });
     }
-    small.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
-    found.extend(small.into_iter().take(24).cloned());
-    found.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| b.size.cmp(&a.size)));
-    found.dedup_by(|a, b| a.path == b.path);
-    found.sort_by_key(|item| Reverse(item.size));
     found
 }
 
-// Additional IDs are reserved for unseen, independent children. Do not
-// broaden a filter or turn internal application directories into targets.
+// Additional IDs are reserved for unseen, independent children.
 pub(in crate::ai) fn unexplored(
     scope: &Scope,
     item: &Entry,
@@ -335,9 +327,8 @@ pub(in crate::ai) fn unexplored(
     let Ok(relative) = item.path.strip_prefix(&scope.root) else {
         return Vec::new();
     };
-    if scope.filtered
-        || !(usize::from(NORMAL_DEPTH)..usize::from(COLLECTION_DEPTH))
-            .contains(&relative.components().count())
+    if !(usize::from(NORMAL_DEPTH)..usize::from(COLLECTION_DEPTH))
+        .contains(&relative.components().count())
         || !permitted(scope, &item.path)
         || !eligible(item, keep)
         || index.get(&item.path).is_none_or(|t| {
@@ -572,36 +563,29 @@ mod tests {
     }
 
     #[test]
-    fn only_small_unresolved_directories_in_the_current_listing_can_supplement_a_drive_scan() {
+    fn small_unresolved_directories_are_selected_from_the_drive_root_index() {
         let root = std::env::temp_dir().join("small-fixture");
         let mut index = Index::new(&root);
-        let mut rows = Vec::new();
         for n in 1..=30 {
             let name = format!("Unknown-{n}");
             put(&mut index, 0, &name, n * 1024, &[]);
-            let path = root.join(name);
-            rows.push(directory(path.clone(), index.get(&path).unwrap()));
         }
         let parent = put(&mut index, 0, "QClaw", MIN_SIZE - 1, &[]);
         put(&mut index, parent, "v1.2.3", MIN_SIZE - 1, &["QClaw.exe"]);
         put(&mut index, parent, "Nested", MIN_SIZE - 2, &[]);
-        for path in [root.join("QClaw"), root.join("QClaw/Nested")] {
-            rows.push(directory(path.clone(), index.get(&path).unwrap()));
-        }
         let scope = Scope {
             excluded: vec![root.join("Unknown-30")],
             root,
             index: Some(Arc::new(index)),
-            filtered: false,
         };
-        let result = candidates(&scope, &rows, &KeepList::default(), &AtomicBool::new(false));
+        let result = candidates(&scope, &KeepList::default(), &AtomicBool::new(false));
         assert_eq!(result.len(), 24);
         assert_eq!(result[0].name, "Unknown-29");
         assert_eq!(result.last().unwrap().name, "Unknown-6");
     }
 
     #[test]
-    fn scope_respects_depth_app_boundaries_exclusions_and_explicit_filters() {
+    fn drive_scope_includes_other_branches_and_respects_depth_app_boundaries_and_exclusions() {
         let root = std::env::temp_dir().join("indexed-scope-fixture");
         let mut index = Index::new(&root);
         for n in 0..130 {
@@ -628,17 +612,18 @@ mod tests {
         put(&mut index, app, "assets", MIN_SIZE, &[]);
         put(&mut index, app, "cache", MIN_SIZE, &[]);
         put(&mut index, 0, "tiny", MIN_SIZE - 1, &[]);
+        let group = put(&mut index, 0, "Downloads", MIN_SIZE * 2, &[]);
+        put(&mut index, group, "nested-tiny", MIN_SIZE - 1, &[]);
         put(&mut index, 0, "manual", MIN_SIZE, &[]);
         put(&mut index, 0, "credentials", MIN_SIZE, &[]);
-        let mut scope = Scope {
+        let scope = Scope {
             excluded: vec![root.join("MANUAL")],
-            root,
+            root: root.clone(),
             index: Some(Arc::new(index)),
-            filtered: false,
         };
         let keep = KeepList::default();
         let stop = AtomicBool::new(false);
-        let items = candidates(&scope, &[], &keep, &stop);
+        let items = candidates(&scope, &keep, &stop);
         assert_eq!(
             items
                 .iter()
@@ -646,7 +631,7 @@ mod tests {
                 .count(),
             130
         );
-        for name in ["three", "Example", "Editor", "cache"] {
+        for name in ["three", "Example", "Editor", "cache", "tiny"] {
             assert!(items.iter().any(|e| e.name == name), "{name}");
         }
         for name in [
@@ -654,18 +639,22 @@ mod tests {
             "level-seven",
             "bin",
             "assets",
-            "tiny",
+            "nested-tiny",
             "manual",
             "credentials",
         ] {
             assert!(!items.iter().any(|e| e.name == name), "{name}");
         }
-        scope.filtered = true;
-        let matched = candidates(&scope, &items[..1], &keep, &stop);
-        assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].path, items[0].path);
+        let mut partial = Index::new(&root.join("Apps"));
+        put(&mut partial, 0, "SomeFolder", MIN_SIZE, &[]);
+        let incomplete_scope = Scope {
+            index: Some(Arc::new(partial)),
+            root,
+            excluded: vec![],
+        };
+        assert!(candidates(&incomplete_scope, &keep, &stop).is_empty());
         stop.store(true, Ordering::Relaxed);
-        assert!(candidates(&scope, &items, &keep, &stop).is_empty());
+        assert!(candidates(&scope, &keep, &stop).is_empty());
     }
 
     #[test]
@@ -691,7 +680,6 @@ mod tests {
         let scope = Scope {
             root: root.clone(),
             index: Some(Arc::new(index)),
-            filtered: false,
             excluded: vec![item.join("hidden")],
         };
         let privacy = Privacy(Vec::new());

@@ -1,4 +1,10 @@
 {
+  "Node.js 运行依赖": "Node.js runtime dependencies",
+  "已安装的插件与技能": "Installed plugins and skills",
+  "未完成下载或续传标记": "Incomplete download or resume marker",
+  "Python 虚拟环境": "Python virtual environment",
+  "NuGet 软件包下载缓存": "NuGet package download cache",
+  "MSYS2 编译与命令行工具": "MSYS2 build and command-line tools",
   "Apifox 接口开发与测试工具": "Apifox API development and testing",
   "Xmind 思维导图软件": "Xmind mind mapping software",
   "Arduino 开发环境": "Arduino development environment",

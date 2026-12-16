@@ -273,7 +273,6 @@ fn parallel_jobs_resume_beyond_120_and_ignore_replies_for_other_batches() {
     let scope = Scope {
         root: root.clone(),
         index: None,
-        filtered: true,
         excluded: Vec::new(),
     };
     let config = Config::default();
@@ -365,7 +364,6 @@ fn failed_wave_stops_dispatch_and_retains_successful_siblings_and_usage() {
     let scope = Scope {
         root: root.clone(),
         index: None,
-        filtered: false,
         excluded: Vec::new(),
     };
     let calls = AtomicUsize::new(0);
@@ -448,7 +446,6 @@ fn one_extra_round_only_for_uncertain_large_folders_with_new_evidence() {
     let scope = Scope {
         root: root.clone(),
         index: Some(Arc::new(index)),
-        filtered: false,
         excluded: Vec::new(),
     };
     let plan = job::Plan {
@@ -501,7 +498,6 @@ fn one_extra_round_only_for_uncertain_large_folders_with_new_evidence() {
     let mut page_scope = Scope {
         root: root.clone(),
         index: scope.index.clone(),
-        filtered: true,
         excluded: Vec::new(),
     };
     let restore = |config: &Config, rows: &[Entry], view: &Scope| {
@@ -592,7 +588,6 @@ fn isolated_empty_response_keeps_other_batches_and_billed_usage() {
     let scope = Scope {
         root: root.clone(),
         index: None,
-        filtered: false,
         excluded: Vec::new(),
     };
     let plan = job::Plan {
@@ -669,13 +664,12 @@ fn ambiguous_third_level_restores_its_independent_child_and_rechecks_changed_evi
     let mut scope = Scope {
         root: root.clone(),
         index: Some(Arc::new(index)),
-        filtered: false,
         excluded: vec![],
     };
     let keep = KeepList::default();
     let stop = AtomicBool::new(false);
     let config = Config::default();
-    let targets = evidence::candidates(&scope, &[], &keep, &stop);
+    let targets = evidence::candidates(&scope, &keep, &stop);
     assert_eq!(targets.len(), 3);
     let models = targets.iter().find(|e| e.name == "Models").unwrap();
     let cache = root.join("cache.json");
@@ -703,22 +697,14 @@ fn ambiguous_third_level_restores_its_independent_child_and_rechecks_changed_evi
                 json!([{"id":1,"purpose":"开发与工具","kind":"dev"}])
             } else {
                 assert!(rows[0].card["branches"].is_array());
-                if scope.filtered {
-                    assert_eq!(rows.len(),1);
-                } else {
-                    assert_eq!(rows.len(),2);
-                    assert_eq!(rows[1].item.path,dirs[3]);
-                }
+                assert_eq!(rows.len(),2);
+                assert_eq!(rows[1].item.path,dirs[3]);
                 json!([{"id":2,"purpose":"本地权重分片","kind":"dev"},{"id":1,"purpose":"Ollama 模型库","kind":"dev"}])
             };
             Ok(Reply{issue:None,text:reply.to_string(),input:30,output:10})
         });
         assert_eq!(found[&dirs[2]], "Ollama 模型库");
-        if scope.filtered {
-            assert_eq!(found.len(), 1);
-        } else {
-            assert_eq!(found[&dirs[3]], "本地权重分片");
-        }
+        assert_eq!(found[&dirs[3]], "本地权重分片");
         calls.load(Ordering::SeqCst)
     };
     assert_eq!(run(&scope, true), 2);
@@ -735,7 +721,6 @@ fn ambiguous_third_level_restores_its_independent_child_and_rechecks_changed_evi
     );
     let another = dirs[3].join("Another");
     fs::create_dir(&another).unwrap();
-    scope.filtered = true;
     assert_eq!(run(&scope, true), 2);
     fs::remove_dir(another).unwrap();
     fs::remove_file(cache).unwrap();

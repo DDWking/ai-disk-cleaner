@@ -90,6 +90,9 @@ fn candidate(path: PathBuf, meta: &Metadata) -> Entry {
 }
 
 fn file_hit(path: PathBuf, meta: &Metadata) -> Option<Hit> {
+    if model::hidden_file(&path) {
+        return None;
+    }
     let ext = path
         .extension()
         .unwrap_or_default()
@@ -97,20 +100,9 @@ fn file_hit(path: PathBuf, meta: &Metadata) -> Option<Hit> {
         .to_ascii_lowercase();
     let temporary = matches!(
         ext.as_str(),
-        "tmp"
-            | "temp"
-            | "dmp"
-            | "log"
-            | "bak"
-            | "old"
-            | "bc!"
-            | "crdownload"
-            | "part"
-            | "aria2"
-            | "xltd"
-            | "qkdownloading"
+        "dmp" | "bak" | "old" | "bc!" | "crdownload" | "part" | "aria2" | "xltd" | "qkdownloading"
     );
-    if matches!(ext.as_str(), "dll" | "exe") || (!temporary && !long_path(&path)) {
+    if !temporary && !long_path(&path) {
         return None;
     }
     let mut entry = candidate(path, meta);
@@ -119,19 +111,9 @@ fn file_hit(path: PathBuf, meta: &Metadata) -> Option<Hit> {
         return None;
     }
     entry.kind = kind;
-    if temporary && entry.size > 0 {
-        if matches!(advice, Advice::Clean | Advice::Suggested) {
-            entry.advice = advice;
-            return Some((entry, reason.into(), HitTag::Other));
-        }
-        if entry.size >= 8 * MIB && matches!(ext.as_str(), "tmp" | "temp" | "log") {
-            entry.advice = Advice::Suggested;
-            return Some((
-                entry,
-                tr!("较大的临时文件或日志，请确认相关程序已退出、无需继续排查。").into(),
-                HitTag::Other,
-            ));
-        }
+    if temporary && entry.size > 0 && matches!(advice, Advice::Clean | Advice::Suggested) {
+        entry.advice = advice;
+        return Some((entry, reason.into(), HitTag::Other));
     }
     long_path(&entry.path).then_some((entry, long_reason().into(), HitTag::Long))
 }
@@ -335,8 +317,19 @@ mod tests {
         for dir in [&cache, &empty, &zero, &hidden] {
             fs::create_dir(dir).unwrap();
         }
-        let log = cache.join("debug.log");
-        fs::File::create(&log).unwrap().set_len(8 * MIB).unwrap();
+        let log = root.join("debug.log");
+        let file = fs::File::create(&log).unwrap();
+        file.set_len(101 * MIB).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        drop(file);
+        assert!(file_hit(log.clone(), &fs::metadata(&log).unwrap()).is_none());
+        fs::remove_file(log).unwrap();
+        let temp = cache.join("debug.tmp");
+        fs::File::create(&temp).unwrap().set_len(8 * MIB).unwrap();
+        let meta = fs::metadata(&temp).unwrap();
+        assert!(file_hit(temp.clone(), &meta).is_none());
+        let long_sys = root.join("sub/".repeat(65)).join("driver.SYS");
+        assert!(file_hit(long_sys, &meta).is_none());
         fs::write(cache.join("plugin.dll"), b"abc").unwrap();
         fs::write(zero.join("file"), []).unwrap();
         let stop = AtomicBool::new(false);
@@ -345,7 +338,7 @@ mod tests {
         let cancelled = find(&root, &KeepList::default(), &stop, |_, _| {
             stop.store(true, Ordering::Relaxed)
         });
-        for file in [log, cache.join("plugin.dll"), zero.join("file")] {
+        for file in [temp, cache.join("plugin.dll"), zero.join("file")] {
             fs::remove_file(file).unwrap();
         }
         for dir in [&cache, &empty, &zero, &hidden, &root] {

@@ -335,18 +335,11 @@ impl Browser {
                 )));
             }
         }
-        let enabled = self.can_identify() && !busy;
-        let (root, filtered) = if running {
-            (&ai.origin, ai.filtered)
+        let enabled = self.can_identify_current_drive();
+        let root = if running {
+            Some(ai.origin.as_path())
         } else {
-            (&self.page.path, self.page.recognition_filtered())
-        };
-        let scope = if filtered {
-            tr!("筛选结果")
-        } else if root.parent().is_none() {
-            tr!("全盘识别")
-        } else {
-            tr!("当前目录及子目录")
+            self.recognition_root()
         };
         let existing = !form.config.api_key.is_empty();
         body.child(caption(tr!("服务地址")))
@@ -451,13 +444,16 @@ impl Browser {
                     .pt(px(10.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .child(format!("{scope} · {}", root.display())),
+                    .child(root.map_or_else(
+                        || tr!("全盘识别").to_owned(),
+                        |root| format!("{} · {}", tr!("全盘识别"), root.display()),
+                    )),
             )
             .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(
                 if running {
                     tr!("后台识别中，可切换磁盘或浏览目录。停止后再次识别会复用已完成的结果。")
                 } else {
-                    tr!("发送脱敏目录名和统计摘要，跳过已纠正、受保护和白名单项。切换磁盘不影响识别，AI 不会勾选或授权删除。")
+                    tr!("识别当前磁盘，不受浏览目录、搜索或筛选影响。仅发送脱敏目录线索，跳过已纠正、受保护和白名单项。AI 不会勾选或授权删除。")
                 },
             ))
             .child(
@@ -466,8 +462,10 @@ impl Browser {
                         tr!("停止识别")
                     } else if self.page.sample() {
                         tr!("示例数据不可识别")
-                    } else if self.page.busy() {
-                        tr!("等待扫描完成")
+                    } else if root.is_none() {
+                        tr!("仅支持本机磁盘识别")
+                    } else if root.is_some_and(|root| self.recognition_scan_pending(root)) {
+                        tr!("等待磁盘扫描完成")
                     } else {
                         tr!("识别用途与建议")
                     };
@@ -486,7 +484,7 @@ impl Browser {
                             s.child(self.btn("refresh-ai", tr!("重新识别"), cx)
                                 .h(px(34.)).px(px(10.)).border_1().border_color(rgb(LINE))
                                 .child(tr!("重新识别"))
-                                .tooltip(|w, cx| Tooltip::new(tr!("跳过缓存，重新识别当前范围，会消耗 Token")).build(w, cx))
+                                .tooltip(|w, cx| Tooltip::new(tr!("跳过缓存，重新识别当前磁盘，会消耗 Token")).build(w, cx))
                                 .on_click(cx.listener(|this, _, _, cx| this.identify(Reuse::ForceRefresh, cx))))
                         })
                 },

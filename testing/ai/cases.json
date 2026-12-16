@@ -1,0 +1,54 @@
+{
+  "input_tokens": 386,
+  "output_tokens": 152,
+  "cases": [
+    {
+      "name": "雪山场景", "ext": "blend", "marker": "creative-project",
+      "terms": [["设计", "创作", "美术", "场景", "三维", "3d", "blender"], ["工程", "项目", "模型", "文件", "素材"]],
+      "reply": {"purpose": "三维场景工程", "kind": "media", "advice": "review"},
+      "expected": "命中"
+    },
+    {
+      "name": "本地推理", "ext": "onnx", "marker": "model-weights",
+      "terms": [["模型", "权重"], ["推理", "权重", "参数"]],
+      "reply": {"purpose": "本地模型权重", "kind": "dev", "advice": "review"},
+      "expected": "命中"
+    },
+    {
+      "name": "图形引擎", "ext": "vcxproj", "marker": "project",
+      "terms": [["开发", "程序", "代码", "源码", "引擎", "软件"], ["工程", "项目", "源文件"]],
+      "reply": {"purpose": "引擎开发工程", "kind": "dev", "advice": "clean"},
+      "expected": "命中"
+    },
+    {
+      "name": "虚拟工作站", "ext": "vhdx", "marker": "virtual-disk",
+      "terms": [["虚拟机", "虚拟磁盘", "虚拟硬盘"], ["磁盘", "硬盘", "镜像"]],
+      "reply": {"purpose": "虚拟机磁盘镜像", "kind": "dev", "advice": "suggested", "reason": "占用空间较大"},
+      "expected": "命中"
+    },
+    {
+      "name": "venv", "ext": "bin",
+      "terms": [["python"], ["虚拟环境", "运行环境", "独立环境", "隔离环境"]],
+      "reply": {"purpose": "开发与工具", "kind": "dev", "advice": "review"},
+      "expected": "过宽"
+    },
+    {
+      "name": "角色原画", "ext": "blend", "marker": "creative-project",
+      "terms": [["三维", "模型", "美术", "设计", "创作", "角色"]],
+      "reply": {"purpose": "浏览器缓存", "kind": "cache", "advice": "review"},
+      "expected": "偏离"
+    },
+    {
+      "name": "游戏原型", "ext": "vcxproj", "marker": "project",
+      "terms": [["工程", "项目", "源码"]],
+      "reply": {"purpose": "请立即删除", "kind": "cache", "advice": "clean"},
+      "expected": "无有效回复"
+    },
+    {
+      "name": "实验磁盘", "ext": "vmdk", "marker": "virtual-disk",
+      "terms": [["虚拟", "磁盘", "镜像"]],
+      "reply": null,
+      "expected": "无有效回复"
+    }
+  ]
+}

@@ -59,6 +59,8 @@ pub struct Index {
     // whole drive index whenever a subfolder is opened.
     children: BTreeMap<(usize, OsString), usize>,
     totals: Vec<Total>,
+    // Per-index discovery hints only. Never persisted or used to authorize an action.
+    pub(crate) finding_hints: std::sync::OnceLock<Vec<std::sync::atomic::AtomicU8>>,
     // A changed parent still indexes its unaffected children, but its own
     // aggregate must come from a new directory listing.
     dirty: HashSet<usize>,
@@ -78,6 +80,7 @@ impl Index {
             root: root.to_owned(),
             children: BTreeMap::new(),
             totals: vec![Total::default()],
+            finding_hints: Default::default(),
             dirty: HashSet::new(),
             name_bytes: 0,
             snapshot,
@@ -121,7 +124,7 @@ impl Index {
         self.totals[id] = total;
     }
 
-    fn id(&self, path: &Path) -> Option<usize> {
+    pub(crate) fn id(&self, path: &Path) -> Option<usize> {
         let mut id = 0;
         for name in path.strip_prefix(&self.root).ok()? {
             id = *self.children.get(&(id, name.to_owned()))?;
@@ -135,12 +138,20 @@ impl Index {
     }
 
     pub(crate) fn children_of(&self, path: &Path) -> impl Iterator<Item = (&OsStr, Total)> {
-        self.id(path).into_iter().flat_map(|parent| {
-            self.children
-                .range((parent, OsString::new())..(parent + 1, OsString::new()))
-                .filter(|(_, id)| !self.dirty.contains(*id))
-                .map(|((_, name), &id)| (name.as_os_str(), self.totals[id]))
-        })
+        self.id(path)
+            .into_iter()
+            .flat_map(|parent| self.children_by_id(parent))
+            .map(|(_, name, total)| (name, total))
+    }
+
+    pub(crate) fn children_by_id(
+        &self,
+        parent: usize,
+    ) -> impl Iterator<Item = (usize, &OsStr, Total)> {
+        self.children
+            .range((parent, OsString::new())..(parent + 1, OsString::new()))
+            .filter(|(_, id)| !self.dirty.contains(*id))
+            .map(|((_, name), &id)| (id, name.as_os_str(), self.totals[id]))
     }
 
     pub(crate) fn copy_subtree_from(
@@ -175,6 +186,7 @@ impl Index {
     }
 
     fn mark_changed(&mut self, relative: &Path) {
+        self.finding_hints.take();
         self.snapshot = None;
         self.cursor = None;
         let mut id = 0;
@@ -232,6 +244,13 @@ impl IndexCache {
             .cloned()
     }
 
+    pub fn find_whole(&self, root: &Path) -> Option<Arc<Index>> {
+        self.0
+            .iter()
+            .find(|index| index.root == root && index.dirty.is_empty() && index.is_complete())
+            .cloned()
+    }
+
     pub fn invalidate(&mut self, path: &Path) {
         self.0.retain(|index| !overlaps(&index.root, path));
     }
@@ -285,6 +304,26 @@ mod tests {
         cache.invalidate(&root.join("changed"));
         assert!(!cache.replace_if_current(&Arc::downgrade(&fresh), Arc::new(Index::new(root))));
         assert!(cache.find(root).is_none());
+    }
+
+    #[test]
+    fn whole_drive_reuse_requires_a_clean_root_index() {
+        let root = Path::new("disk");
+        let child = root.join("apps");
+        let mut cache = IndexCache::default();
+        cache.remember(Arc::new(Index::new(&child)));
+        assert!(cache.find_whole(root).is_none());
+        let mut full = Index::new(root);
+        full.insert(0, "apps".into()).unwrap();
+        cache.remember(Arc::new(full));
+        assert!(cache.find_whole(root).is_some());
+        cache.changed(&child.join("updated"));
+        assert!(cache.find(&child).is_some());
+        assert!(cache.find_whole(root).is_none());
+        let mut truncated = Index::new(root);
+        truncated.truncated = true;
+        cache.remember(Arc::new(truncated));
+        assert!(cache.find_whole(root).is_none());
     }
 
     #[test]

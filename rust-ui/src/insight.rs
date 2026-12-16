@@ -106,6 +106,7 @@ impl Facts {
             lower.make_ascii_lowercase();
             self.flags |= match &*lower {
                 b".git" => GUARDED | PROJECT,
+                b".codex-plugin" | b".claude-plugin" => GUARDED,
                 b".ssh" | b".gnupg" | b".codex" | b".claude" | b".gemini" | b"appdata"
                 | b"xwechat_files" | b"telegram desktop" | b"windowsapps" | b"saved games"
                 | b"vmware" | b"virtualbox vms" | b"virtual machines" | b"wsl" | b"lxss" => GUARDED,
@@ -266,6 +267,33 @@ impl Facts {
         self.has(UNINSTALLER) || self.has(EXECUTABLE) && self.has(LIBRARY)
     }
 
+    // Only the files directly in a folder can establish an application root.
+    // An executable and library in an unrelated download pile are not enough.
+    pub(crate) fn application(&self, path: &Path) -> bool {
+        if !self.software() || self.project() || self.has(SOURCE) {
+            return false;
+        }
+        let Some(name) = path.file_name() else {
+            return false;
+        };
+        ![
+            "downloads",
+            "download",
+            "下载",
+            "下载文件",
+            "desktop",
+            "桌面",
+            "documents",
+            "文档",
+            "temp",
+            "tmp",
+            "users",
+            "programdata",
+        ]
+        .iter()
+        .any(|other| name.eq_ignore_ascii_case(other))
+    }
+
     fn dominant(&self, n: u16) -> bool {
         n >= 2 && self.files < u16::MAX && u32::from(n) * 3 >= u32::from(self.files) * 2
     }
@@ -305,6 +333,9 @@ pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
     } else {
         kind
     };
+    if facts.application(&entry.path) {
+        return (kind, Advice::Protected, model::component().2);
+    }
     if facts.has(GUARDED) {
         return (
             kind,
@@ -406,6 +437,10 @@ pub fn priority(entry: &Entry, facts: &Facts) -> u8 {
         return 0;
     }
     let (kind, advice, _) = classify(entry, facts);
+    classified_priority(entry, facts, kind, advice)
+}
+
+pub(crate) fn classified_priority(entry: &Entry, facts: &Facts, kind: Kind, advice: Advice) -> u8 {
     match advice {
         Advice::Protected => 0,
         Advice::Clean => 4,
@@ -541,6 +576,45 @@ mod tests {
     }
 
     #[test]
+    fn installation_layout_beats_media_document_age_and_cache_rules() {
+        let photos = observed(&["banner.png", "icon.png"], &[]);
+        let docs = observed(&["a.txt", "b.pdf"], &[]);
+        for path in [
+            "C:/Program Files (x86)/Microsoft/Edge/Application/159/VisualElements",
+            "C:/PROGRAM FILES/Vendor/App/GPUCache",
+            "Q:/Users/Example/AppData/Local/Programs/Editor/docs",
+            "Q:/ae/Adobe After Effects 2026/Support Files/OpenColorIO-Configs/ACES 1.2",
+            "Q:/ps/Adobe Photoshop 2026/Required/DynamicLink/ACES 1.2",
+            "Q:/DingDing/main/current_new/plugins/tblive",
+            "Q:/Portable/DSH Desktop/resources/app/node_modules/@deepseek-ai",
+            "Q:/Dev/Project/node_modules/@scope",
+        ] {
+            let e = directory(path);
+            for facts in [photos, docs] {
+                assert_eq!(classify(&e, &facts).1, Advice::Protected, "{path}");
+            }
+            let mut basket = crate::basket::Basket::default();
+            basket.toggle(&e, &Default::default());
+            assert!(basket.is_empty());
+        }
+        for path in [
+            "Q:/Art/VisualElements",
+            "Q:/Study/ACES 1.2",
+            "Q:/Program Files old/Photos",
+        ] {
+            assert_eq!(
+                classify(&directory(path), &photos).1,
+                Advice::Suggested,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            classify(&directory("Q:/project/node_modules"), &Facts::default()).1,
+            Advice::Suggested
+        );
+    }
+
+    #[test]
     fn chromium_programs_are_not_games_and_components_do_not_unlock_cleanup() {
         let app = observed(
             &[
@@ -555,7 +629,7 @@ mod tests {
         let restored = Facts::from_bytes(app.to_bytes());
         assert!(!restored.markers().any(|m| m == "game"));
         let found = classify(&directory("D:/Editor"), &restored);
-        assert_eq!((found.0, found.1), (Kind::Apps, Advice::Review));
+        assert_eq!((found.0, found.1), (Kind::Apps, Advice::Protected));
         assert_eq!(
             classify(&directory("D:/SteamLibrary/Editor"), &restored).0,
             Kind::Games
@@ -580,7 +654,7 @@ mod tests {
         ] {
             assert!(facts.markers().any(|m| m == "game"));
             let result = classify(&directory("D:/Client"), &facts);
-            assert_eq!((result.0, result.1), (Kind::Games, Advice::Review));
+            assert_eq!((result.0, result.1), (Kind::Games, Advice::Protected));
         }
     }
 

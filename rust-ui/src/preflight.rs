@@ -205,6 +205,18 @@ fn check_location(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<(
         if !meta.is_dir() {
             return Err(changed().into());
         }
+        // A plugin installed outside the standard manager layout may still
+        // have a manifest alongside the selected assets. Never read its contents.
+        for marker in [".codex-plugin", ".claude-plugin"] {
+            match fs::symlink_metadata(ancestor.join(marker)) {
+                Ok(_) => return Err(blocked().into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(failure(e)),
+            }
+        }
+        if crate::scan::application_root(ancestor, stop) {
+            return Err(model::component().2.into());
+        }
     }
     Ok(())
 }
@@ -300,20 +312,38 @@ fn inspect(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<Stamp, S
     let mut bytes = if entry.is_dir { 0 } else { meta.len() };
     let mut stack = Vec::new();
     if entry.is_dir {
-        stack.push((target, fs::read_dir(&entry.path).map_err(failure)?));
+        stack.push((
+            target,
+            fs::read_dir(&entry.path).map_err(failure)?,
+            entry.path.clone(),
+            crate::insight::Facts::default(),
+        ));
     }
     // Hold each ancestor handle without delete sharing while walking its
     // children. Memory and open handles scale with depth, not file count.
-    while let Some((_, iter)) = stack.last_mut() {
+    while let Some((_, iter, folder, facts)) = stack.last_mut() {
         cancelled(stop)?;
         let Some(item) = iter.next() else {
+            // Check already enumerated names even when a whole parent was
+            // selected before an installation appeared underneath it.
+            if facts.application(folder) {
+                return Err(model::component().2.into());
+            }
             stack.pop();
             continue;
         };
         let path = item.map_err(failure)?.path();
         let (file, meta) = probe(&path, &mut digest)?;
+        if let Some(name) = path.file_name() {
+            facts.observe(name, meta.is_dir(), None);
+        }
         if meta.is_dir() {
-            stack.push((file, fs::read_dir(path).map_err(failure)?));
+            stack.push((
+                file,
+                fs::read_dir(&path).map_err(failure)?,
+                path,
+                crate::insight::Facts::default(),
+            ));
         } else {
             bytes = bytes.checked_add(meta.len()).ok_or(changed())?;
             if bytes > entry.size {
@@ -548,6 +578,74 @@ mod tests {
             assert_eq!(kind.reason(false), english_entry(file).unwrap(), "{kind:?}");
         }
         set_lang(Lang::Zh);
+    }
+
+    #[test]
+    fn preflight_rejects_a_component_or_a_parent_containing_an_installed_app() {
+        let root = std::env::temp_dir().join(format!("app-guard-check-{}", std::process::id()));
+        let app = root.join("Editor");
+        let assets = app.join("Themes");
+        fs::create_dir_all(&assets).unwrap();
+        let files = [
+            app.join("Editor.exe"),
+            app.join("lib.dll"),
+            assets.join("icon.png"),
+        ];
+        for path in &files {
+            fs::write(path, b"a").unwrap();
+        }
+        let keep = KeepList::default();
+        let stop = AtomicBool::new(false);
+        let part = inspect(&entry(&assets, 1), &keep, &stop);
+        let parent = inspect(&entry(&root, 3), &keep, &stop);
+        for path in files {
+            fs::remove_file(path).unwrap();
+        }
+        for path in [assets, app, root] {
+            fs::remove_dir(path).unwrap();
+        }
+        assert_eq!(part.unwrap_err(), model::component().2);
+        assert_eq!(parent.unwrap_err(), model::component().2);
+    }
+
+    #[test]
+    fn plugin_guard_checks_stale_advice_parents_and_new_sibling_manifests() {
+        let root = std::env::temp_dir().join(format!(
+            "plugin-guard-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let plugins = root.join(r".Codex\Plugins\cache\vendor");
+        let normal = root.join("GPUCache");
+        let marker = root.join(".codex-plugin");
+        let stop = AtomicBool::new(false);
+        fs::create_dir(&normal).unwrap();
+        fs::write(normal.join("asset"), b"a").unwrap();
+        let good = entry(&normal, 1);
+        let stamp = check(&good, &stop).unwrap();
+        recheck(&good, &stamp, &stop).unwrap();
+        fs::create_dir_all(&plugins).unwrap();
+        let skill = plugins.join("SKILL.md");
+        fs::write(&skill, b"s").unwrap();
+        for (p, size) in [(&root, 2), (&plugins, 1), (&skill, 1)] {
+            let mut stale = entry(p, size);
+            stale.advice = Advice::Clean;
+            assert_eq!(check(&stale, &stop).unwrap_err(), blocked());
+            assert_eq!(recheck(&stale, &stamp, &stop).unwrap_err(), blocked());
+        }
+        fs::create_dir(&marker).unwrap();
+        assert_eq!(recheck(&good, &stamp, &stop).unwrap_err(), blocked());
+        fs::remove_dir(&marker).unwrap();
+        fs::remove_file(&skill).unwrap();
+        fs::remove_file(normal.join("asset")).unwrap();
+        fs::remove_dir(&normal).unwrap();
+        for p in plugins.ancestors().take_while(|p| p.starts_with(&root)) {
+            fs::remove_dir(p).unwrap();
+        }
     }
 
     #[test]

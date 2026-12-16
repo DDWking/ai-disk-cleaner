@@ -1,0 +1,6 @@
+python python3 虚拟环境 venv 运行环境 运行时 解释器 runtime 依赖 库 包 site-packages
+steam 游戏库 客户端 安装 程序 unity unreal 引擎 组件 资源
+.net dotnet node.js nodejs node_modules javascript js 项目 工程 源码
+vscode vs code 编辑器 chrome edge 浏览器 firefox nuget java jdk c++ 编译 git 版本控制
+npm pip 缓存 cache http 着色器 shader 图形 gpu nvidia direct3d chromium
+应用数据 文件夹 软件目录 数据文件 未归类 其他 文档 视频 音乐 备份 模型 权重

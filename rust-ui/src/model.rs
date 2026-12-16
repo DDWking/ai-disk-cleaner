@@ -8,6 +8,7 @@ use std::{
 
 #[path = "rules.rs"]
 mod rules;
+pub(crate) use rules::{download_marker, plugin_tree};
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -153,8 +154,22 @@ fn blocked(path: &str) -> bool {
     })
 }
 
+/// Standalone files omitted from browsing and suggestions. Call only for
+/// files: similarly named directories still need to be browsable and counted.
+pub(crate) fn hidden_file(path: &Path) -> bool {
+    match path.extension() {
+        Some(ext) => ["dll", "exe", "sys", "tmp", "temp", "log"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix)),
+        None => path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(".log")),
+    }
+}
+
 pub(crate) fn file_kind(ext: &str) -> Kind {
     match ext {
+        "log" => Kind::Apps,
         "jpg" | "jpeg" | "png" | "webp" | "heic" | "bmp" | "gif" | "svg" | "raw" | "mp4"
         | "mov" | "mkv" | "webm" | "avi" | "wmv" | "flv" | "mp3" | "flac" | "m4a" | "wav"
         | "aac" | "ncm" | "m4v" | "rmvb" | "ogg" | "ape" | "cr2" | "nef" | "ass" | "srt"
@@ -285,13 +300,57 @@ fn dir_kind(name: &str) -> Kind {
     }
 }
 
+pub(crate) fn python_env_name(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case("venv") || name.eq_ignore_ascii_case(".venv")
+}
+
+// A private runtime immediately under a per-app data directory is not a
+// developer's disposable project environment. Also protect its descendants
+// when preflight recursively checks a parent via classify().
+pub(crate) fn python_app(path: &Path) -> Option<&str> {
+    let app = path.parent()?;
+    let area = app.parent()?;
+    let name = area.file_name()?;
+    if ["Local", "Roaming", "LocalLow"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        && area.parent()?.file_name()?.eq_ignore_ascii_case("AppData")
+    {
+        return app.file_name()?.to_str();
+    }
+    None
+}
+
 pub fn classify(path: &Path, is_dir: bool, modified: Option<SystemTime>) -> (Kind, Advice) {
     let (kind, advice, _) = rules::evaluate(path, is_dir, modified, None);
     (kind, advice)
 }
 
+pub(crate) fn component() -> (Kind, Advice, &'static str) {
+    (
+        Kind::Apps,
+        Advice::Protected,
+        tr!(
+            "软件安装文件或运行组件，单独删除可能导致软件无法使用。请通过软件自身或系统的应用管理卸载。"
+        ),
+    )
+}
+
 /// Local evidence only. The caller overlays the current keep list after this pass.
 pub fn analyze(e: &Entry) -> (Kind, Advice, &'static str) {
+    // A developer can reinstall a whole dependency tree. Never offer one
+    // package or its assets as an independent cleanup target. The recursive
+    // preflight still checks every descendant for intrinsic protection.
+    if e.path.ancestors().skip(1).any(|p| {
+        p.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("node_modules") || python_env_name(n))
+    }) {
+        return (
+            Kind::Dev,
+            Advice::Protected,
+            tr!("这是依赖包的一部分，单独删除可能导致程序或项目无法运行。请使用包管理器处理。"),
+        );
+    }
     rules::evaluate(&e.path, e.is_dir, e.modified, Some((e.size, e.complete)))
 }
 
@@ -357,7 +416,7 @@ mod tests {
         assert_eq!(classify(movie, false, None).1, Advice::Review);
         assert_eq!(
             classify(Path::new(r"D:\备份.bak"), false, old).1,
-            Advice::Suggested
+            Advice::Review
         );
     }
 }

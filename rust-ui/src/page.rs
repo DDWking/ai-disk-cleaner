@@ -13,7 +13,9 @@ use std::{
 };
 mod groups;
 pub use groups::{CopyInfo, ResultGroup, TableRow};
+mod rollup;
 mod scope;
+pub use rollup::SuggestionHistory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Filter {
@@ -32,12 +34,12 @@ impl Filter {
             Self::Both(a, _) => a.label(),
         }
     }
-    fn matches(self, e: &Entry) -> bool {
+    fn matches(self, kind: Kind, advice: Option<Advice>) -> bool {
         match self {
             Self::All => true,
-            Self::Kind(k) => k == e.kind,
-            Self::Advice(a) => a == e.advice,
-            Self::Both(a, k) => a == e.advice && k == e.kind,
+            Self::Kind(k) => k == kind,
+            Self::Advice(a) => Some(a) == advice,
+            Self::Both(a, k) => Some(a) == advice && k == kind,
         }
     }
     pub fn active(self, tab: Self) -> bool {
@@ -88,6 +90,7 @@ pub enum Status {
     Error(String),
 }
 
+#[derive(Clone)]
 struct Duplicate {
     group: usize,
     copies: usize,
@@ -114,7 +117,8 @@ pub struct Page {
     identities: HashMap<PathBuf, crate::identity::Role>,
     parents: HashMap<usize, usize>,
     directory_hints: HashMap<PathBuf, crate::scan::FolderHint>,
-    clean_inside: HashMap<usize, u64>,
+    inside: HashMap<usize, scope::Inside>,
+    rollup: rollup::Rollup,
     // Some(empty) means this page has already completed a check with no hits.
     duplicates: Option<HashMap<usize, Duplicate>>,
     indexed_len: usize,
@@ -171,11 +175,36 @@ impl Page {
     pub fn direct_counts(&self, i: usize) -> Option<(u16, u16)> {
         self.facts.get(&i).map(Facts::direct_counts)
     }
+    pub fn python_env_owner(&self, i: usize) -> Option<&str> {
+        let path = &self.entries.get(i)?.path;
+        if self.identities.get(path)?.python_env() && self.manual_purpose(i).is_none() {
+            return model::python_app(path);
+        }
+        None
+    }
     pub fn purpose(&self, i: usize) -> Option<(&str, &'static str)> {
         if self.is_duplicate(i) {
             return Some((tr!("重复文件"), tr!("本地识别")));
         }
-        let path = &self.entries[i].path;
+        if let Some(label) = self.shared_purpose(i) {
+            return Some(label);
+        }
+        let entry = &self.entries[i];
+        if !entry.is_dir
+            && entry
+                .name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| model::download_marker(&ext.to_ascii_lowercase()))
+        {
+            return Some((tr!("未完成下载或续传标记"), tr!("本地识别")));
+        }
+        if !entry.is_dir
+            && let Some((_, ext)) = entry.name.rsplit_once('.')
+            && (ext.eq_ignore_ascii_case("bak") || ext.eq_ignore_ascii_case("old"))
+        {
+            return Some((tr!("备份或旧版本 · 建议保留"), tr!("本地识别")));
+        }
+        let path = &entry.path;
         let local = self.identities.get(path);
         if let Some(role) = local.filter(|r| r.specific())
             && self.manual_purpose(i).is_none()
@@ -189,6 +218,10 @@ impl Page {
             .get(&self.entries[i].path)
             .map(|d| (d.purpose.as_str(), tr!("AI 识别")))
             .or_else(|| local.map(|r| (r.label(), tr!("本地识别"))))
+            .or_else(|| {
+                (entry.is_dir && entry.size > 0 && model::python_env_name(entry.name.as_ref()))
+                    .then(|| (tr!("可能是 Python 虚拟环境"), tr!("本地识别")))
+            })
     }
     pub fn purpose_counts(&self) -> (usize, usize) {
         let ai = self
@@ -209,9 +242,6 @@ impl Page {
         self.match_labels(keep);
         self.refresh_decisions();
         self.rebuild();
-    }
-    pub fn recognition_filtered(&self) -> bool {
-        self.filter != Filter::All || !self.query.trim().is_empty()
     }
     /// Local-only identities must not re-enter the recursive AI walk via the
     /// scan index even when they are absent from the current list of rows.
@@ -236,10 +266,11 @@ impl Page {
             let Some(decision) = decisions.get(&entry.path) else {
                 continue;
             };
-            if matches!(
-                self.identities.get(&entry.path),
-                Some(crate::identity::Role::Product(_))
-            ) || self.purposes.get(&entry.path) == Some(decision)
+            if self
+                .identities
+                .get(&entry.path)
+                .is_some_and(|r| r.python_env() || matches!(r, crate::identity::Role::Product(_)))
+                || self.purposes.get(&entry.path) == Some(decision)
                 || self
                     .imported
                     .get(&entry.path)
@@ -254,35 +285,6 @@ impl Page {
         }
         self.finish_batch();
     }
-    pub fn recognition_items(&self, limit: usize) -> Vec<Entry> {
-        let include_nested = !self.recognition_filtered();
-        let nested = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&i| include_nested && i >= self.direct);
-        self.visible
-            .iter()
-            .copied()
-            .chain(nested)
-            .filter(|i| {
-                let e = &self.entries[*i];
-                e.is_dir
-                    && e.complete
-                    && e.advice != Advice::Protected
-                    && !matches!(
-                        self.identities.get(&e.path),
-                        Some(crate::identity::Role::Product(_))
-                    )
-                    && self
-                        .imported
-                        .get(&e.path)
-                        .is_none_or(|label| label.source != Source::User)
-            })
-            .take(limit)
-            .map(|i| self.entries[i].clone())
-            .collect()
-    }
     pub fn identified(&mut self, path: PathBuf, purpose: String) {
         self.decided(
             path,
@@ -293,10 +295,11 @@ impl Page {
         );
     }
     pub fn decided(&mut self, path: PathBuf, decision: Decision) {
-        if self
-            .imported
-            .get(&path)
-            .is_some_and(|label| label.source == Source::User)
+        if self.identities.get(&path).is_some_and(|r| r.python_env())
+            || self
+                .imported
+                .get(&path)
+                .is_some_and(|label| label.source == Source::User)
         {
             return;
         }
@@ -318,12 +321,28 @@ impl Page {
         &self.growth
     }
     pub fn explanation(&self, i: usize) -> &str {
-        self.duplicates
-            .as_ref()
-            .and_then(|hits| hits.get(&i))
-            .map(|hit| &hit.reason)
-            .or_else(|| self.hints.get(&i))
-            .map_or_else(|| self.local(i).2, String::as_str)
+        let path = &self.entries[i].path;
+        if self.identities.get(path).is_some_and(|r| r.python_env()) {
+            return if model::python_app(path).is_some() {
+                tr!(
+                    "这里存放软件专用的 Python 解释器和第三方库。单独删除可能导致软件无法启动或部分功能失效。还在使用请保留，不再使用请通过应用管理卸载。"
+                )
+            } else {
+                tr!(
+                    "这里存放项目独立使用的 Python 解释器和第三方库。删除后项目可能无法运行，请先确认能按依赖清单重建环境。"
+                )
+            };
+        }
+        if self.mixed_folder(i) {
+            return tr!(
+                "内有需要保留的内容，不能整夹删除。请进入文件夹，单独核对可清理或建议整理的项目。"
+            );
+        }
+        self.duplicate(i)
+            .map(|hit| hit.reason.as_str())
+            .or_else(|| self.shared_reason(i))
+            .or_else(|| self.hints.get(&i).map(String::as_str))
+            .unwrap_or_else(|| self.local(i).2)
     }
     fn sibling_hints(&mut self) {
         if self.sample() {
@@ -490,6 +509,7 @@ impl Page {
         )
     }
     pub fn refresh_protection(&mut self, keep: &KeepList) {
+        self.clear_shared();
         self.clear_duplicates();
         self.purposes.retain(|path, _| !keep.covers(path));
         if self.sample() {
@@ -515,8 +535,12 @@ impl Page {
         self.ordered_by = None;
         self.rebuild();
     }
-    fn classify(e: &mut Entry, keep: &KeepList) {
-        let (kind, advice, _) = model::analyze(e);
+    fn classify(e: &mut Entry, keep: &KeepList, component: bool) {
+        let (kind, advice, _) = if component {
+            model::component()
+        } else {
+            model::analyze(e)
+        };
         e.kind = kind;
         e.advice = if !keep.paths().is_empty() && keep.covers(&e.path) {
             Advice::Protected
@@ -540,6 +564,7 @@ impl Page {
         match msg {
             Update::Listed(rows) => {
                 // Rebuild clears generated rows, keeping restored expansion paths.
+                self.rollup = Default::default();
                 self.purposes.clear();
                 self.imported.clear();
                 self.legacy = Labels::default();
@@ -550,7 +575,7 @@ impl Page {
                 self.identities.clear();
                 self.parents.clear();
                 self.duplicates = None;
-                self.clean_inside.clear();
+                self.inside.clear();
                 self.changed_decisions = false;
                 self.direct = rows.len();
                 self.indexed_len = self.direct;
@@ -558,7 +583,7 @@ impl Page {
                 self.entries = rows;
                 if !self.sample() {
                     for e in &mut self.entries {
-                        Self::classify(e, keep);
+                        Self::classify(e, keep, self.stats.inside_application);
                     }
                 }
                 self.ordered_by = None;
@@ -575,7 +600,7 @@ impl Page {
                 self.needs_rebuild = true;
                 e.size = n;
                 e.complete = complete;
-                Self::classify(e, keep);
+                Self::classify(e, keep, self.stats.inside_application);
                 if old_kind != e.kind && self.sort == Sort::Kind {
                     self.ordered_by = None;
                 }
@@ -682,7 +707,7 @@ mod tests {
         assert_eq!(page.purpose(0).unwrap().0, "手绘原稿");
         assert_eq!(page.manual_purpose(0), Some("手绘原稿"));
         assert_eq!(page.purpose_counts(), (0, 1));
-        assert!(page.recognition_items(1).is_empty());
+        assert!(page.manual_paths().any(|p| p == &path));
         page.identified(path.clone(), "过期回复".into());
         page.replace_labels(Labels::default(), &keep);
         assert_eq!(page.manual_purpose(0), None);
@@ -738,14 +763,17 @@ mod tests {
                 source: Source::User,
             },
         );
+        page.query = "no-matching-folder".to_owned();
+        page.filter = Filter::Kind(Kind::Docs);
+        page.rebuild();
+        assert!(page.visible.is_empty());
         page.apply_recognition(&updates, &keep);
         assert_eq!(page.purpose_counts(), (1, 1));
         assert_eq!(page.entries[0].kind, Kind::Docs);
         assert_eq!(page.manual_purpose(3), Some("手动标签"));
-        page.query = "studio-two".to_owned();
+        page.query.clear();
         page.rebuild();
-        assert!(page.recognition_filtered());
-        assert!(page.recognition_items(usize::MAX).is_empty());
+        assert_eq!(page.visible, vec![0]);
     }
     #[test]
     fn growth_requires_complete_pairs_and_keeps_protection_and_f5_priority() {

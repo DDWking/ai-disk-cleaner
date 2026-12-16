@@ -141,26 +141,30 @@ fn managed_dir(path: &Path) -> bool {
         "node_modules",
         "site-packages",
         ".venv",
+        "venv",
     ]
     .iter()
     .any(|part| name.eq_ignore_ascii_case(part))
 }
 
-fn runtime_file(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| {
-        [
-            "dll", "exe", "sys", "dylib", "so", "pak", "ucas", "utoc", "vpk", "assets", "resS",
-            "unity3d", "bank", "bundle", "upk",
-        ]
-        .iter()
-        .any(|kind| ext.eq_ignore_ascii_case(kind))
-    })
+fn excluded_file(path: &Path) -> bool {
+    model::hidden_file(path)
+        || path.extension().is_some_and(|ext| {
+            [
+                "dylib", "so", "pak", "ucas", "utoc", "vpk", "assets", "resS", "unity3d", "bank",
+                "bundle", "upk",
+                // Identical rollback copies can belong to separate apps.
+                "bak", "old",
+            ]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
 }
 
 // Also enforce eligibility when a previously verified group is projected
 // onto a page, including mixed groups with a personal and an installed copy.
 pub(crate) fn eligible_path(path: &Path) -> bool {
-    !runtime_file(path) && !path.ancestors().skip(1).any(managed_dir)
+    !excluded_file(path) && !path.ancestors().skip(1).any(managed_dir)
 }
 
 fn directory(path: &Path) -> bool {
@@ -311,7 +315,7 @@ impl<F: FnMut(u64, u64)> Search<'_, F> {
                 }
                 continue;
             }
-            if runtime_file(&path) {
+            if excluded_file(&path) {
                 continue;
             }
             let Ok(modified) = meta.modified() else {
@@ -433,10 +437,20 @@ pub fn find(
         }
     }
     let mut output = Vec::new();
+    // A portable application can live outside Program Files. Only probe the
+    // ancestors of verified copies, once per directory for this search.
+    let mut app_roots = BTreeMap::new();
     for (size, group) in verified {
         let mut entries = Vec::new();
         for mut item in group {
             search.check(false)?;
+            if item.path.ancestors().skip(1).any(|p| {
+                *app_roots
+                    .entry(p.to_owned())
+                    .or_insert_with(|| crate::scan::application_root(p, stop))
+            }) {
+                continue;
+            }
             if item.open(size).is_ok() {
                 entries.push(item.into_entry(size));
             } else {
@@ -524,6 +538,39 @@ mod tests {
     }
 
     #[test]
+    fn portable_program_resources_are_not_spare_personal_copies() {
+        let root = std::env::temp_dir().join(format!("dup-portable-{}", std::process::id()));
+        let app = root.join("Editor");
+        let assets = app.join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        let files = [
+            root.join("intro.mp4"),
+            assets.join("intro.mp4"),
+            app.join("editor.exe"),
+            app.join("engine.dll"),
+        ];
+        for path in &files[..2] {
+            File::create(path).unwrap().set_len(MIN_SIZE).unwrap();
+        }
+        for path in &files[2..] {
+            fs::write(path, b"x").unwrap();
+        }
+        let hits = find(
+            &root,
+            &KeepList::default(),
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        for path in files {
+            fs::remove_file(path).unwrap();
+        }
+        for dir in [assets, app, root] {
+            fs::remove_dir(dir).unwrap();
+        }
+        assert!(hits.unwrap().is_empty());
+    }
+
+    #[test]
     fn installed_copies_cannot_create_or_inflate_a_personal_duplicate_group() {
         let root = std::env::temp_dir().join(format!("dup-scope-{}", std::process::id()));
         let game = root.join("Library/SteamApps/common/Example");
@@ -540,6 +587,10 @@ mod tests {
             deps.join("intro.mp4"),
             docs.join("sample.bank"),
             docs.join("sample.assets.resS"),
+            docs.join("sample.tmp"),
+            docs.join("other.TEMP"),
+            docs.join("trace.LOG"),
+            docs.join("driver.SYS"),
             docs.join("intro.mp4"),
         ] {
             make(file);
@@ -572,6 +623,10 @@ mod tests {
             deps.join("intro.mp4"),
             docs.join("sample.bank"),
             docs.join("sample.assets.resS"),
+            docs.join("sample.tmp"),
+            docs.join("other.TEMP"),
+            docs.join("trace.LOG"),
+            docs.join("driver.SYS"),
             docs.join("intro.mp4"),
             docs.join("another name.mp4"),
         ] {

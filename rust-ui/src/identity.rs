@@ -28,6 +28,8 @@ pub enum Role {
     Project,
     FullStack,
     Node,
+    NodeDependencies,
+    Plugins,
     Unity,
     Projects,
     Programs,
@@ -54,6 +56,9 @@ pub enum Role {
 }
 
 impl Role {
+    pub(crate) fn python_env(&self) -> bool {
+        matches!(self, Self::Context(context::Cue::PythonEnv))
+    }
     pub(crate) fn label(&self) -> &str {
         match self {
             Self::Context(cue) => cue.label(),
@@ -70,6 +75,8 @@ impl Role {
             Self::Project => tr!("开发工程与源码"),
             Self::FullStack => tr!("前后端开发工程"),
             Self::Node => tr!("Node.js 工程与依赖"),
+            Self::NodeDependencies => tr!("Node.js 运行依赖"),
+            Self::Plugins => tr!("已安装的插件与技能"),
             Self::Unity => tr!("Unity 游戏开发工程"),
             Self::Projects => tr!("多个开发工程与源码"),
             Self::Programs => tr!("可执行程序与相关文件"),
@@ -112,6 +119,8 @@ impl Role {
             | Self::Project
             | Self::FullStack
             | Self::Node
+            | Self::NodeDependencies
+            | Self::Plugins
             | Self::Unity
             | Self::Projects
             | Self::Models => Kind::Dev,
@@ -130,6 +139,8 @@ impl Role {
         matches!(
             self,
             Self::Product(_)
+                | Self::NodeDependencies
+                | Self::Plugins
                 | Self::QClaw
                 | Self::Dsh
                 | Self::DshBoth
@@ -189,6 +200,12 @@ fn versioned(name: &str, prefix: &str) -> bool {
     })
 }
 
+pub(crate) fn python_runtime(path: &std::path::Path, index: &Index) -> Option<Role> {
+    let total = index.get(path)?;
+    (total.bytes > 0 && total.skipped == 0 && context::python_layout(index, path))
+        .then_some(Role::Context(context::Cue::PythonEnv))
+}
+
 pub(crate) fn detect(entry: &Entry, facts: Facts, index: &Index) -> Option<Role> {
     primary(entry, facts, index)
         .or_else(|| context::legacy_app(entry, facts, index).then_some(Role::Application))
@@ -202,10 +219,17 @@ pub(crate) fn primary(entry: &Entry, facts: Facts, index: &Index) -> Option<Role
         return None;
     }
     let name = entry.name.to_ascii_lowercase();
+    if name == "node_modules" {
+        return Some(Role::NodeDependencies);
+    }
+    if crate::model::plugin_tree(&entry.path) {
+        return Some(Role::Plugins);
+    }
     if let Some(role) = wechat(&entry.path) {
         return Some(role);
     }
     let exact = match name.as_str() {
+        "venv" | ".venv" => python_runtime(&entry.path, index),
         "config.msi"
             if entry
                 .path
@@ -356,7 +380,11 @@ mod tests {
         page.apply(Update::Done);
         assert_eq!(page.entries[0].advice, Advice::Protected);
         assert_eq!(page.purpose(0).unwrap().0, role.label());
-        assert!(page.recognition_items(usize::MAX).is_empty());
+        page.apply_recognition(
+            &[(entry.path.clone(), crate::ai::Decision::default())].into(),
+            &Default::default(),
+        );
+        assert_eq!(page.purpose_counts().0, 0);
         let mut media = Total {
             bytes: 100,
             ..Default::default()
@@ -476,11 +504,12 @@ mod tests {
             assert_eq!(page.entries[i].kind, Kind::Apps);
             assert!(page.purpose(i).is_some());
         }
-        assert!(
-            page.recognition_items(usize::MAX)
-                .iter()
-                .all(|e| e.advice != Advice::Protected)
-        );
+        let updates = page.entries[..2]
+            .iter()
+            .map(|e| (e.path.clone(), crate::ai::Decision::default()))
+            .collect();
+        page.apply_recognition(&updates, &Default::default());
+        assert_eq!(page.purpose_counts().0, 0);
         page.filter = Filter::Kind(Kind::Other);
         page.rebuild();
         assert!(page.visible.is_empty());
