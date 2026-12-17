@@ -162,6 +162,16 @@ impl Browser {
         name: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.button_hover(key, elem, name, LIGHT.control_hover, cx)
+    }
+    fn button_hover(
+        &self,
+        key: &str,
+        elem: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        hover: u32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let handle = self.focusable(key, cx);
         row()
             .id(elem)
@@ -171,7 +181,7 @@ impl Browser {
             .rounded(px(6.))
             .h(px(30.))
             .px(px(9.))
-            .hover(|s| s.bg(rgb(LIGHT.control_hover)))
+            .hover(|s| s.bg(rgb(hover)))
             .active(|s| s.bg(rgb(LIGHT.control_active)).pt(px(2.)))
             .accessibility_id(key.to_owned())
             .role(Role::Button)
@@ -746,16 +756,21 @@ impl Browser {
                         } else {
                             let confirm_label = tr!("确认移入回收站 · {} 项", executable);
                             section.child(
-                                self.btn("recycle-confirm", confirm_label.clone(), cx)
-                                    .h(px(34.))
-                                    .bg(rgb(ORANGE))
-                                    .text_color(rgb(WHITE))
-                                    .hover(|s| s.bg(rgb(RUST)))
-                                    .child(icon(IconName::Trash, WHITE))
-                                    .child(confirm_label)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.begin_cleanup(true, cx)),
-                                    ),
+                                self.button_hover(
+                                    "recycle-confirm",
+                                    "recycle-confirm",
+                                    confirm_label.clone(),
+                                    RUST,
+                                    cx,
+                                )
+                                .h(px(34.))
+                                .bg(rgb(ORANGE))
+                                .text_color(rgb(WHITE))
+                                .child(icon(IconName::Trash, WHITE))
+                                .child(confirm_label)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.begin_cleanup(true, cx)),
+                                ),
                             )
                         }
                     })

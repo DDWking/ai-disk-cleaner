@@ -1121,11 +1121,16 @@ fn scope_and_classification(d: &mut Fixture, r: &mut Report) -> io::Result<()> {
     cart.toggle(&p.entries[1], &KeepList::default());
     cart.toggle(&p.entries[2], &KeepList::default());
     cart.toggle(&p.entries[5], &KeepList::default());
+    // Facet totals partition the 1000 B root exactly once: Clean keeps
+    // only its residuals (450), the covered node_modules bytes stay in
+    // Suggested (200), App keeps its 50 B residual in Protected and Data
+    // its 300 B remainder in Review. Visibility is unchanged (the Clean
+    // Cache still covers node_modules outside search).
     r.record(
         "disk.scope",
         "父子跨建议页签不重复计字节，混合父级保留独立子项",
-        clean_total == 650
-            && suggested_total == 0
+        clean_total == 450
+            && suggested_total == 200
             && clean_visible.contains(&"Cache".to_owned())
             && clean_visible.contains(&"GPUCache".to_owned())
             && !suggested_visible.contains(&"node_modules".to_owned())

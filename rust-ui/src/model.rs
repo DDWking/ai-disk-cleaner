@@ -172,8 +172,8 @@ pub(crate) fn file_kind(ext: &str) -> Kind {
         "log" => Kind::Apps,
         "jpg" | "jpeg" | "png" | "webp" | "heic" | "bmp" | "gif" | "svg" | "raw" | "mp4"
         | "mov" | "mkv" | "webm" | "avi" | "wmv" | "flv" | "mp3" | "flac" | "m4a" | "wav"
-        | "aac" | "ncm" | "m4v" | "rmvb" | "ogg" | "ape" | "cr2" | "nef" | "ass" | "srt"
-        | "ssa" | "vtt" | "psd" | "prproj" | "aep" => Kind::Media,
+        | "aac" | "ncm" | "m4v" | "rmvb" | "ogg" | "ape" | "cr2" | "nef" | "cr3" | "arw"
+        | "dng" | "rw2" | "ass" | "srt" | "ssa" | "vtt" | "psd" | "prproj" | "aep" => Kind::Media,
         "pdf" | "doc" | "docx" | "txt" | "md" | "xls" | "xlsx" | "ppt" | "pptx" | "csv"
         | "epub" | "odt" | "rtf" | "mobi" | "azw3" | "xmind" | "one" => Kind::Docs,
         "msi" | "msix" | "msixbundle" | "apk" | "appx" | "zip" | "7z" | "rar" | "iso" | "img"
@@ -321,6 +321,43 @@ pub(crate) fn python_app(path: &Path) -> Option<&str> {
     None
 }
 
+/// Structural signature of a Billfish-style media library: a `.bf` segment
+/// with a `.recycle`/`.backup` child (or any other content). The recycle
+/// subtree holds the only copies of deleted originals, the backup subtree
+/// holds library backups, and everything else is previews/index data.
+/// A same-named folder outside a `.bf` library (including the Windows
+/// `$Recycle.Bin`, already blocked separately) is not affected.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum LibraryGuard {
+    Originals,
+    Backup,
+    Library,
+}
+
+pub(crate) fn library_guard(path: &Path) -> Option<LibraryGuard> {
+    let mut library = false;
+    for segment in key(path).split('\\') {
+        if segment == ".bf" {
+            library = true;
+            continue;
+        }
+        if library {
+            let recycled = segment == ".recycle"
+                || segment.strip_prefix(".recycle").is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                });
+            if recycled {
+                return Some(LibraryGuard::Originals);
+            }
+            if segment == ".backup" {
+                return Some(LibraryGuard::Backup);
+            }
+            return Some(LibraryGuard::Library);
+        }
+    }
+    library.then_some(LibraryGuard::Library)
+}
+
 pub fn classify(path: &Path, is_dir: bool, modified: Option<SystemTime>) -> (Kind, Advice) {
     let (kind, advice, _) = rules::evaluate(path, is_dir, modified, None);
     (kind, advice)
@@ -423,5 +460,71 @@ mod tests {
             classify(Path::new(r"D:\备份.bak"), false, old).1,
             Advice::Review
         );
+    }
+
+    #[test]
+    fn billfish_recycle_originals_stay_protected_but_ordinary_recycle_folders_do_not() {
+        let old = Some(SystemTime::UNIX_EPOCH);
+        // Originals inside a media library recycle subtree: neither a
+        // single huge CR3 nor a stale MP4 may become Suggested/Clean.
+        for path in [
+            r"D:\素材库\.bf\.recycle\IMG_0001.CR3",
+            r"D:\素材库\.bf\.recycle\clip.mp4",
+            r"D:\素材库\.bf\.recycle2\sub\a.mp4",
+        ] {
+            assert_eq!(
+                classify(Path::new(path), false, old).1,
+                Advice::Protected,
+                "{path}"
+            );
+            assert_eq!(classify_detail(Path::new(path), false).1, Advice::Protected);
+        }
+        assert_eq!(
+            classify(Path::new(r"D:\素材库\.bf\.recycle"), true, old).1,
+            Advice::Protected
+        );
+        // Backups and previews/index data are capped at Review, never the
+        // stale-tree Suggested tier.
+        for path in [
+            r"D:\素材库\.bf\.backup\billfish.db",
+            r"D:\素材库\.bf\.preview\thumb.webp",
+            r"D:\素材库\.bf\summary_v2.db",
+        ] {
+            assert_eq!(
+                classify(Path::new(path), false, old).1,
+                Advice::Review,
+                "{path}"
+            );
+        }
+        // A same-named folder outside a `.bf` library keeps ordinary rules:
+        // a stale large movie is still Suggested, not Protected.
+        assert_eq!(
+            classify(Path::new(r"D:\Videos\.recycle\电影.mp4"), false, old).1,
+            Advice::Suggested
+        );
+        assert_eq!(
+            classify(Path::new(r"D:\.bfx\.recycle\a.mp4"), false, old).1,
+            Advice::Suggested
+        );
+    }
+
+    #[test]
+    fn codex_temp_git_suffix_case_survives_the_lowercased_key() {
+        let git = classify_detail(Path::new(r"D:\ws\.codex\.tmp\git-aB3dE5"), true);
+        assert_eq!(git.1, Advice::Review);
+        assert_eq!(
+            git.2,
+            "Codex 临时 Git 仓库，可能包含尚未合并的改动，请先核对。"
+        );
+        // Segment case varies on disk; eq_ignore_ascii_case still applies.
+        assert_eq!(
+            classify_detail(Path::new(r"D:\ws\.CODEX\.TMP\git-9ZxQ2w"), true).2,
+            git.2
+        );
+        // Words and all-lowercase letter suffixes are not temp repositories.
+        for name in ["git-config", "git-abcdef", "git-remote"] {
+            let row = classify_detail(Path::new(&format!(r"D:\ws\.codex\.tmp\{name}")), true);
+            assert_ne!(row.2, git.2, "{name}");
+        }
     }
 }

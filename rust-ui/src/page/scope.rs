@@ -110,10 +110,18 @@ impl Page {
         if self.purposes.is_empty() {
             return;
         }
+        // AI descriptions stay available on every row (purpose/reason text
+        // is read from `purposes` directly), but a decision must not rewrite
+        // a parent folder's tier: flipping one ancestor used to release or
+        // cover hundreds of descendants at once and reshuffle their groups.
+        // Parents keep their local-rule kind/advice; only leaf rows take the
+        // AI kind/advice, and library-guarded rows never take AI advice.
+        let parents: std::collections::HashSet<usize> = self.parents.values().copied().collect();
         for (i, e) in self.entries.iter_mut().enumerate() {
             if !e.is_dir
                 || !e.complete
                 || e.advice == Advice::Protected
+                || parents.contains(&i)
                 || self.imported.contains_key(&e.path)
             {
                 continue;
@@ -130,8 +138,11 @@ impl Page {
             {
                 e.kind = kind;
             }
-            // Only a local rule can grant the green batch-selection tier.
-            if let Some(a @ (Advice::Suggested | Advice::Review)) = d.advice {
+            // Only a local rule can grant the green batch-selection tier,
+            // and never on a library-guarded path (originals/backup/preview).
+            if model::library_guard(&e.path).is_none()
+                && let Some(a @ (Advice::Suggested | Advice::Review)) = d.advice
+            {
                 e.advice = a;
             }
         }
@@ -402,6 +413,49 @@ impl Page {
             }
             *slot = mask;
         }
+        // Residual partition: deepest rows claim their bytes first; each
+        // ancestor keeps only what no registered descendant claimed. Real
+        // directory sizes and the basket's outermost-selection dedup are
+        // untouched — this only changes how facet totals are attributed.
+        let residual = {
+            let len = self.entries.len();
+            let mut residual = vec![0u64; len];
+            if len > self.direct {
+                let mut depth = vec![0u32; len];
+                let mut deepest = 0u32;
+                for i in self.direct..len {
+                    if let Some(&parent) = self.parents.get(&i) {
+                        depth[i] = depth[parent] + 1;
+                        deepest = deepest.max(depth[i]);
+                    }
+                }
+                let mut claimed = vec![0u64; len];
+                for level in (0..=deepest).rev() {
+                    for i in 0..len {
+                        if depth[i] != level || self.entries[i].size == 0 {
+                            continue;
+                        }
+                        residual[i] = self.entries[i].size.saturating_sub(claimed[i]);
+                        if let Some(&parent) = self.parents.get(&i) {
+                            claimed[parent] = claimed[parent]
+                                .saturating_add(self.entries[i].size)
+                                .min(self.entries[parent].size);
+                        }
+                    }
+                }
+            } else {
+                for (i, entry) in self.entries.iter().enumerate() {
+                    residual[i] = entry.size;
+                }
+            }
+            residual
+        };
+        for a in Advice::ALL {
+            self.totals.entry(Filter::Advice(a)).or_default();
+        }
+        for k in Kind::ALL {
+            self.totals.entry(Filter::Kind(k)).or_default();
+        }
         let mut disk = self.stats.hidden_file_bytes;
         for &i in &self.order {
             let e = &self.entries[i];
@@ -419,10 +473,15 @@ impl Page {
             let advice_ok = advice.is_none() || advice == displayed;
             let kind_ok = kind.is_none_or(|k| k == e.kind);
             // Facet amounts answer "what would this tab show with the other facet held?"
+            // Each entry contributes only its residual (see below), so with
+            // complete data the four advice facets partition the All total
+            // exactly: no byte is counted for both a parent and a child,
+            // and a mixed parent's unclaimed remainder stays in its own
+            // advice bucket instead of vanishing or double-counting.
             let a = Filter::Advice(e.advice);
             let k = Filter::Kind(e.kind);
-            let count_a = displayed.is_some() && kind_ok && !covered_advice(e.advice);
-            let count_k = advice_ok && !covered_kind(e.advice);
+            let count_a = kind_ok;
+            let count_k = advice_ok;
             let covered_current = match self.filter {
                 Filter::All => covered_all,
                 Filter::Advice(_) | Filter::Both(..) => covered_advice(e.advice),
@@ -438,13 +497,13 @@ impl Page {
             {
                 self.visible.push(i);
             }
-            if count_a {
+            if count_a && residual[i] > 0 {
                 let n = self.totals.entry(a).or_default();
-                *n = n.saturating_add(e.size);
+                *n = n.saturating_add(residual[i]);
             }
-            if count_k {
+            if count_k && residual[i] > 0 {
                 let n = self.totals.entry(k).or_default();
-                *n = n.saturating_add(e.size);
+                *n = n.saturating_add(residual[i]);
             }
         }
         self.totals.insert(Filter::All, disk);
@@ -679,10 +738,20 @@ mod tests {
         assert_eq!(p.entries[0].advice, Advice::Protected);
         assert_eq!(p.clean_inside(0), 30);
         assert_eq!(p.suggested_inside(0), 24);
-        assert_eq!(p.totals[&protected], 7);
+        // Residual partition: .git keeps its own 7 Protected bytes and the
+        // mixed Studio parent keeps its unclaimed remainder (39) in the
+        // same bucket, so the four facets sum to the All total exactly.
+        assert_eq!(p.totals[&protected], 46);
         assert_eq!(p.totals[&suggested], 24);
         assert_eq!(p.totals[&clean], 43);
         assert_eq!(p.totals[&Filter::All], 150);
+        assert_eq!(
+            Advice::ALL
+                .iter()
+                .map(|a| p.totals[&Filter::Advice(*a)])
+                .sum::<u64>(),
+            150
+        );
         let mut basket = Basket::default();
         basket.toggle(&p.entries[0], &KeepList::default());
         assert!(basket.is_empty());
@@ -720,7 +789,14 @@ mod tests {
         assert_eq!(p.clean_inside(0), 0);
         assert!(p.mixed_folder(1));
         assert_eq!(p.clean_inside(1), 13);
-        assert_eq!(p.totals[&p.filter], 100);
+        // Kept Studio contributes its full 100 to Protected and the mixed
+        // Other parent its 37-byte residual; Clean keeps the 13-byte child,
+        // so the facets still partition the 150-byte All total.
+        assert_eq!(p.totals[&p.filter], 137);
+        assert_eq!(
+            p.totals[&p.filter] + p.totals[&Filter::Advice(Advice::Clean)],
+            p.totals[&Filter::All]
+        );
         p.refresh_protection(&KeepList::default());
         assert!(!p.mixed_folder(1));
         assert!(p.visible.is_empty());
@@ -735,13 +811,16 @@ mod tests {
         assert_eq!(p.clean_inside(0), 12);
     }
     #[test]
-    fn decisions_reproject_both_facets_and_search_but_never_grant_clean() {
+    fn decisions_describe_parents_without_rewriting_tiers_and_never_grant_clean() {
         let mut p = workspace();
         let kind = Filter::Kind(Kind::Games);
         let suggested = Filter::Advice(Advice::Suggested);
         p.filter = kind.toggle(suggested);
         p.rebuild();
         assert!(p.visible.is_empty());
+        // Studio is a parent of registered rows. An AI decision may
+        // describe it, but must not rewrite its kind/advice tier: flipping
+        // a parent used to release or cover every descendant at once.
         let path = p.entries[0].path.clone();
         p.decided(
             path.clone(),
@@ -754,16 +833,19 @@ mod tests {
             },
         );
         p.finish_batch();
-        assert_eq!(p.visible, vec![0]);
-        assert_eq!(p.totals[&kind], 100);
-        assert_eq!(p.totals[&suggested], 100);
+        assert!(p.visible.is_empty());
+        assert_ne!(p.entries[0].kind, Kind::Games);
+        assert_ne!(p.entries[0].advice, Advice::Suggested);
+        assert_eq!(p.purpose(0).unwrap().0, "游戏资源");
         assert_eq!(p.filter.toggle(suggested), kind);
         assert_eq!(p.filter.toggle(kind), suggested);
+        p.filter = Filter::All;
         for term in ["游戏资源", "内容分布", "存档"] {
             p.query = term.into();
             p.rebuild();
             assert_eq!(p.visible, vec![0]);
         }
+        p.query.clear();
         p.decided(
             path,
             Decision {
@@ -774,6 +856,111 @@ mod tests {
         );
         p.finish_batch();
         assert_ne!(p.entries[0].advice, Advice::Clean);
-        assert!(p.visible.is_empty());
+        // A leaf row still takes AI kind/advice, but AI can never grant the
+        // local Clean tier.
+        p.apply(Update::Insights(vec![(
+            folder("Q:/Studio/UnknownFolder", 24),
+            Facts::default(),
+        )]));
+        p.finish_batch();
+        let leaf = p.entries.len() - 1;
+        assert_eq!(p.entries[leaf].advice, Advice::Review);
+        let leaf_path = p.entries[leaf].path.clone();
+        p.decided(
+            leaf_path.clone(),
+            Decision {
+                purpose: "测试".into(),
+                advice: Some(Advice::Clean),
+                ..Default::default()
+            },
+        );
+        p.finish_batch();
+        assert_ne!(p.entries[leaf].advice, Advice::Clean);
+        p.decided(
+            leaf_path,
+            Decision {
+                purpose: "测试".into(),
+                kind: Some(Kind::Games),
+                advice: Some(Advice::Suggested),
+                ..Default::default()
+            },
+        );
+        p.finish_batch();
+        assert_eq!(p.entries[leaf].kind, Kind::Games);
+        assert_eq!(p.entries[leaf].advice, Advice::Suggested);
+    }
+
+    #[test]
+    fn review_parent_and_suggested_children_partition_without_double_counting() {
+        // Mirrors the security-course page: a Review parent whose complete
+        // size already contains Suggested chapter children. The four
+        // facets must sum to All exactly — children keep their tier, the
+        // parent keeps only its residual, nothing is truncated away.
+        let mut p = Page::new(PathBuf::from("Q:/"));
+        p.apply(Update::Listed(vec![folder("Q:/SecurityPlus", 100)]));
+        p.apply(Update::Insights(vec![
+            (folder("Q:/SecurityPlus/01 - Intro", 30), Facts::default()),
+            (folder("Q:/SecurityPlus/02 - Core", 40), Facts::default()),
+        ]));
+        p.apply(Update::Done);
+        p.entries[1].advice = Advice::Suggested;
+        p.entries[2].advice = Advice::Suggested;
+        p.rebuild();
+        assert_eq!(p.entries[0].advice, Advice::Review);
+        assert_eq!(p.totals[&Filter::Advice(Advice::Suggested)], 70);
+        assert_eq!(p.totals[&Filter::Advice(Advice::Review)], 30);
+        assert_eq!(p.totals[&Filter::All], 100);
+        assert_eq!(
+            Advice::ALL
+                .iter()
+                .map(|a| p.totals[&Filter::Advice(*a)])
+                .sum::<u64>(),
+            p.totals[&Filter::All]
+        );
+        // Real directory size is untouched and the chapters stay listed
+        // under Suggested even though the parent is Review.
+        assert_eq!(p.entries[0].size, 100);
+        p.filter = Filter::Advice(Advice::Suggested);
+        p.rebuild();
+        // Default order is size descending, so the 40-byte chapter leads.
+        assert_eq!(p.visible, [2, 1]);
+    }
+
+    #[test]
+    fn library_originals_cannot_enter_the_basket_or_take_ai_advice() {
+        let mut p = Page::new(PathBuf::from("D:/"));
+        let mut original = folder("D:/素材库/.bf/.recycle/IMG_0001.CR3", 200);
+        original.is_dir = false;
+        original.name = "IMG_0001.CR3".into();
+        let preview = folder("D:/素材库/.bf/.preview", 80);
+        p.apply(Update::Listed(vec![folder("D:/素材库", 280)]));
+        p.apply(Update::Insights(vec![
+            (original.clone(), Facts::default()),
+            (preview, Facts::default()),
+        ]));
+        p.apply(Update::Done);
+        // Even a stale Suggested MP4/CR3 row is locked by the path guard.
+        let cr3 = p.entries[1].clone();
+        assert_eq!(cr3.advice, Advice::Protected);
+        let mut stale = cr3.clone();
+        stale.advice = Advice::Suggested;
+        let mut basket = Basket::default();
+        basket.toggle(&stale, &KeepList::default());
+        assert!(basket.is_empty());
+        // Preview folders are capped at Review locally, and an AI decision
+        // (even a cached/restored one) cannot upgrade them to Suggested.
+        let preview_index = 2;
+        assert_eq!(p.entries[preview_index].advice, Advice::Review);
+        p.decided(
+            p.entries[preview_index].path.clone(),
+            Decision {
+                purpose: "预览缓存".into(),
+                advice: Some(Advice::Suggested),
+                ..Default::default()
+            },
+        );
+        p.finish_batch();
+        assert_eq!(p.entries[preview_index].advice, Advice::Review);
+        assert_eq!(p.purpose(preview_index).unwrap().0, "预览缓存");
     }
 }

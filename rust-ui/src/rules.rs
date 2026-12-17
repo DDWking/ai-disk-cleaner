@@ -126,10 +126,13 @@ fn browser_profile(path: &str) -> bool {
     }) || parts.windows(2).any(|w| w == ["mozilla", "firefox"])
 }
 
+// The suffix case must come from the original path: the shared key() form
+// is lowercased, which would destroy the not-all-lowercase evidence that
+// separates a random Codex suffix from words such as "config".
 fn codex_temp_git(path: &str) -> bool {
     let parts: Vec<&str> = path.split('\\').collect();
-    let tmp = parts.iter().position(|p| *p == ".tmp");
-    let codex = parts.iter().position(|p| *p == ".codex");
+    let tmp = parts.iter().position(|p| p.eq_ignore_ascii_case(".tmp"));
+    let codex = parts.iter().position(|p| p.eq_ignore_ascii_case(".codex"));
     let (Some(codex), Some(tmp)) = (codex, tmp) else {
         return false;
     };
@@ -145,7 +148,7 @@ fn codex_temp_git(path: &str) -> bool {
     })
 }
 
-fn early_protection(path: &str, dir: bool, ext: &str) -> Option<ResultRow> {
+fn early_protection(path: &str, dir: bool, ext: &str, original_case: &str) -> Option<ResultRow> {
     // Codex session archives, temporary plugin checkouts and marketplace
     // state are user/assistant state, not generic temporary files.
     if has_segment(path, &[".codex"]) {
@@ -163,7 +166,7 @@ fn early_protection(path: &str, dir: bool, ext: &str) -> Option<ResultRow> {
                 ));
             }
             if rest.contains(&".tmp") {
-                if codex_temp_git(path) {
+                if codex_temp_git(original_case) {
                     return Some((
                         Kind::Dev,
                         Advice::Review,
@@ -870,7 +873,51 @@ fn runtime_component(path: &str, dir: bool) -> bool {
     false
 }
 
+fn pnpm_store_descendant(path: &Path) -> bool {
+    let lowered = super::key(path);
+    let mut segments = lowered.split('\\');
+    segments.any(|segment| segment == ".pnpm-store") && segments.next().is_some()
+}
+
 pub(super) fn evaluate(
+    path: &Path,
+    dir: bool,
+    modified: Option<SystemTime>,
+    measured: Option<(u64, bool)>,
+) -> ResultRow {
+    let row = evaluate_inner(path, dir, modified, measured);
+    match super::library_guard(path) {
+        Some(super::LibraryGuard::Originals) => (
+            row.0,
+            Advice::Protected,
+            tr!(
+                "位于素材库的回收目录内，是可恢复的原始素材。删除原件会让已删除素材无法恢复，请在素材库内确认处理。"
+            ),
+        ),
+        Some(super::LibraryGuard::Backup) if row.1 != Advice::Protected => (
+            row.0,
+            Advice::Review,
+            tr!("位于素材库备份目录，可能保存库的备份与索引，请先核对备份再单独处理。"),
+        ),
+        Some(super::LibraryGuard::Library) if row.1 != Advice::Protected => (
+            row.0,
+            Advice::Review,
+            tr!(
+                "位于素材库目录内，可能包含预览、索引或库数据。请进入子目录逐项核对，不要把预览或索引当作可直接清理的原件。"
+            ),
+        ),
+        _ if row.1 == Advice::Suggested && pnpm_store_descendant(path) => (
+            row.0,
+            Advice::Review,
+            tr!(
+                "位于 pnpm 内容寻址存储内，文件可能被多个项目硬链接引用，请通过包管理器检查并清理，不要逐个删除。"
+            ),
+        ),
+        _ => row,
+    }
+}
+
+fn evaluate_inner(
     path: &Path,
     dir: bool,
     modified: Option<SystemTime>,
@@ -971,7 +1018,11 @@ pub(super) fn evaluate(
             )
         };
     }
-    if let Some(row) = early_protection(&path, dir, ext) {
+    let original_case = original
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('/', "\\");
+    if let Some(row) = early_protection(&path, dir, ext, &original_case) {
         // Regenerable cache shortcuts must not bypass the completeness gate:
         // an unmeasured or empty folder is always shown for review.
         if row.1 == Advice::Clean

@@ -39,6 +39,7 @@ enum Family<'a> {
     Fragments(&'a Path, crate::model::Kind),
     CodexGit(&'a Path),
     History(&'a Path),
+    Series(&'a Path, crate::model::Kind),
 }
 
 const MIB: u64 = 1 << 20;
@@ -165,12 +166,135 @@ fn family(e: &Entry) -> Option<Family<'_>> {
     {
         return Some(key);
     }
+    // A numbered sequence under one parent (course chapters, episodes,
+    // same-source project parts) is presentation evidence on its own and
+    // must not be dropped by the ordinary large-file threshold below.
+    // The bucket is validated later (count, distinct contiguous numbers).
+    if series_number(&e.name).is_some()
+        && let Some(parent) = e.path.parent()
+    {
+        return Some(Family::Series(parent, e.kind));
+    }
     if e.size >= 500 * MIB
         || e.size >= 50 * MIB && matches!(usage, Use::Other(Kind::Docs | Kind::Media | Kind::Games))
     {
         return None;
     }
     Some(Family::Source(owner, usage))
+}
+
+/// Leading chapter/episode number: `01 - Intro`, `第02讲 …`, `EP12 …`,
+/// `S01E02 …`. Bare years also parse; the same-parent contiguity check in
+/// the bucket validation keeps those from grouping by themselves.
+fn series_number(name: &str) -> Option<u32> {
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] != b's' {
+            continue;
+        }
+        let mut j = i + 1;
+        let mut season = 0u32;
+        let mut digits = 0;
+        while j < bytes.len() && bytes[j].is_ascii_digit() && digits < 2 {
+            season = season * 10 + u32::from(bytes[j] - b'0');
+            digits += 1;
+            j += 1;
+        }
+        if digits == 0 || j >= bytes.len() || bytes[j] != b'e' {
+            continue;
+        }
+        j += 1;
+        let mut episode = 0u32;
+        let mut digits = 0;
+        while j < bytes.len() && bytes[j].is_ascii_digit() && digits < 3 {
+            episode = episode * 10 + u32::from(bytes[j] - b'0');
+            digits += 1;
+            j += 1;
+        }
+        if digits > 0 {
+            return Some(season * 1000 + episode);
+        }
+    }
+    for prefix in ["episode", "ep"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let rest = rest.trim_start_matches([' ', '-', '_', '.', '#']);
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if !digits.is_empty() && digits.len() <= 4 {
+                return digits.parse().ok();
+            }
+        }
+    }
+    if let Some(rest) = name.strip_prefix('第') {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let after = rest.get(digits.len()..).unwrap_or("");
+        if !digits.is_empty()
+            && digits.len() <= 4
+            && after.starts_with(['章', '节', '讲', '课', '集', '回'])
+        {
+            return digits.parse().ok();
+        }
+    }
+    let digits = name.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=4).contains(&digits) {
+        let rest = &name[digits..];
+        if rest.is_empty()
+            || rest.starts_with([' ', '-', '_', '.', '、', ':', '：'])
+            || rest
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_ascii_alphanumeric())
+        {
+            return name[..digits].parse().ok();
+        }
+    }
+    None
+}
+
+fn series_valid(entries: &[Entry], members: &[usize]) -> bool {
+    if members.len() < 2 {
+        return false;
+    }
+    let mut numbers: Vec<u32> = Vec::with_capacity(members.len());
+    for &i in members {
+        let Some(number) = series_number(&entries[i].name) else {
+            return false;
+        };
+        numbers.push(number);
+    }
+    numbers.sort_unstable();
+    numbers.dedup();
+    if numbers.len() != members.len() {
+        return false;
+    }
+    let span = numbers[numbers.len() - 1] - numbers[0] + 1;
+    span >= 2 && u64::from(span) <= members.len() as u64 + 2
+}
+
+fn series_purpose(entries: &[Entry], members: &[usize]) -> String {
+    let joined: String = members
+        .iter()
+        .map(|&i| entries[i].name.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if ["课程", "教程", "章节", "培训", "讲"]
+        .iter()
+        .any(|word| joined.contains(word))
+    {
+        crate::tr!("课程章节").into()
+    } else if ["episode", "season", "剧集", "系列"]
+        .iter()
+        .any(|word| joined.contains(word))
+    {
+        crate::tr!("系列视频").into()
+    } else {
+        match entries[members[0]].kind {
+            crate::model::Kind::Media => crate::tr!("系列视频").into(),
+            crate::model::Kind::Docs => crate::tr!("系列资料").into(),
+            _ => crate::tr!("同源系列").into(),
+        }
+    }
 }
 
 fn fragment(name: &str) -> bool {
@@ -566,9 +690,14 @@ impl Page {
                 {
                     return None;
                 }
+                let series = matches!(family, Family::Series(..));
+                if series && !series_valid(&self.entries, &members) {
+                    return None;
+                }
                 let context = match &family {
                     Family::Folder(_, scope) | Family::Fragments(scope, _) => location(scope),
                     Family::History(scope) => location(scope),
+                    Family::Series(scope, _) => location(scope),
                     _ => None,
                 };
                 let aggregate = match family {
@@ -585,12 +714,24 @@ impl Page {
                     matches!(family, Family::CodexGit(_)),
                     matches!(family, Family::Fragments(..)),
                     matches!(family, Family::History(_)),
+                    series,
                     context,
                     members,
                 ))
             })
             .collect();
-        for (aggregate, copies, git, fragments, history, context, members) in candidates {
+        for (aggregate, copies, git, fragments, history, series, context, mut members) in candidates
+        {
+            if series {
+                // Chapters/episodes read in natural sequence order, not in
+                // whatever column order the loose rows happen to use.
+                members.sort_unstable_by_key(|&i| {
+                    (
+                        series_number(&self.entries[i].name).unwrap_or(u32::MAX),
+                        self.entries[i].path.clone(),
+                    )
+                });
+            }
             // The first path, unlike a scan index, is stable if the page has
             // to be reloaded from disk on the way back.
             let id = *members
@@ -604,6 +745,11 @@ impl Page {
                     Some(usage.label().into())
                 } else if history {
                     Some(crate::tr!("历史安装包").into())
+                } else if series {
+                    Some(
+                        self.common_purpose(&members)
+                            .unwrap_or_else(|| series_purpose(&self.entries, &members)),
+                    )
                 } else if git || copies {
                     None
                 } else {
@@ -612,6 +758,16 @@ impl Page {
                 context,
                 title: if let Some((title, _)) = aggregate {
                     title
+                } else if series {
+                    // The course/series name is the shared parent folder.
+                    self.entries[members[0]]
+                        .path
+                        .parent()
+                        .and_then(Path::file_name)
+                        .and_then(|name| name.to_str())
+                        .filter(|name| safe_label(name))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::tr!("课程与系列").into())
                 } else if history {
                     crate::tr!("历史安装包").into()
                 } else if git {
@@ -1323,5 +1479,102 @@ mod tests {
             page.row_at(2).and_then(TableRow::entry),
             Some(page.visible[1])
         );
+    }
+
+    #[test]
+    fn numbered_chapters_form_one_series_group_in_natural_order() {
+        use TableRow::{Entry as Row, Group, MergeDivider};
+        let mut page = example();
+        page.entries[0].size = 100_000 * MIB;
+        // Scrambled insertion order; chapters are far above the ordinary
+        // media grouping threshold, which must not suppress the series.
+        let chapters = [
+            "SecurityPlus/03 - 课程总结 Summary",
+            "SecurityPlus/01 - 课程介绍 Introduction",
+            "SecurityPlus/02 - 课程核心 Core",
+        ];
+        let mut rows: Vec<_> = chapters
+            .iter()
+            .map(|relative| {
+                let path = page.entries[0].path.join(relative);
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (
+                    Entry {
+                        name,
+                        path,
+                        size: 600 * MIB,
+                        ..page.entries[1].clone()
+                    },
+                    Default::default(),
+                )
+            })
+            .collect();
+        // One loose large item, one sparse-numbered set and one single
+        // numbered folder: none of those may join (or form) the series.
+        for relative in [
+            "Editor",
+            "Sparse/01 - Alpha",
+            "Sparse/07 - Beta",
+            "Sparse/23 - Gamma",
+            "Solo/99 - Only",
+        ] {
+            let path = page.entries[0].path.join(relative);
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            rows.push((
+                Entry {
+                    name,
+                    path,
+                    size: 600 * MIB,
+                    ..page.entries[1].clone()
+                },
+                Default::default(),
+            ));
+        }
+        let first_new = page.entries.len();
+        page.apply(Update::Insights(rows));
+        page.apply(Update::Done);
+        for entry in &mut page.entries[first_new..] {
+            entry.kind = Kind::Media;
+            entry.advice = Advice::Suggested;
+        }
+        // A Clean/Suggested Studio would mask-cover its descendants; the
+        // course container itself is only being browsed here.
+        page.entries[0].advice = Advice::Review;
+        page.filter = Filter::Advice(Advice::Suggested);
+        page.ordered_by = None;
+        page.rebuild();
+        assert_eq!(page.group_count(), 1);
+        let Some(Group(id)) = page.layout.rows.last().copied() else {
+            panic!("series group sorts after loose rows");
+        };
+        let group = page.result_group(id).unwrap();
+        assert_eq!(group.title, "SecurityPlus");
+        assert_eq!(group.purpose.as_deref(), Some("课程章节"));
+        assert_eq!(group.bytes, 1800 * MIB);
+        let numbers: Vec<u32> = group
+            .members
+            .iter()
+            .map(|&i| series_number(&page.entries[i].name).unwrap())
+            .collect();
+        assert_eq!(numbers, [1, 2, 3]);
+        // Loose rows come first, then the divider, then the one group.
+        assert!(matches!(page.layout.rows[0], Row(_)));
+        assert!(page.layout.rows.contains(&MergeDivider));
+        assert_eq!(*page.layout.rows.last().unwrap(), Group(id));
+        // The parent folder and unrelated numbered folders are not members
+        // and are never batch-selected through the virtual group.
+        assert!(!group.members.contains(&0));
+        let mut basket = Basket::default();
+        assert!(page.toggle_group(page.row_count() - 1));
+        assert!(basket.is_empty());
+        page.batch_clean(&mut basket, &KeepList::default());
+        // Suggested chapters are never batch-selected, and expanding the
+        // virtual group selected nothing by itself.
+        assert!(basket.is_empty());
+        // Search still exposes the original chapter rows.
+        page.query = "Introduction".into();
+        page.rebuild();
+        assert_eq!(page.group_count(), 0);
+        assert_eq!(page.row_count(), 1);
     }
 }

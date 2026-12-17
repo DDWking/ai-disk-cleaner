@@ -451,6 +451,17 @@ impl Facts {
 }
 
 pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
+    let row = classify_inner(entry, facts);
+    // Facts-driven upgrades (stale trees, dominant media) must not re-open
+    // a media-library path that the path rules already capped.
+    match model::library_guard(&entry.path) {
+        Some(model::LibraryGuard::Originals) => (row.0, Advice::Protected, row.2),
+        Some(_) if row.1 != Advice::Protected => (row.0, Advice::Review, row.2),
+        _ => row,
+    }
+}
+
+fn classify_inner(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
     let base @ (kind, advice, _) = model::analyze(entry);
     if !entry.is_dir || advice == Advice::Protected {
         return base;
