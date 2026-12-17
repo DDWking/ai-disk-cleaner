@@ -724,11 +724,19 @@ impl Browser {
                                 .text_color(rgb(RUST))
                                 .child(reminder),
                         );
+                        section = section.child(
+                            div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr!(
+                                "已核对通过 {} 项 · {}",
+                                executable,
+                                bytes(state.checked_bytes())
+                            )),
+                        );
                         if executable < items.len() {
                             section = section.child(
                                 div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr!(
-                                    "跳过 {} 项未通过检查的项目",
-                                    items.len() - executable
+                                    "跳过 {} 项未通过检查的项目 · {}",
+                                    state.skipped_count(),
+                                    bytes(state.skipped_bytes())
                                 )),
                             );
                         }
@@ -775,7 +783,10 @@ impl Browser {
                         }
                     })
                     .when(state.phase == Phase::Ready && !state.ready(), |s| {
-                        s.child(
+                        s.child(div().text_size(px(12.)).text_color(rgb(RUST)).child(tr!(
+                            "没有项目通过核对，无法回收。请关闭占用相关程序后重新检查。"
+                        )))
+                        .child(
                             self.btn("retry-plan", tr!("重新检查"), cx)
                                 .bg(rgb(SIDE))
                                 .child(icon(IconName::RefreshCw, MUTED))

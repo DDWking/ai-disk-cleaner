@@ -39,10 +39,80 @@ fn directory(path: PathBuf, total: Total, modified: Option<SystemTime>) -> Entry
     }
 }
 
-fn row(path: PathBuf, total: Total, modified: Option<SystemTime>) -> Row {
+fn row(path: PathBuf, total: Total, modified: Option<SystemTime>, index: Option<&Index>) -> Row {
     let mut entry = directory(path, total, modified);
-    (entry.kind, entry.advice, _) = insight::classify(&entry, &total.facts);
-    (entry, total.facts)
+    let mut facts = total.facts;
+    // Generic internal folders (target/assets/music/...) only lose their
+    // standalone Suggested tier when a project marker proves a host
+    // project above them. The marker decision is folded into the stored
+    // facts so page-level reclassification sees the same answer.
+    if (insight::build_like(&entry.name) || insight::internal_like(&entry.name))
+        && project_ancestor(index, &entry.path)
+    {
+        facts.mark_project_child();
+    }
+    (entry.kind, entry.advice, _) = insight::classify(&entry, &facts);
+    (entry, facts)
+}
+
+/// Whether a strict ancestor is a project root. The in-memory index is
+/// authoritative when it covers the whole ancestor chain up to its root;
+/// only a subtree scan rooted below the project needs the bounded live
+/// marker probe (names/suffixes only, never file contents).
+fn project_ancestor(index: Option<&Index>, path: &Path) -> bool {
+    let mut covered_to_volume = false;
+    if let Some(index) = index {
+        for ancestor in path.ancestors().skip(1) {
+            match index.get(ancestor) {
+                Some(total) if total.facts.project_marker() => return true,
+                Some(_) => {
+                    if ancestor.parent().is_none() {
+                        covered_to_volume = true;
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+    if covered_to_volume {
+        return false;
+    }
+    path.ancestors().skip(1).take(8).any(live_project_marker)
+}
+
+fn live_project_marker(dir: &Path) -> bool {
+    const MARKERS: [&str; 9] = [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "CMakeLists.txt",
+        "project.godot",
+    ];
+    if MARKERS
+        .iter()
+        .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+        || fs::symlink_metadata(dir.join(".git")).is_ok()
+    {
+        return true;
+    }
+    let Ok(items) = fs::read_dir(dir) else {
+        return false;
+    };
+    for item in items.take(64).flatten() {
+        let name = item.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".sln")
+            || name.ends_with(".csproj")
+            || name.ends_with(".vcxproj")
+            || name.ends_with(".uproject")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // Keep sizable environments discoverable in search and the development facet
@@ -97,7 +167,12 @@ fn rank(index: &Index, id: usize, path: &Path, total: Total) -> u8 {
     if let Some(value) = hint.map(|h| h.load(Ordering::Relaxed)).filter(|v| *v != 0) {
         return value - 1;
     }
-    let (entry, facts) = row(path.to_owned(), total, timestamp(total.modified));
+    let (entry, facts) = row(
+        path.to_owned(),
+        total,
+        timestamp(total.modified),
+        Some(index),
+    );
     let action = coverage(entry.advice);
     let value = if action == 0 && finding_priority(&entry, &facts, entry.kind, entry.advice) > 0 {
         3
@@ -149,7 +224,7 @@ pub(super) fn collect(
         }) else {
             continue;
         };
-        let direct = row(path, total, modified);
+        let direct = row(path, total, modified, Some(index));
         if descend(&direct.0.path, total) {
             pending.push((
                 direct.0.path.clone(),
@@ -278,7 +353,7 @@ pub(super) fn collect(
             continue;
         };
         previous.clone_from(&path);
-        let (entry, facts) = row(path, total, Some(modified));
+        let (entry, facts) = row(path, total, Some(modified), Some(index));
         if entry.advice == Advice::Suggested
             || finding_priority(&entry, &facts, entry.kind, entry.advice) > 0
         {
@@ -324,7 +399,7 @@ mod tests {
                     pending.push((path.clone(), child));
                 }
                 if id == 0 || rank(&index, child, &path, total) != 0 {
-                    let pair = row(path, total, timestamp(total.modified));
+                    let pair = row(path, total, timestamp(total.modified), Some(&index));
                     if id == 0 {
                         direct.push(pair.0.clone());
                     }
@@ -417,6 +492,68 @@ mod tests {
         for dir in base.ancestors().take(7) {
             fs::remove_dir(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn project_internal_build_dirs_are_marked_and_capped() {
+        let root = std::env::temp_dir().join(format!("scan-project-child-{}", std::process::id()));
+        let proj = root.join("proj");
+        let target = proj.join("target");
+        let debug = target.join("debug");
+        let dist = proj.join("dist");
+        let assets = proj.join("assets");
+        for dir in [&debug, &dist, &assets] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(proj.join("Cargo.toml"), b"[package]").unwrap();
+        fs::write(debug.join("app.exe"), b"x").unwrap();
+        fs::write(debug.join("lib.dll"), b"x").unwrap();
+        fs::write(dist.join("app.js"), b"x").unwrap();
+        fs::write(assets.join("a.jpg"), b"x").unwrap();
+        fs::write(assets.join("b.jpg"), b"x").unwrap();
+        let collect_rows = |path: &Path, cached| {
+            let mut rows = vec![];
+            scan_indexed(path, &AtomicBool::new(false), cached, |msg| {
+                if let Update::Insights(entries) = msg {
+                    rows = entries;
+                }
+            });
+            rows
+        };
+        let pick = |rows: &Vec<(Entry, Facts)>, wanted: &Path| {
+            rows.iter()
+                .find(|(entry, _)| entry.path == wanted)
+                .map(|(entry, facts)| (entry.advice, facts.project_child()))
+        };
+        // From the parent scope the capped build dirs must not surface
+        // as standalone findings at all.
+        let root_rows = collect_rows(&root, None);
+        let surfaced: Vec<_> = root_rows
+            .iter()
+            .map(|(entry, _)| entry.path.clone())
+            .filter(|path| [target.clone(), dist.clone(), assets.clone()].contains(path))
+            .collect();
+        assert!(surfaced.is_empty(), "{surfaced:?}");
+        // Opening the project itself lists them as direct rows, marked.
+        let rows = collect_rows(&proj, None);
+        let main = (
+            pick(&rows, &target),
+            pick(&rows, &dist),
+            pick(&rows, &assets),
+        );
+        // Rooted below the project: index lookup misses, live probe finds it.
+        let inner = collect_rows(&target, None);
+        let nested = pick(&inner, &debug);
+        fs::remove_dir_all(&root).ok();
+        // Binary-filled target: Review (preflight alignment), project-marked.
+        assert_eq!(main.0, Some((Advice::Review, true)));
+        // Pure build output inside the project: capped from Suggested.
+        assert_eq!(main.1, Some((Advice::Review, true)));
+        // Media-dominant assets inside the project: capped the same way.
+        assert_eq!(main.2, Some((Advice::Review, true)));
+        // debug holds the binaries directly, so the older application-root
+        // rule already locks it as Protected; the live probe still marks it.
+        assert_eq!(nested, Some((Advice::Protected, true)));
     }
 
     #[test]

@@ -291,5 +291,14 @@
   "从选择中移除：{}": "Remove from selection: {}",
   "当前位置": "Current location",
   "移出白名单：{}": "Remove from keep list: {}",
-  "合并项目": "Grouped items"
+  "合并项目": "Grouped items",
+  "位于完整工程内部，是工程结构的一部分，不是散落的可清理文件。请在所属工程中核对；构建产物确认可重新生成后再处理。": "Inside a complete project, part of its structure rather than a loose cleanup candidate. Review it within the project; handle build output only after confirming it can be regenerated.",
+  "这是工程的构建输出，包含可执行程序或运行组件。整夹清理会被预检拦截；请确认能重新构建后通过工程工具处理，不要逐个删除其中的程序文件。": "Project build output containing executables or runtime components. Whole-folder cleanup will be blocked by preflight; confirm it can be rebuilt and handle it through the project toolchain instead of deleting program files one by one.",
+  "{} 的构建产物": "Build output of {}",
+  "工程构建产物": "Project build output",
+  "工程构建产物（含程序组件）": "Project build output (includes program components)",
+  "工程构建产物，可重新构建": "Project build output, can be rebuilt",
+  "已核对通过 {} 项 · {}": "{} items passed · {}",
+  "跳过 {} 项未通过检查的项目 · {}": "Skipping {} items that failed the check · {}",
+  "没有项目通过核对，无法回收。请关闭占用相关程序后重新检查。": "No items passed the check, so nothing can be recycled. Close the programs using these files, then check again."
 }

@@ -368,6 +368,39 @@ pub(crate) fn classify_detail(path: &Path, is_dir: bool) -> (Kind, Advice, &'sta
     rules::evaluate(path, is_dir, None, None)
 }
 
+/// Measured classification for preflight: the same entry-based rules the
+/// scan used (`analyze`), driven by fresh/wired size and modification time
+/// instead of `(None, None)`. Without real size/mtime the historical-
+/// installer rule can never fire and an old download-area `.exe` is
+/// misread as a running component. Directories pass size 0, which only
+/// demotes unmeasured Clean signatures to Review and never invents a
+/// Protected verdict; structural protections run before that gate.
+pub(crate) fn classify_detail_measured(
+    path: &Path,
+    is_dir: bool,
+    modified: Option<SystemTime>,
+    size: u64,
+    complete: bool,
+) -> (Kind, Advice, &'static str) {
+    analyze(&Entry {
+        path: path.to_owned(),
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        is_dir,
+        size,
+        complete,
+        modified,
+        kind: Kind::Other,
+        advice: Advice::Review,
+    })
+}
+
+pub(crate) fn dependency_reason() -> &'static str {
+    tr!("这是依赖包的一部分，单独删除可能导致程序或项目无法运行。请使用包管理器处理。")
+}
+
 pub(crate) fn component() -> (Kind, Advice, &'static str) {
     (
         Kind::Apps,
@@ -387,11 +420,7 @@ pub fn analyze(e: &Entry) -> (Kind, Advice, &'static str) {
         p.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("node_modules") || python_env_name(n))
     }) {
-        return (
-            Kind::Dev,
-            Advice::Protected,
-            tr!("这是依赖包的一部分，单独删除可能导致程序或项目无法运行。请使用包管理器处理。"),
-        );
+        return (Kind::Dev, Advice::Protected, dependency_reason());
     }
     rules::evaluate(&e.path, e.is_dir, e.modified, Some((e.size, e.complete)))
 }

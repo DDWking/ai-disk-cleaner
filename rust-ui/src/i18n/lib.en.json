@@ -259,5 +259,15 @@
   "整个程序数据目录：相关软件的配置和数据会丢失，请核对": "Entire program data folder: settings and data for related programs will be lost. Please review.",
   "位于程序数据目录根层的文件，请核对后再回收": "File at the root of the program data folder. Review before recycling.",
   "系统性能日志目录，请核对": "System performance log folder. Please review.",
-  "位于系统性能日志目录根层的文件，请核对后再回收": "File at the root of the system performance log folder. Review before recycling."
+  "位于系统性能日志目录根层的文件，请核对后再回收": "File at the root of the system performance log folder. Review before recycling.",
+  "更新或安装暂存目录内的 npm 缓存，可能供待执行的更新使用，不是普通下载缓存。请确认更新已完成、不再需要后再处理；删后可能需要重新下载。": "An npm cache inside an update/install staging folder may still feed a pending update; it is not an ordinary download cache. Confirm the update is finished and no longer needed before cleaning; it may need to be downloaded again afterwards.",
+  "Electron 下载缓存：存放构建用的 Electron 分发包，不是运行时网页缓存。删除后重新构建可能需要联网下载。": "Electron download cache: holds Electron distribution packages used for builds, not runtime web pages. Rebuilding may need to download them again.",
+  "包含依赖包目录（如 _npx 的 node_modules）。整夹清理会被预检拦截，请通过包管理器处理，或进入后只核对纯缓存子目录。": "Contains a dependency tree (such as _npx's node_modules). Whole-folder cleanup will be blocked by preflight; use the package manager, or open it and check only pure cache subfolders.",
+  "包含程序文件或运行组件。整夹清理会被预检拦截；请关闭相关程序后进入核对，或通过应用自身管理，不要逐个删除其中的程序文件。": "Contains program files or runtime components. Whole-folder cleanup will be blocked by preflight; close the related program and check inside, or manage it through the app itself instead of deleting its program files one by one.",
+  "标准 Chromium 网页缓存（含 Cache_Data），可再生。关闭应用后可清理，下次启动会重新生成；离线内容可能需要重新加载。": "Standard Chromium web cache (with Cache_Data); it can be regenerated. Close the app before cleaning; it will be rebuilt on next launch. Offline content may need to load again.",
+  "{} 个来源": "{} sources",
+  "{} 处": "{} locations",
+  "大小相同，未验证内容": "Same size; content not verified",
+  "Adobe 媒体缓存": "Adobe media cache",
+  "音乐应用缓存": "Music app cache"
 }

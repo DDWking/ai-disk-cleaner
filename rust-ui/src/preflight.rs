@@ -233,7 +233,14 @@ fn check_location(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<(
     if !entry.complete || entry.modified.is_none() {
         return Err(tr!("扫描信息不完整，请重新扫描").into());
     }
-    let (_, local_advice, _) = model::classify_detail(path, entry.is_dir);
+    // Judge the root with the same measured rules as the scan, not the
+    // metadata-free detail variant: an old, large installer in a download
+    // area is Suggested by `analyze` but collapses to size 0/generic
+    // Protected without its real size and mtime. The scan advice is kept
+    // as a second, stricter signal: a stale Protected still blocks even
+    // when fresh path rules alone would pass (facts-based downgrades are
+    // re-derived during the walk below).
+    let (_, local_advice, _) = model::analyze(entry);
     if entry.advice == Advice::Protected || local_advice == Advice::Protected {
         // Keep the established generic protection message for stale advice;
         // path-based component roots get their specific reason in ancestors.
@@ -282,7 +289,7 @@ fn check_location(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<(
             if advice == Advice::Protected {
                 return Err(reason.into());
             }
-            if let Some(reason) = crate::scan::protected_directory(ancestor, stop) {
+            if let Some(reason) = crate::scan::protected_directory_for(ancestor, Some(path), stop) {
                 return Err(reason.into());
             }
         }
@@ -341,13 +348,27 @@ fn probe(path: &Path, digest: &mut Sha256) -> Result<(File, Metadata), String> {
     if (!meta.is_dir() && !meta.is_file()) || meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0 {
         return Err(blocked().into());
     }
-    let (_, advice, reason) = model::classify_detail(path, meta.is_dir());
+    // Fresh metadata drives the same measured rules as the scan, so a
+    // descendant that changed since scanning (newer/smaller installer,
+    // freshly dropped component) is judged as it is now, not as the
+    // stale snapshot assumed. Folders pass size 0: that can only demote
+    // Clean signatures to Review here, while every structural Protected
+    // verdict above the size gate still blocks.
+    let (_, advice, reason) = model::classify_detail_measured(
+        path,
+        meta.is_dir(),
+        meta.modified().ok(),
+        meta.len(),
+        true,
+    );
     if advice == Advice::Protected {
-        return Err(if reason == model::component().2 {
-            reason.into()
-        } else {
-            blocked().into()
-        });
+        return Err(
+            if reason == model::component().2 || reason == model::dependency_reason() {
+                reason.into()
+            } else {
+                blocked().into()
+            },
+        );
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the open handle and the output record live through this call.
@@ -864,6 +885,165 @@ mod tests {
         assert_eq!(same.unwrap(), stamp);
         assert_ne!(replaced.unwrap(), stamp);
         assert_eq!(grown.unwrap_err(), changed());
+    }
+
+    fn aged_file(path: &Path, bytes: u64, days: u64) {
+        let file = File::create(path).unwrap();
+        file.set_len(bytes).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+    }
+
+    #[test]
+    fn historical_installers_pass_with_fresh_metadata_despite_unrelated_siblings() {
+        let root = std::env::temp_dir().join(format!(
+            "pf-historical-{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let downloads = root.join("Downloads");
+        let elsewhere = root.join("Elsewhere");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let mib = 1024 * 1024u64;
+        let setup = downloads.join("setup.exe");
+        let archive = downloads.join("app.zip");
+        let recent = downloads.join("recent.exe");
+        let small_old = downloads.join("small-old.exe");
+        let stray_save = downloads.join("progress.sav");
+        let outside = elsewhere.join("setup.exe");
+        aged_file(&setup, 9 * mib, 120);
+        aged_file(&archive, 9 * mib, 120);
+        aged_file(&recent, 9 * mib, 1);
+        aged_file(&small_old, mib, 120);
+        aged_file(&outside, 9 * mib, 120);
+        fs::write(&stray_save, b"save").unwrap();
+        let keep = KeepList::default();
+        let stop = AtomicBool::new(false);
+        let mut historical = entry(&setup, 9 * mib);
+        historical.advice = Advice::Suggested;
+        let setup_result = inspect(&historical, &keep, &stop);
+        let setup_again = inspect(&historical, &keep, &stop);
+        let mut zip = entry(&archive, 9 * mib);
+        zip.advice = Advice::Suggested;
+        let zip_result = inspect(&zip, &keep, &stop);
+        let mut recent_entry = entry(&recent, 9 * mib);
+        recent_entry.advice = Advice::Suggested;
+        let recent_result = inspect(&recent_entry, &keep, &stop);
+        let mut small_entry = entry(&small_old, mib);
+        small_entry.advice = Advice::Suggested;
+        let small_result = inspect(&small_entry, &keep, &stop);
+        let mut outside_entry = entry(&outside, 9 * mib);
+        outside_entry.advice = Advice::Suggested;
+        let outside_result = inspect(&outside_entry, &keep, &stop);
+        for path in [&setup, &archive, &recent, &small_old, &outside] {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_file(&stray_save);
+        let _ = fs::remove_dir(&downloads);
+        let _ = fs::remove_dir(&elsewhere);
+        let _ = fs::remove_dir(&root);
+        assert!(setup_result.is_ok(), "{setup_result:?}");
+        assert_eq!(setup_again.unwrap(), setup_result.unwrap());
+        assert!(zip_result.is_ok(), "{zip_result:?}");
+        // Root entries judged Protected at the entry point keep the
+        // established generic message; descendant components (previous
+        // test) surface the specific component reason from the probe.
+        assert_eq!(recent_result.unwrap_err(), blocked());
+        assert_eq!(small_result.unwrap_err(), blocked());
+        assert_eq!(outside_result.unwrap_err(), blocked());
+    }
+
+    #[test]
+    fn ancestor_database_does_not_condemn_sibling_cache_but_still_guards_itself() {
+        let root = std::env::temp_dir().join(format!(
+            "pf-sibling-db-{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app = root.join("AppData").join("Roaming").join("TestApp");
+        let crashpad = app.join("Crashpad");
+        fs::create_dir_all(&crashpad).unwrap();
+        let dump = crashpad.join("dump.dmp");
+        fs::write(&dump, b"dump").unwrap();
+        let db = app.join("settings.db");
+        fs::write(&db, b"db").unwrap();
+        let keep = KeepList::default();
+        let stop = AtomicBool::new(false);
+        let mut cache = entry(&crashpad, 4);
+        cache.advice = Advice::Clean;
+        let cache_result = inspect(&cache, &keep, &stop);
+        let mut db_entry = entry(&db, 2);
+        db_entry.advice = Advice::Review;
+        let db_result = inspect(&db_entry, &keep, &stop);
+        let mut parent = entry(&app, 6);
+        parent.advice = Advice::Clean;
+        let parent_result = inspect(&parent, &keep, &stop);
+        let _ = fs::remove_file(&dump);
+        let _ = fs::remove_file(&db);
+        let _ = fs::remove_dir(&crashpad);
+        for ancestor in app.ancestors().take_while(|p| p.starts_with(&root)) {
+            let _ = fs::remove_dir(ancestor);
+        }
+        assert!(cache_result.is_ok(), "{cache_result:?}");
+        assert!(db_result.is_err());
+        assert!(parent_result.is_err());
+    }
+
+    #[test]
+    fn folder_payloads_block_whole_folder_cleanup_with_their_reason() {
+        let root = std::env::temp_dir().join(format!(
+            "pf-payload-{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let download = root.join("XLLiveUD").join("Download");
+        let cache = root.join("npm-cache");
+        let tool = cache
+            .join("_npx")
+            .join("pkg")
+            .join("node_modules")
+            .join("tool");
+        fs::create_dir_all(&download).unwrap();
+        fs::create_dir_all(cache.join("_cacache")).unwrap();
+        fs::create_dir_all(&tool).unwrap();
+        let payload = download.join("payload.exe");
+        fs::write(&payload, b"exe").unwrap();
+        let cached = cache.join("_cacache").join("blob");
+        fs::write(&cached, b"blob").unwrap();
+        let script = tool.join("index.js");
+        fs::write(&script, b"js").unwrap();
+        let keep = KeepList::default();
+        let stop = AtomicBool::new(false);
+        let mut bundle = entry(&download, 3);
+        bundle.advice = Advice::Suggested;
+        let bundle_result = inspect(&bundle, &keep, &stop);
+        let mut npm = entry(&cache, 6);
+        npm.advice = Advice::Clean;
+        let npm_result = inspect(&npm, &keep, &stop);
+        for path in [&payload, &cached, &script] {
+            let _ = fs::remove_file(path);
+        }
+        for dir in [&download, download.parent().unwrap(), &tool] {
+            let _ = fs::remove_dir(dir);
+        }
+        let mut dir = cache.join("_npx").join("pkg").join("node_modules");
+        loop {
+            let _ = fs::remove_dir(&dir);
+            if dir == cache {
+                break;
+            }
+            dir.pop();
+        }
+        let _ = fs::remove_dir(&root);
+        assert_eq!(bundle_result.unwrap_err(), model::component().2);
+        assert_eq!(npm_result.unwrap_err(), model::dependency_reason());
     }
 
     #[test]

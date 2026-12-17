@@ -37,6 +37,19 @@ const DESC_EXECUTABLE: u32 = 1 << 20;
 const DESC_LIBRARY: u32 = 1 << 21;
 const DESC_UNINSTALLER: u32 = 1 << 22;
 const APP_LAYOUT: u32 = 1 << 23;
+// Set by the scan collector (never by observe/absorb): a project marker
+// (Cargo.toml, package.json, .git, ...) exists on a strict ancestor of this
+// directory. Bit 24 is otherwise unused in the 24-byte snapshot payload.
+const PROJECT_CHILD: u32 = 1 << 24;
+// Set when any descendant directory was observed as a dependency tree
+// (`node_modules`/`venv`). Unlike DEPENDENCIES (direct children only) it
+// travels upward through absorb_newest, so a cache root such as an
+// `_npx`-bearing npm-cache can show that a descendant will be blocked.
+const DESC_DEPENDENCIES: u32 = 1 << 25;
+// Direct evidence of a standard Chromium HTTP cache layout: a `Cache_Data`
+// child directory. Direct only; never absorbed upward, so a grandparent
+// named Cache cannot borrow the evidence of a nested cache.
+const CHROMIUM_CACHE: u32 = 1 << 26;
 const HIGH_RISK: u32 = SAVE_DATA | DATABASE | MODEL_WEIGHTS | VIRTUAL_DISK | DISK_IMAGE;
 pub(crate) const FACTS_SIZE: usize = 24;
 
@@ -114,6 +127,9 @@ impl Facts {
                 | DESC_LIBRARY
                 | DESC_UNINSTALLER
                 | APP_LAYOUT);
+        if child.flags & (DEPENDENCIES | DESC_DEPENDENCIES) != 0 {
+            self.flags |= DESC_DEPENDENCIES;
+        }
         if child.flags & (EXECUTABLE | DESC_EXECUTABLE) != 0 {
             self.flags |= DESC_EXECUTABLE;
         }
@@ -154,6 +170,7 @@ impl Facts {
                 | b"tools" | b"x64" | b"x86" | b"win64" => APP_LAYOUT,
                 b"assets" => ASSETS,
                 b"projectsettings" => SETTINGS,
+                b"cache_data" => CHROMIUM_CACHE,
                 b"node_modules" | b".venv" | b"venv" | b".npm" => DEPENDENCIES,
                 b"steamapps" | b".egstore" => GAME,
                 b"gpucache" | b"code cache" | b"shadercache" | b"__pycache__" | b"npm-cache"
@@ -252,6 +269,14 @@ impl Facts {
 
     pub(crate) fn project_marker(self) -> bool {
         self.has(PROJECT)
+    }
+
+    pub(crate) fn project_child(self) -> bool {
+        self.has(PROJECT_CHILD)
+    }
+
+    pub(crate) fn mark_project_child(&mut self) {
+        self.flags |= PROJECT_CHILD;
     }
 
     pub(crate) fn unity(self) -> bool {
@@ -354,6 +379,24 @@ impl Facts {
         self.flags & flags != 0
     }
 
+    pub(crate) fn desc_dependencies(self) -> bool {
+        self.has(DESC_DEPENDENCIES)
+    }
+
+    pub(crate) fn chromium_cache(self) -> bool {
+        self.has(CHROMIUM_CACHE)
+    }
+
+    /// Any executable/library component at or below this folder. Preflight
+    /// probes every descendant file and blocks `.exe`/`.dll` components
+    /// (outside the historical-installer rule), so a folder carrying one
+    /// can never pass whole-folder cleanup.
+    pub(crate) fn has_component_descendant(self) -> bool {
+        self.has(
+            EXECUTABLE | DESC_EXECUTABLE | LIBRARY | DESC_LIBRARY | UNINSTALLER | DESC_UNINSTALLER,
+        )
+    }
+
     pub(crate) fn has_public_binaries(self) -> bool {
         (self.has(EXECUTABLE) || self.has(DESC_EXECUTABLE))
             && (self.has(LIBRARY) || self.has(DESC_LIBRARY) || self.has(UNINSTALLER))
@@ -450,8 +493,106 @@ impl Facts {
     }
 }
 
+/// Directory names that only mean something inside a host project or
+/// application: build output roots and their immediate profile folders.
+pub(crate) fn build_like(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "target" | "build" | "dist" | "obj" | "out" | "bin" | "debug" | "release"
+    )
+}
+
+/// Generic internal names that must not be lifted out of a complete
+/// project as standalone findings (project `assets`, `music`, `data`, ...).
+pub(crate) fn internal_like(name: &str) -> bool {
+    build_like(name)
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "assets" | "music" | "resources" | "res" | "static" | "public" | "content" | "data"
+        )
+}
+
 pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
     let row = classify_inner(entry, facts);
+    // Scan/preflight alignment for build output. Preflight probes every
+    // descendant and hard-blocks on any .exe/.dll (component files), so a
+    // target/build folder full of binaries can never pass whole-folder
+    // cleanup. Surface that at scan time instead of offering it as
+    // Suggested/Clean and failing only in the preview. This check also
+    // runs inside preflight's own per-folder classify, where the live
+    // facts carry the same descendant-binary evidence.
+    let row = if entry.is_dir
+        && matches!(row.1, Advice::Clean | Advice::Suggested)
+        && build_like(&entry.name)
+        && facts.has_public_binaries()
+    {
+        (
+            row.0,
+            Advice::Review,
+            tr!(
+                "这是工程的构建输出，包含可执行程序或运行组件。整夹清理会被预检拦截；请确认能重新构建后通过工程工具处理，不要逐个删除其中的程序文件。"
+            ),
+        )
+    } else {
+        row
+    };
+    // A generic internal folder of a complete project (its assets, music,
+    // data, build roots) is part of that project, not a loose cleanup
+    // candidate. Real caches inside projects keep their Clean advice;
+    // only the Suggested tier is capped to Review.
+    // A cache root holding a dependency tree below it (the `_npx` tree
+    // inside some npm caches) cannot pass whole-folder preflight: every
+    // folder inside `node_modules` is reclassified Protected there. Say
+    // so at scan time instead of presenting a green row that is
+    // guaranteed to be skipped in the preview.
+    let row = if entry.is_dir
+        && matches!(row.1, Advice::Clean | Advice::Suggested)
+        && facts.desc_dependencies()
+    {
+        (
+            row.0,
+            Advice::Review,
+            tr!(
+                "包含依赖包目录（如 _npx 的 node_modules）。整夹清理会被预检拦截，请通过包管理器处理，或进入后只核对纯缓存子目录。"
+            ),
+        )
+    } else {
+        row
+    };
+    // Same alignment for descendant program files: an update-download
+    // folder whose only payload is a protected `.exe` (or any cache
+    // carrying `.exe`/`.dll` components) fails preflight on that very
+    // file. Surface the block here; drilling in still shows each file's
+    // own tier (a historical installer keeps its Suggested tier).
+    let row = if entry.is_dir
+        && matches!(row.1, Advice::Clean | Advice::Suggested)
+        && facts.has_component_descendant()
+    {
+        (
+            row.0,
+            Advice::Review,
+            tr!(
+                "包含程序文件或运行组件。整夹清理会被预检拦截；请关闭相关程序后进入核对，或通过应用自身管理，不要逐个删除其中的程序文件。"
+            ),
+        )
+    } else {
+        row
+    };
+    let row = if entry.is_dir
+        && row.1 == Advice::Suggested
+        && facts.project_child()
+        && internal_like(&entry.name)
+    {
+        (
+            row.0,
+            Advice::Review,
+            tr!(
+                "位于完整工程内部，是工程结构的一部分，不是散落的可清理文件。请在所属工程中核对；构建产物确认可重新生成后再处理。"
+            ),
+        )
+    } else {
+        row
+    };
     // Facts-driven upgrades (stale trees, dominant media) must not re-open
     // a media-library path that the path rules already capped.
     match model::library_guard(&entry.path) {
@@ -622,6 +763,39 @@ fn classify_inner(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) 
             Kind::Games,
             Advice::Review,
             tr!("可能包含游戏本体、模组与存档，请优先通过游戏平台管理。"),
+        );
+    }
+    // Structural Chromium evidence upgrades a generic-named Cache: a
+    // direct `Cache_Data` child is the standard regenerable HTTP cache
+    // layout (Riot Client, r2modman and other Electron apps), unlike a
+    // same-named folder of opaque files (which stays Suggested) or a
+    // project/app/media mixture (guarded out here and above).
+    if advice == Advice::Suggested
+        && matches!(entry.name.to_ascii_lowercase().as_str(), "cache" | "caches")
+        && facts.chromium_cache()
+        && !facts.project()
+        && !facts.has(
+            SOURCE
+                | GAME
+                | DEPENDENCIES
+                | DESC_DEPENDENCIES
+                | EXECUTABLE
+                | LIBRARY
+                | DESC_EXECUTABLE
+                | DESC_LIBRARY
+                | CREATIVE_PROJECT
+                | GUARDED,
+        )
+        && !facts.software()
+        && !facts.dominant(facts.docs)
+        && !facts.dominant(facts.media)
+    {
+        return (
+            Kind::Cache,
+            Advice::Clean,
+            tr!(
+                "标准 Chromium 网页缓存（含 Cache_Data），可再生。关闭应用后可清理，下次启动会重新生成；离线内容可能需要重新加载。"
+            ),
         );
     }
     if advice == Advice::Review && facts.has(CACHE) {
@@ -898,7 +1072,13 @@ mod tests {
         assert_eq!(classify(&entry, &facts).1, Advice::Review);
         let child = observed(&["old.dat"], &[]);
         facts.absorb_newest(&child);
-        assert_eq!(classify(&entry, &facts).1, Advice::Suggested);
+        // Even a stale tree with regular content cannot pass whole-folder
+        // preflight while descendant `.exe`/`.dll` components remain:
+        // the probe blocks those files individually, so the scan tier
+        // is capped to Review with the preflight reason up front.
+        let capped = classify(&entry, &facts);
+        assert_eq!(capped.1, Advice::Review);
+        assert!(capped.2.contains("预检"), "{}", capped.2);
         for when in [None, Some(SystemTime::now())] {
             let mut edited = child;
             edited.observe(OsStr::new("recent.bin"), false, when);
@@ -942,6 +1122,90 @@ mod tests {
         assert_eq!(priority(&entry, &parent), 0);
         let system = directory("C:/Windows/GPUCache");
         assert_eq!(priority(&system, &Facts::default()), 0);
+    }
+
+    #[test]
+    fn project_internal_build_output_aligns_with_preflight() {
+        // Descendant-only binaries (target/debug/*.exe + *.dll): preflight
+        // probes and blocks every component file, so the scan tier must not
+        // be Suggested either.
+        let mut with_binaries = observed(&[], &["debug"]);
+        with_binaries.absorb_newest(&observed(&["app.exe", "lib.dll"], &[]));
+        assert!(with_binaries.has_public_binaries());
+        let target = directory("D:/work/app/target");
+        let found = classify(&target, &with_binaries);
+        assert_eq!(found.1, Advice::Review);
+        assert!(found.2.contains("预检"), "{}", found.2);
+        // The same folder without binaries keeps its Suggested tier.
+        let mut pure = observed(&[], &["debug"]);
+        pure.absorb_newest(&observed(&["app.d", "lib.rlib"], &[]));
+        assert!(!pure.has_public_binaries());
+        assert_eq!(classify(&target, &pure).1, Advice::Suggested);
+        // Once scan marks it as project-internal, even the pure output is
+        // capped to Review: it belongs to the project, not the loose list.
+        pure.mark_project_child();
+        assert_eq!(Facts::from_bytes(pure.to_bytes()), pure);
+        let capped = classify(&target, &pure);
+        assert_eq!(capped.1, Advice::Review);
+        assert!(capped.2.contains("完整工程"), "{}", capped.2);
+        // A non-build folder with descendant binaries is unaffected (the
+        // stale-tree upgrade in the existing test still applies).
+        assert!(!build_like("Mix"));
+        // Generic internal names inside a project: dominant media would
+        // normally upgrade assets to Suggested; the cap holds it at Review.
+        let mut assets = observed(&["a.mp4", "b.jpg"], &[]);
+        let assets_entry = directory("D:/work/app/assets");
+        assert_eq!(classify(&assets_entry, &assets).1, Advice::Suggested);
+        assets.mark_project_child();
+        assert_eq!(classify(&assets_entry, &assets).1, Advice::Review);
+        // Project-child marking absent downwards: absorb must not invent it.
+        let mut parent = observed(&[], &["sub"]);
+        parent.absorb_newest(&assets);
+        assert!(!parent.project_child());
+    }
+
+    #[test]
+    fn chromium_structure_promotes_only_clean_generic_caches() {
+        let riot = directory("D:/Users/u/AppData/Roaming/Riot Client/Cache");
+        let standard = observed(&["index"], &["Cache_Data", "No_Vary_Search"]);
+        let promoted = classify(&riot, &standard);
+        assert_eq!((promoted.0, promoted.1), (Kind::Cache, Advice::Clean));
+        assert!(promoted.2.contains("Cache_Data"), "{}", promoted.2);
+        // Project mixture: sources beside Cache_Data keep it out of green.
+        let mut mixed = standard;
+        mixed.observe(OsStr::new("main.rs"), false, Some(UNIX_EPOCH));
+        assert_eq!(classify(&riot, &mixed).1, Advice::Review);
+        // Opaque files without the Chromium layout stay Suggested.
+        let opaque = observed(&["a", "b"], &[]);
+        assert_eq!(classify(&riot, &opaque).1, Advice::Suggested);
+        // Media-dominant contents are not a web cache.
+        let mut media = standard;
+        media.observe(OsStr::new("a.mp4"), false, Some(UNIX_EPOCH));
+        media.observe(OsStr::new("b.jpg"), false, Some(UNIX_EPOCH));
+        media.observe(OsStr::new("c.mp4"), false, Some(UNIX_EPOCH));
+        assert_ne!(classify(&riot, &media).1, Advice::Clean);
+    }
+
+    #[test]
+    fn descendant_dependencies_and_components_surface_before_preflight() {
+        // npm-cache holding an `_npx` dependency tree.
+        let npm = directory("D:/Users/u/.lody/npm-cache");
+        let mut inner = observed(&[], &["node_modules"]);
+        inner.absorb_newest(&observed(&["index.js"], &[]));
+        let mut facts = observed(&["blob"], &["_cacache", "_npx", "_logs"]);
+        facts.absorb_newest(&inner);
+        assert!(facts.desc_dependencies());
+        let blocked = classify(&npm, &facts);
+        assert_eq!(blocked.1, Advice::Review);
+        assert!(blocked.2.contains("预检"), "{}", blocked.2);
+        // Update-download folder whose payload is one protected exe.
+        let download = directory("D:/ProgramData/Thunder/XLLiveUD/Download");
+        let mut payload = observed(&[], &["hash"]);
+        payload.absorb_newest(&observed(&["payload.exe"], &[]));
+        assert!(payload.has_component_descendant());
+        let found = classify(&download, &payload);
+        assert_eq!(found.1, Advice::Review);
+        assert!(found.2.contains("预检"), "{}", found.2);
     }
 
     #[test]

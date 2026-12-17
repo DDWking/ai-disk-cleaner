@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Motion, [switch]$Scan, [switch]$Organize, [switch]$Review, [switch]$Clean, [switch]$Startup, [switch]$AI, [switch]$Shell, [switch]$Workspace, [switch]$Continuity, [switch]$Purpose, [switch]$Policy, [switch]$Language, [switch]$Stability, [switch]$Parity, [switch]$A11y, [switch]$UIFix, [switch]$P0P1)
+param([switch]$Motion, [switch]$Scan, [switch]$Organize, [switch]$Review, [switch]$Clean, [switch]$Startup, [switch]$AI, [switch]$Shell, [switch]$Workspace, [switch]$Continuity, [switch]$Purpose, [switch]$Policy, [switch]$Language, [switch]$Stability, [switch]$Parity, [switch]$A11y, [switch]$UIFix, [switch]$P0P1, [switch]$ProjectBuilds, [switch]$CacheReview)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 $priorFxc = $env:GPUI_FXC_PATH
@@ -25,6 +25,8 @@ try {
     if ($A11y) { $folder = 'DashaoHuo-GPUI-A11y-win-x64' }
     if ($UIFix) { $folder = 'DashaoHuo-GPUI-UIFix-win-x64' }
     if ($P0P1) { $folder = 'DashaoHuo-GPUI-P0P1-win-x64' }
+    if ($ProjectBuilds) { $folder = 'DashaoHuo-GPUI-ProjectBuilds-win-x64' }
+    if ($CacheReview) { $folder = 'DashaoHuo-GPUI-CacheReview-win-x64' }
     $dest = Join-Path $PSScriptRoot "../dist/$folder"
     cargo fmt --check
     if ($LASTEXITCODE) { throw 'Rust formatting failed' }

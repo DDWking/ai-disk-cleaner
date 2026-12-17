@@ -1086,13 +1086,62 @@ fn evaluate_inner(
             tr!("日志可能用于排查故障或恢复数据，建议保留，优先在所属软件内管理。"),
         );
     }
+    // An npm cache inside an update/install staging tree is not the
+    // ordinary per-user download cache: it may still feed a pending
+    // update. Name-only Clean would overstate the evidence, so surface
+    // it as Suggested with the staging reason. Scan and preflight share
+    // this path rule, so the tier is consistent on both sides.
+    if dir && name == "npm-cache" {
+        let parts: Vec<&str> = path.split('\\').collect();
+        let staging = parts
+            .iter()
+            .position(|part| *part == "npm-cache")
+            .is_some_and(|at| {
+                parts[..at].iter().any(|part| {
+                    matches!(*part, "updates" | "update" | "staging" | "stage")
+                        || part.starts_with("stage-")
+                })
+            });
+        if staging {
+            return (
+                Kind::Dev,
+                Advice::Suggested,
+                tr!(
+                    "更新或安装暂存目录内的 npm 缓存，可能供待执行的更新使用，不是普通下载缓存。请确认更新已完成、不再需要后再处理；删后可能需要重新下载。"
+                ),
+            );
+        }
+    }
+    // Electron's download cache holds distribution packages for builds,
+    // not runtime web pages. It must not read as a generic app cache.
+    if dir
+        && name == "cache"
+        && path
+            .rsplit('\\')
+            .nth(1)
+            .is_some_and(|parent| parent == "electron")
+    {
+        return (
+            kind,
+            Advice::Suggested,
+            tr!(
+                "Electron 下载缓存：存放构建用的 Electron 分发包，不是运行时网页缓存。删除后重新构建可能需要联网下载。"
+            ),
+        );
+    }
     if let Some(hit) = hit {
         return hit;
     }
     let size = measured.map(|m| m.0);
     if dir {
+        let kind = if name == "crashpad" {
+            Kind::Cache
+        } else {
+            kind
+        };
         let result = match name {
-            "gpucache" | "code cache" | "shadercache" | "dawncache" | "crashpad" => (
+            "gpucache" | "code cache" | "shadercache" | "dawncache" | "crashpad"
+            | "startupcache" => (
                 Advice::Clean,
                 tr!("常见的程序缓存或崩溃记录。请确认所属程序已退出，且没有要保留的诊断信息。"),
             ),
@@ -1490,6 +1539,63 @@ mod tests {
                 assert_eq!((result.0, result.1), (Kind::Installers, Advice::Review));
             }
         }
+    }
+
+    #[test]
+    fn staging_and_electron_caches_do_not_read_as_generic_green() {
+        let staged = evaluate(
+            Path::new(r"D:\mh\updates\abc\npm-cache"),
+            true,
+            None,
+            Some((MIB, true)),
+        );
+        assert_eq!((staged.0, staged.1), (Kind::Dev, Advice::Suggested));
+        assert!(staged.2.contains("暂存"), "{}", staged.2);
+        assert_eq!(
+            evaluate(
+                Path::new(r"D:\stage-2026\npm-cache"),
+                true,
+                None,
+                Some((MIB, true))
+            )
+            .1,
+            Advice::Suggested
+        );
+        assert_eq!(
+            evaluate(
+                Path::new(r"D:\Users\u\npm-cache"),
+                true,
+                None,
+                Some((MIB, true))
+            )
+            .1,
+            Advice::Clean
+        );
+        let electron = evaluate(
+            Path::new(r"D:\Users\u\AppData\Roaming\electron\Cache"),
+            true,
+            None,
+            Some((MIB, true)),
+        );
+        assert_eq!(electron.1, Advice::Suggested);
+        assert!(electron.2.contains("Electron"), "{}", electron.2);
+        let crashpad = evaluate(
+            Path::new(r"D:\Users\u\AppData\Roaming\Code\Crashpad"),
+            true,
+            None,
+            Some((MIB, true)),
+        );
+        assert_eq!((crashpad.0, crashpad.1), (Kind::Cache, Advice::Clean));
+        assert_eq!(
+            evaluate(
+                Path::new(r"D:\Mozilla\Firefox\Profiles\x\startupCache"),
+                true,
+                None,
+                Some((MIB, true))
+            )
+            .1,
+            Advice::Clean
+        );
     }
 
     #[test]

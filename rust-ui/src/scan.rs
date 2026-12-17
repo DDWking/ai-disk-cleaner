@@ -381,16 +381,40 @@ pub(crate) fn python_env_root(path: &Path, stop: &AtomicBool) -> bool {
     false
 }
 
-/// Structural protection for a directory selected as an ancestor or parent.
-/// Reads only bounded direct metadata; never reads file contents.
-pub(crate) fn protected_directory(path: &Path, stop: &AtomicBool) -> Option<&'static str> {
+fn sibling_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Structural protection for a directory selected as an ancestor or
+/// parent. Reads only bounded direct metadata; never reads file
+/// contents. The high-risk verdicts (game save,
+/// database, disk image) are charged only to `target` itself when it is a
+/// direct child of `path`. Unrelated siblings must not condemn a target:
+/// a whole `Downloads` folder containing one stray `.sav` used to block
+/// every archive beside it, and an app folder's own `.db` used to block
+/// its sibling `Crashpad`/`Cache` children. The application-layout
+/// verdict still uses every sibling, because that is the evidence that
+/// `path` is an installation root. Selecting a parent tree that contains
+/// a save/database is still caught during the recursive walk, and a
+/// target that *is* the save/database (or sits directly under the folder
+/// holding it) is still charged here.
+pub(crate) fn protected_directory_for(
+    path: &Path,
+    target: Option<&Path>,
+    stop: &AtomicBool,
+) -> Option<&'static str> {
     if path.parent().is_none() || stop.load(Ordering::Relaxed) {
         return None;
     }
     let Ok(items) = open_dir(path) else {
         return None;
     };
+    let target_key = target.map(sibling_key);
     let mut facts = crate::insight::Facts::default();
+    let mut target_facts = crate::insight::Facts::default();
     for item in items.take(256).flatten() {
         if stop.load(Ordering::Relaxed) {
             return None;
@@ -398,11 +422,18 @@ pub(crate) fn protected_directory(path: &Path, stop: &AtomicBool) -> Option<&'st
         let Ok(ty) = item.file_type() else { continue };
         if ty.is_file() || ty.is_dir() {
             facts.observe(&item.file_name(), ty.is_dir(), None);
+            if target_key
+                .as_deref()
+                .is_some_and(|key| sibling_key(&item.path()) == key)
+            {
+                target_facts.observe(&item.file_name(), ty.is_dir(), None);
+            }
         }
     }
     if facts.application(path) {
         return Some(crate::model::component().2);
     }
+    let facts = &target_facts;
     let lower = path
         .to_string_lossy()
         .replace('/', "\\")

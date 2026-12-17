@@ -99,6 +99,27 @@ impl Cleanup {
             .filter(|note| matches!(note, Note::Checked(_)))
             .count()
     }
+    /// Bytes the basket actually selected. `items` is the basket's
+    /// deduplicated, outermost-only entry list, so parent/child pairs
+    /// never double-count here.
+    pub fn selected_bytes(&self) -> u64 {
+        self.items
+            .iter()
+            .fold(0u64, |n, e| n.saturating_add(e.size))
+    }
+    pub fn checked_bytes(&self) -> u64 {
+        self.items
+            .iter()
+            .zip(&self.notes)
+            .filter(|(_, note)| matches!(note, Note::Checked(_)))
+            .fold(0u64, |n, (e, _)| n.saturating_add(e.size))
+    }
+    pub fn skipped_count(&self) -> usize {
+        self.items.len().saturating_sub(self.executable())
+    }
+    pub fn skipped_bytes(&self) -> u64 {
+        self.selected_bytes().saturating_sub(self.checked_bytes())
+    }
     /// Checked items that sit directly under a sensitive container (user
     /// profile, software directory, program data, performance logs).
     pub fn sensitive_count(&self) -> usize {
@@ -848,6 +869,40 @@ mod tests {
             sensitive_ack: false,
             progress: Arc::new(Progress::default()),
         }
+    }
+
+    #[test]
+    fn preview_breakdown_separates_selected_checked_and_skipped() {
+        let items = sample_items();
+        let total: u64 = items.iter().map(|e| e.size).sum();
+        let partial = cleanup(
+            Phase::Ready,
+            items.clone(),
+            vec![
+                Note::Checked(stamp()),
+                Note::Skipped("文件正在使用，请关闭相关程序后重试".into()),
+                Note::Checked(stamp()),
+            ],
+        );
+        assert!(partial.ready());
+        assert_eq!(partial.selected_bytes(), total);
+        assert_eq!(partial.checked_bytes(), total - items[1].size);
+        assert_eq!(partial.skipped_count(), 1);
+        assert_eq!(partial.skipped_bytes(), items[1].size);
+        assert_eq!(partial.executable(), 2);
+        // Zero passes: no confirmation path opens.
+        let blocked = cleanup(
+            Phase::Ready,
+            items,
+            vec![
+                Note::Skipped("项目或其中的内容受保护，已跳过".into()),
+                Note::Skipped("检查失败".into()),
+                Note::Skipped("检查失败".into()),
+            ],
+        );
+        assert!(!blocked.ready());
+        assert_eq!(blocked.checked_bytes(), 0);
+        assert_eq!(blocked.skipped_bytes(), total);
     }
 
     #[test]
