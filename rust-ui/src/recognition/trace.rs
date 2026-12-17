@@ -27,6 +27,7 @@ impl Session {
                 path,
                 decision,
                 cached,
+                ..
             } => {
                 let Some(id) = key(path) else { return };
                 let text = decision.purpose.to_lowercase();
@@ -74,6 +75,16 @@ mod tests {
             session.observe(&Event::Identified {
                 path: name.into(),
                 cached,
+                entry: dashao_huo::model::Entry {
+                    path: name.into(),
+                    name: "Test".into(),
+                    is_dir: true,
+                    size: 1,
+                    complete: true,
+                    modified: None,
+                    kind: dashao_huo::model::Kind::Other,
+                    advice: dashao_huo::model::Advice::Review,
+                },
                 decision: Decision {
                     purpose: "private-example Python 虚拟环境".into(),
                     ..Default::default()

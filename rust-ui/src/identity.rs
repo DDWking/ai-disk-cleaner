@@ -218,6 +218,11 @@ pub(crate) fn primary(entry: &Entry, facts: Facts, index: &Index) -> Option<Role
     if !entry.is_dir {
         return None;
     }
+    // A real pyvenv.cfg/Scripts/Lib layout identifies a virtual environment
+    // even when its folder is not literally named venv/.venv.
+    if facts.python_env() || context::python_layout(index, &entry.path) {
+        return Some(Role::Context(context::Cue::PythonEnv));
+    }
     let name = entry.name.to_ascii_lowercase();
     if name == "node_modules" {
         return Some(Role::NodeDependencies);

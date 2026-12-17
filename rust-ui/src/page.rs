@@ -34,14 +34,6 @@ impl Filter {
             Self::Both(a, _) => a.label(),
         }
     }
-    fn matches(self, kind: Kind, advice: Option<Advice>) -> bool {
-        match self {
-            Self::All => true,
-            Self::Kind(k) => k == kind,
-            Self::Advice(a) => Some(a) == advice,
-            Self::Both(a, k) => Some(a) == advice && k == kind,
-        }
-    }
     pub fn active(self, tab: Self) -> bool {
         match self {
             Self::Both(a, k) => tab == Self::Advice(a) || tab == Self::Kind(k),
@@ -145,6 +137,7 @@ pub struct Page {
     pub measured: BTreeSet<usize>,
     needs_rebuild: bool,
     hints: HashMap<usize, String>,
+    notes: HashMap<usize, String>,
     previous: HashMap<PathBuf, u64>,
     growth: Vec<(usize, u64)>,
 }
@@ -197,6 +190,9 @@ impl Page {
                 .is_some_and(|(_, ext)| model::download_marker(&ext.to_ascii_lowercase()))
         {
             return Some((tr!("未完成下载或续传标记"), tr!("本地识别")));
+        }
+        if !entry.is_dir && model::historical_installer(&entry.path, entry.modified, entry.size) {
+            return Some((tr!("历史安装包"), tr!("本地识别")));
         }
         if !entry.is_dir
             && let Some((_, ext)) = entry.name.rsplit_once('.')
@@ -260,12 +256,15 @@ impl Page {
             return;
         }
         for entry in &self.entries {
-            if !entry.is_dir || !entry.complete || entry.advice == Advice::Protected {
+            if !entry.is_dir || !entry.complete {
                 continue;
             }
             let Some(decision) = decisions.get(&entry.path) else {
                 continue;
             };
+            if decision.purpose.trim().is_empty() {
+                continue;
+            }
             if self
                 .identities
                 .get(&entry.path)
@@ -342,6 +341,7 @@ impl Page {
             .map(|hit| hit.reason.as_str())
             .or_else(|| self.shared_reason(i))
             .or_else(|| self.hints.get(&i).map(String::as_str))
+            .or_else(|| self.notes.get(&i).map(String::as_str))
             .unwrap_or_else(|| self.local(i).2)
     }
     fn sibling_hints(&mut self) {
@@ -349,7 +349,71 @@ impl Page {
             return;
         }
         self.hints.clear();
+        self.notes.clear();
         self.hints.extend(insight::version_hints(&self.entries));
+        // Explain same-named Cache entries with their owning software and
+        // concrete basis. This is display metadata only, never a new advice.
+        for (i, e) in self.entries.iter().enumerate() {
+            let name = e.name.to_ascii_lowercase();
+            if !e.is_dir
+                || !matches!(
+                    name.as_str(),
+                    "cache" | "caches" | "cache2" | "temp" | "tmp"
+                )
+                || matches!(e.advice, Advice::Protected)
+            {
+                continue;
+            }
+            let mut owner = String::new();
+            for ancestor in e.path.ancestors().skip(1) {
+                if ancestor
+                    .parent()
+                    .and_then(std::path::Path::file_name)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("users"))
+                {
+                    continue;
+                }
+                let Some(part) = ancestor.file_name() else {
+                    continue;
+                };
+                let lower = part.to_string_lossy().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "appdata"
+                        | "local"
+                        | "locallow"
+                        | "roaming"
+                        | "users"
+                        | "default"
+                        | "profile"
+                        | "user data"
+                        | "cef"
+                        | "cache"
+                        | "caches"
+                        | "temp"
+                        | "tmp"
+                ) || lower.starts_with("webapp")
+                    || lower.starts_with("profile")
+                    || lower.chars().all(|c| c.is_ascii_digit() || c == '.')
+                {
+                    continue;
+                }
+                let text = part.to_string_lossy();
+                if text.chars().count() <= 32 {
+                    owner = text.into_owned();
+                    break;
+                }
+            }
+            if !owner.is_empty() {
+                self.notes.insert(
+                    i,
+                    tr!(
+                        "位于「{}」内；同名 Cache 需要结合所属软件和内容确认。缓存与日志不能仅凭目录名当作可清理，请关闭程序后核对或在软件内清理。",
+                        owner
+                    ),
+                );
+            }
+        }
         let mut names = HashMap::new();
         for (i, e) in self.entries[..self.direct].iter().take(4096).enumerate() {
             if e.size > 0 && e.complete && e.advice != Advice::Protected {
@@ -570,6 +634,7 @@ impl Page {
                 self.legacy = Labels::default();
                 self.growth.clear();
                 self.hints.clear();
+                self.notes.clear();
                 self.facts.clear();
                 self.directory_hints.clear();
                 self.identities.clear();
@@ -768,7 +833,10 @@ mod tests {
         page.rebuild();
         assert!(page.visible.is_empty());
         page.apply_recognition(&updates, &keep);
-        assert_eq!(page.purpose_counts(), (1, 1));
+        // Protected rows also keep valid AI purposes while their advice remains locked.
+        assert_eq!(page.purpose_counts(), (2, 1));
+        assert_eq!(page.entries[2].advice, Advice::Protected);
+        assert_eq!(page.purpose(2).unwrap().0, "绘图资料");
         assert_eq!(page.entries[0].kind, Kind::Docs);
         assert_eq!(page.manual_purpose(3), Some("手动标签"));
         page.query.clear();
@@ -885,6 +953,39 @@ mod tests {
         assert_eq!(history.query, "photos");
         assert!(history.ascending);
     }
+    #[test]
+    fn protected_rows_keep_ai_purpose_but_never_lower_protection() {
+        let path = PathBuf::from(r"Q:\Studio\Game");
+        let mut page = Page::new(PathBuf::from(r"Q:\Studio"));
+        let entry = Entry {
+            path: path.clone(),
+            name: "Game".into(),
+            is_dir: true,
+            complete: true,
+            size: 1024,
+            modified: None,
+            kind: Kind::Other,
+            advice: Advice::Protected,
+        };
+        page.apply(Update::Listed(vec![entry.clone()]));
+        page.apply(Update::Done);
+        page.entries[0].advice = Advice::Protected;
+        let decision = Decision {
+            purpose: "游戏创意工坊内容".into(),
+            kind: Some(Kind::Games),
+            advice: Some(Advice::Clean),
+            reason: "缓存".into(),
+            risk: "无".into(),
+        };
+        page.apply_recognition(&[(path.clone(), decision)].into(), &KeepList::default());
+        assert_eq!(page.entries[0].advice, Advice::Protected);
+        assert_eq!(
+            page.purpose(0).unwrap(),
+            ("游戏创意工坊内容", tr!("AI 识别"))
+        );
+        assert_eq!(page.decision(0).unwrap().purpose, "游戏创意工坊内容");
+    }
+
     #[test]
     fn selection_follows_identity_across_sort_and_is_never_implicit() {
         let mut page = Page::default();

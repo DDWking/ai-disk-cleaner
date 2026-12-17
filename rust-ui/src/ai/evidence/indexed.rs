@@ -22,6 +22,78 @@ const MAX_CARD_VISITS: usize = 5_000;
 
 // Only fixed environment hints are sent, never the path or an arbitrary ancestor name.
 fn context(scope: &Scope, path: &Path) -> Option<&'static str> {
+    // Structural virtual environments are identified from the indexed
+    // pyvenv.cfg marker rather than a folder name.
+    if let Some(index) = scope.index.as_deref() {
+        for ancestor in path.ancestors().take_while(|p| p.starts_with(&scope.root)) {
+            if index
+                .get(ancestor)
+                .is_some_and(|total| total.facts.python_env())
+            {
+                return Some("PythonEnv");
+            }
+        }
+    }
+    // Check the nearest ancestor first. Several package-manager caches and
+    // IDE layouts share generic leaf names (Cache/plugins), so source context
+    // is the disambiguating signal.
+    for parent in path
+        .parent()?
+        .ancestors()
+        .take_while(|p| p.starts_with(&scope.root))
+        .take(5)
+    {
+        let Some(part) = parent.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = part.to_ascii_lowercase();
+        let hit = match lower.as_str() {
+            "steam" | "steamapps" | "steamlibrary" => Some("Steam"),
+            "wegame" | "wegameapps" | "rail_apps" => Some("WeGame"),
+            "epic games" => Some("Epic Games"),
+            "riot games" => Some("Riot Games"),
+            "xboxgames" => Some("Xbox"),
+            "games" | "游戏" => Some("games"),
+            "ollama" | ".ollama" => Some("Ollama"),
+            "huggingface" => Some("Hugging Face"),
+            "unity" | "unityhub" | "unityprojects" => Some("Unity"),
+            "adobe" => Some("Adobe"),
+            "visual studio" | "microsoft visual studio" => Some("Visual Studio"),
+            "projects" | "项目" | "代码" => Some("projects"),
+            "downloads" | "下载" => Some("downloads"),
+            "program files" | "program files (x86)" | "applications" | "apps" | "软件" => {
+                Some("applications")
+            }
+            "yarn" | ".yarn" => Some("Yarn"),
+            ".gradle" | "gradle" => Some("Gradle"),
+            "pnpm" | ".pnpm-store" => Some("pnpm"),
+            "android" => Some("Android"),
+            "jetbrains" => Some("JetBrains"),
+            "pycharm" => Some("PyCharm"),
+            "datagrip" => Some("DataGrip"),
+            "qclaw" | ".qclaw" => Some("QClaw"),
+            "jianyingpro" => Some("Jianying"),
+            "xwechat_files" => Some("WeChat"),
+            "nvidia" | "amd" | "intel" => Some("GPU"),
+            "codex" | ".codex" => Some("Codex"),
+            "antigravity" | "antigravity-cli" | "antigravity-ide" => Some("Antigravity"),
+            _ if lower.starts_with("pycharm") => Some("PyCharm"),
+            _ if lower.starts_with("datagrip") => Some("DataGrip"),
+            _ if lower.contains("jetbrains") => Some("JetBrains"),
+            _ if lower.starts_with("idea") || lower.starts_with("intellij") => Some("JetBrains"),
+            _ => None,
+        };
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    None
+}
+
+// The fixed environment hint used by the previous release. It is only used
+// to locate valid cache records written before the new context/owner hints,
+// so an upgraded app can reuse valid answers without requesting them again.
+fn legacy_context(scope: &Scope, path: &Path) -> Option<&'static str> {
     path.parent()?
         .ancestors()
         .take_while(|p| p.starts_with(&scope.root))
@@ -46,6 +118,60 @@ fn context(scope: &Scope, path: &Path) -> Option<&'static str> {
             }
             _ => None,
         })
+}
+
+/// Reconstruct the evidence card shape used by the previous release. Extra
+/// context/owner hints and numeric-ID sanitization must not invalidate a
+/// compatible cached decision; stale labels are rejected separately.
+pub(in crate::ai) fn legacy_card(
+    scope: &Scope,
+    item: &Entry,
+    privacy: &Privacy,
+    card: &Value,
+) -> Option<Value> {
+    let indexed = scope
+        .index
+        .as_deref()
+        .is_some_and(|index| index.get(&item.path).is_some());
+    let mut legacy = card.clone();
+    let object = legacy.as_object_mut()?;
+    object.remove("owner");
+    match indexed.then(|| legacy_context(scope, &item.path)).flatten() {
+        Some(hint) => {
+            object.insert("context".into(), hint.into());
+        }
+        None => {
+            object.remove("context");
+        }
+    }
+    match privacy.legacy_name(&item.path) {
+        Some(name) => {
+            object.insert("name".into(), name.into());
+        }
+        None => {
+            object.remove("name");
+        }
+    }
+    Some(legacy)
+}
+
+// A bounded owner label for numeric app identifiers (e.g. WeGame's
+// "Game (2001715)") only under known game collection layouts. The same
+// Privacy filter still validates every other name.
+fn owner_hint(privacy: &Privacy, path: &Path) -> Option<String> {
+    for ancestor in path.ancestors() {
+        let Some(parent) = ancestor.parent() else {
+            break;
+        };
+        let parent_name = parent.file_name()?.to_str()?.to_ascii_lowercase();
+        if matches!(
+            parent_name.as_str(),
+            "common" | "rail_apps" | "epic games" | "riot games" | "xboxgames"
+        ) {
+            return privacy.name(ancestor);
+        }
+    }
+    None
 }
 
 fn collection(name: &str) -> bool {
@@ -447,7 +573,37 @@ pub(in crate::ai) fn indexed_sample(
     stop: &AtomicBool,
     deep: bool,
 ) -> Option<Value> {
-    if stop.load(Ordering::Relaxed) || !permitted(scope, &item.path) || !eligible(item, keep) {
+    indexed_sample_inner(scope, item, keep, privacy, stop, deep, false)
+}
+
+pub(in crate::ai) fn indexed_sample_display(
+    scope: &Scope,
+    item: &Entry,
+    keep: &KeepList,
+    privacy: &Privacy,
+    stop: &AtomicBool,
+    deep: bool,
+) -> Option<Value> {
+    indexed_sample_inner(scope, item, keep, privacy, stop, deep, true)
+}
+
+fn indexed_sample_inner(
+    scope: &Scope,
+    item: &Entry,
+    keep: &KeepList,
+    privacy: &Privacy,
+    stop: &AtomicBool,
+    deep: bool,
+    allow_protected: bool,
+) -> Option<Value> {
+    if stop.load(Ordering::Relaxed)
+        || !permitted(scope, &item.path)
+        || !item.is_dir
+        || !item.complete
+        || item.path.file_name().is_none()
+        || keep.covers(&item.path)
+        || (!allow_protected && !eligible(item, keep))
+    {
         return None;
     }
     let Some((index, total)) = scope
@@ -455,14 +611,25 @@ pub(in crate::ai) fn indexed_sample(
         .as_deref()
         .and_then(|i| Some((i, i.get(&item.path)?)))
     else {
-        return if deep {
-            None
-        } else {
-            super::sample_scoped(item, keep, privacy, stop, |child| permitted(scope, child))
-        };
+        if deep {
+            return None;
+        }
+        let mut card =
+            super::sample_scoped(item, keep, privacy, stop, |child| permitted(scope, child))?;
+        if !card.as_object()?.is_empty()
+            && let Some(hint) = context(scope, &item.path)
+        {
+            card["context"] = hint.into();
+        }
+        if !card.as_object()?.is_empty()
+            && let Some(owner) = owner_hint(privacy, &item.path)
+        {
+            card["owner"] = owner.into();
+        }
+        return Some(card);
     };
     if total.skipped != 0
-        || insight::classify(item, &total.facts).1 == Advice::Protected
+        || (!allow_protected && insight::classify(item, &total.facts).1 == Advice::Protected)
         || !item
             .path
             .ancestors()
@@ -540,6 +707,11 @@ pub(in crate::ai) fn indexed_sample(
         && let Some(hint) = context(scope, &item.path)
     {
         answer["context"] = hint.into();
+    }
+    if !answer.as_object()?.is_empty()
+        && let Some(owner) = owner_hint(privacy, &item.path)
+    {
+        answer["owner"] = owner.into();
     }
     (!stop.load(Ordering::Relaxed) && !answer.as_object()?.is_empty()).then_some(answer)
 }

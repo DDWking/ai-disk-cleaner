@@ -290,5 +290,6 @@
   "查看用途：{}": "View purpose: {}",
   "从选择中移除：{}": "Remove from selection: {}",
   "当前位置": "Current location",
-  "移出白名单：{}": "Remove from keep list: {}"
+  "移出白名单：{}": "Remove from keep list: {}",
+  "合并项目": "Grouped items"
 }

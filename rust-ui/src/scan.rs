@@ -351,8 +351,100 @@ pub fn recognition_index(
         .ok_or_else(|| tr!("未能建立完整的磁盘目录索引").into())
 }
 
+/// A real virtual environment layout (pyvenv.cfg with Scripts and Lib) is
+/// structural evidence, independent of the folder name.
+pub(crate) fn python_env_root(path: &Path, stop: &AtomicBool) -> bool {
+    if path.parent().is_none() || stop.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Ok(items) = open_dir(path) else {
+        return false;
+    };
+    let (mut cfg, mut scripts, mut lib) = (false, false, false);
+    for item in items.take(96).flatten() {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        if name.eq_ignore_ascii_case("pyvenv.cfg") {
+            cfg = true;
+        } else if name.eq_ignore_ascii_case("Scripts") {
+            scripts = true;
+        } else if name.eq_ignore_ascii_case("Lib") {
+            lib = true;
+        }
+        if cfg && scripts && lib {
+            return true;
+        }
+    }
+    false
+}
+
+/// Structural protection for a directory selected as an ancestor or parent.
+/// Reads only bounded direct metadata; never reads file contents.
+pub(crate) fn protected_directory(path: &Path, stop: &AtomicBool) -> Option<&'static str> {
+    if path.parent().is_none() || stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    let Ok(items) = open_dir(path) else {
+        return None;
+    };
+    let mut facts = crate::insight::Facts::default();
+    for item in items.take(256).flatten() {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(ty) = item.file_type() else { continue };
+        if ty.is_file() || ty.is_dir() {
+            facts.observe(&item.file_name(), ty.is_dir(), None);
+        }
+    }
+    if facts.application(path) {
+        return Some(crate::model::component().2);
+    }
+    let lower = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if facts.game_save() {
+        return Some(tr!(
+            "包含游戏存档或玩家资料。请先通过游戏内备份或云同步核对进度。"
+        ));
+    }
+    if facts.database()
+        && [
+            "appdata",
+            "programdata",
+            "database",
+            "databases",
+            "storage",
+            "knowledgebase",
+        ]
+        .iter()
+        .any(|part| lower.split('\\').any(|s| s == *part))
+    {
+        return Some(tr!(
+            "包含应用或知识库数据库，删除可能丢失用户数据。请通过所属软件备份或管理。"
+        ));
+    }
+    if facts.disk_image()
+        && ["android", "sdk", "system-images", "emulator"]
+            .iter()
+            .any(|part| lower.split('\\').any(|s| s == *part))
+    {
+        return Some(tr!(
+            "Android SDK 或模拟器系统镜像，请通过 SDK Manager 管理。"
+        ));
+    }
+    None
+}
+
 /// Check a custom installation when entering it without a drive index, or
-/// validating an old selection. Only inspect direct names, never file contents.
+/// validating an old selection. Only inspect bounded names/metadata, never
+/// file contents. A shallow component-layout probe catches bin/lib/jbr/...
+/// roots such as JetBrains, Qt, Visual Studio and Windows Kits that keep
+/// executables one or two directories below the installation root.
 pub(crate) fn application_root(path: &Path, stop: &AtomicBool) -> bool {
     if path.parent().is_none() || stop.load(Ordering::Relaxed) {
         return false;
@@ -361,6 +453,7 @@ pub(crate) fn application_root(path: &Path, stop: &AtomicBool) -> bool {
         return false;
     };
     let mut facts = crate::insight::Facts::default();
+    let mut children = Vec::new();
     for item in items.take(512).flatten() {
         if stop.load(Ordering::Relaxed) {
             return false;
@@ -368,6 +461,71 @@ pub(crate) fn application_root(path: &Path, stop: &AtomicBool) -> bool {
         let Ok(ty) = item.file_type() else { continue };
         if ty.is_file() || ty.is_dir() {
             facts.observe(&item.file_name(), ty.is_dir(), None);
+            if ty.is_dir() && children.len() < 16 {
+                let lower = item.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "bin"
+                        | "lib"
+                        | "libs"
+                        | "jbr"
+                        | "plugins"
+                        | "resources"
+                        | "locales"
+                        | "apps"
+                        | "runtime"
+                        | "runtimes"
+                        | "engine"
+                        | "common7"
+                        | "ide"
+                        | "tools"
+                        | "x64"
+                        | "x86"
+                        | "win64"
+                ) || crate::insight::version(&lower).is_some()
+                {
+                    children.push(item.path());
+                }
+            }
+        }
+    }
+    if facts.application(path) {
+        return true;
+    }
+    // A shallow second level (version/bin or Tools/bin) without reading file
+    // data. Budgets keep preflight responsive on unusual directory trees.
+    let mut queue: Vec<(PathBuf, u8)> = children.into_iter().map(|p| (p, 1)).collect();
+    let mut visited = 0usize;
+    while let Some((parent, depth)) = queue.pop() {
+        if stop.load(Ordering::Relaxed) || visited >= 24 {
+            break;
+        }
+        visited += 1;
+        let Ok(dir) = open_dir(&parent) else { continue };
+        let mut child_facts = crate::insight::Facts::default();
+        let mut next = Vec::new();
+        for item in dir.take(128).flatten() {
+            let Ok(ty) = item.file_type() else { continue };
+            if ty.is_file() || ty.is_dir() {
+                child_facts.observe(&item.file_name(), ty.is_dir(), None);
+                if ty.is_dir() && depth < 2 && next.len() < 8 {
+                    let lower = item.file_name().to_string_lossy().to_ascii_lowercase();
+                    if matches!(
+                        lower.as_str(),
+                        "bin" | "lib" | "libs" | "jbr" | "plugins" | "tools" | "x64" | "x86"
+                    ) {
+                        next.push(item.path());
+                    }
+                }
+            }
+        }
+        // A component leaf with binaries contributes executable/library
+        // evidence to the installation root without exporting names.
+        if child_facts.has_public_binaries() {
+            facts.absorb_component();
+        }
+        for child in next {
+            queue.push((child, depth + 1));
         }
     }
     facts.application(path)
@@ -469,10 +627,6 @@ fn scan_with_mode(
         if !volume_root {
             scope_facts.observe(&item.file_name(), is_dir, None);
         }
-        if !is_dir && crate::model::hidden_file(&path) {
-            stats.hidden_file_bytes = stats.hidden_file_bytes.saturating_add(meta.len());
-            continue;
-        }
         // NTFS directory enumeration can lag the directory handle after a
         // child has been added. Refresh visible directories only.
         let modified = if is_dir {
@@ -483,6 +637,13 @@ fn scan_with_mode(
         } else {
             meta.modified().ok()
         };
+        if !is_dir
+            && crate::model::hidden_file(&path)
+            && !crate::model::historical_installer(&path, modified, meta.len())
+        {
+            stats.hidden_file_bytes = stats.hidden_file_bytes.saturating_add(meta.len());
+            continue;
+        }
         if is_dir {
             folders.push((entries.len(), path.clone(), modified));
         }

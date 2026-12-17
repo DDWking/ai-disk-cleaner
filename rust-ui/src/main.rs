@@ -99,6 +99,8 @@ struct Browser {
     prefs: preferences::Preferences,
     jump: Option<reveal::Jump>,
     locations: locations::Locations,
+    group_tip: Option<(usize, f32, f32)>,
+    sidebar_scroll: ScrollHandle,
     notice: Option<String>,
     notice_id: usize,
     ai: recognition::Recognition,
@@ -209,6 +211,8 @@ impl Browser {
             prefs: Default::default(),
             jump: None,
             locations: Default::default(),
+            group_tip: None,
+            sidebar_scroll: ScrollHandle::new(),
             notice: None,
             notice_id: 0,
             ai: Default::default(),
@@ -303,6 +307,7 @@ impl Browser {
                             for path in ready {
                                 this.restore_ai_cache(path, cx);
                             }
+                            this.refresh_ai_checkpoint(cx);
                         }
                     }
                     Err(message) if editing => {
@@ -515,6 +520,7 @@ impl Browser {
                         }
                         if ready {
                             this.restore_ai_cache(path.clone(), cx);
+                            this.refresh_ai_checkpoint(cx);
                         }
                         if current {
                             if indexed {
@@ -580,6 +586,7 @@ impl Browser {
         self.cursor = None;
         self.locations.hovered = None;
         self.locations.bin = None;
+        self.group_tip = None;
         self.duplicate_check.reset();
         if self.page.sample() {
             self.basket.clear();
@@ -680,6 +687,7 @@ impl Browser {
         self.page.restore_view(view);
         self.cursor = None;
         self.locations.hovered = None;
+        self.group_tip = None;
         self.sync_duplicates(cx);
         self.scroll = UniformListScrollHandle::new();
         self.scroll
@@ -698,6 +706,7 @@ impl Browser {
             jump.stop_tracking();
         }
         self.locations.hovered = None;
+        self.group_tip = None;
         self.cursor = None;
         self.page.rebuild();
         self.scroll
@@ -732,6 +741,9 @@ impl Browser {
         }
         self.panel_target = next.is_some();
         self.resizing = None;
+        if next.is_some() {
+            self.group_tip = None;
+        }
         if next.is_some() && next != self.panel {
             if next == Some(Panel::Preview) {
                 self.preview_page = 0;
@@ -774,15 +786,12 @@ impl Browser {
         self.cursor.filter(|&i| i < self.page.row_count())
     }
     fn move_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.page.row_count();
-        if len == 0 {
+        if self.page.row_count() == 0 {
             self.cursor = None;
             return;
         }
-        let next = match self.cursor {
-            Some(i) => (i as isize + delta).clamp(0, len as isize - 1) as usize,
-            None if delta < 0 => len - 1,
-            None => 0,
+        let Some(next) = self.page.next_row(self.cursor, delta) else {
+            return;
         };
         self.cursor = Some(next);
         self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);

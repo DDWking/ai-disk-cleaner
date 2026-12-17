@@ -48,7 +48,14 @@ impl Page {
             let mut ancestor = Some(parent);
             while let Some(p) = ancestor {
                 let folder = &self.entries[p];
-                if folder.advice == e.advice && folder.complete && folder.size > 0 {
+                // An actionable parent (Clean/Suggested) owns its entire
+                // subtree for this path scope, even when a descendant carries
+                // a different recommendation. Never count the same bytes in
+                // two summary buckets.
+                if folder.complete
+                    && folder.size > 0
+                    && matches!(folder.advice, Advice::Clean | Advice::Suggested)
+                {
                     break;
                 }
                 let summary = self.inside.entry(p).or_default();
@@ -71,7 +78,7 @@ impl Page {
     }
     pub fn decision(&self, i: usize) -> Option<&Decision> {
         let e = self.entries.get(i)?;
-        if !e.complete || e.advice == Advice::Protected || self.imported.contains_key(&e.path) {
+        if !e.complete || self.imported.contains_key(&e.path) {
             return None;
         }
         self.purposes.get(&e.path)
@@ -368,6 +375,33 @@ impl Page {
             Filter::Kind(k) => (None, Some(k)),
             Filter::Both(a, k) => (Some(a), Some(k)),
         };
+        // Precompute one small coverage mask per entry in O(entries * depth).
+        // Bit 0 Clean, bit 1 Suggested, bit 2 Review, bit 3 Protected.
+        // An actionable Clean/Suggested ancestor owns its whole subtree; Review
+        // and Protected only fold their own advice to keep independently
+        // handleable caches visible inside mixed/protected containers.
+        let bit = |a: Advice| match a {
+            Advice::Clean => 1u8,
+            Advice::Suggested => 2,
+            Advice::Review => 4,
+            Advice::Protected => 8,
+        };
+        let mut masks = vec![0u8; self.entries.len()];
+        for (i, slot) in masks.iter_mut().enumerate().skip(self.direct) {
+            let mut mask = 0u8;
+            for p in self.ancestors(i) {
+                if search && !matches[p] {
+                    continue;
+                }
+                if let Some(parent_advice) = self.display_advice(p) {
+                    mask |= match parent_advice {
+                        Advice::Clean | Advice::Suggested => 0b0111,
+                        other => bit(other),
+                    };
+                }
+            }
+            *slot = mask;
+        }
         let mut disk = self.stats.hidden_file_bytes;
         for &i in &self.order {
             let e = &self.entries[i];
@@ -377,29 +411,30 @@ impl Page {
             if search && !matches[i] {
                 continue;
             }
-            let covered = |filter: Filter| {
-                i >= self.direct
-                    && self.ancestors(i).any(|p| {
-                        (!search || matches[p])
-                            && filter.matches(self.entries[p].kind, self.display_advice(p))
-                    })
-            };
+            let mask = masks[i];
+            let covered_advice = |a: Advice| mask & bit(a) != 0;
+            let covered_kind = |a: Advice| mask & (0b0011 | bit(a)) != 0;
+            let covered_all = mask != 0;
             let displayed = self.display_advice(i);
             let advice_ok = advice.is_none() || advice == displayed;
             let kind_ok = kind.is_none_or(|k| k == e.kind);
             // Facet amounts answer "what would this tab show with the other facet held?"
             let a = Filter::Advice(e.advice);
             let k = Filter::Kind(e.kind);
-            let both = Filter::Both(e.advice, e.kind);
-            let count_a =
-                displayed.is_some() && kind_ok && !covered(if kind.is_some() { both } else { a });
-            let count_k = advice_ok && !covered(if advice.is_some() { both } else { k });
+            let count_a = displayed.is_some() && kind_ok && !covered_advice(e.advice);
+            let count_k = advice_ok && !covered_kind(e.advice);
+            let covered_current = match self.filter {
+                Filter::All => covered_all,
+                Filter::Advice(_) | Filter::Both(..) => covered_advice(e.advice),
+                Filter::Kind(_) => covered_kind(e.advice),
+            };
             if advice_ok
                 && kind_ok
                 && (i < self.direct || search || self.filter != Filter::All)
                 // Show verified files even under an already suggested folder.
                 // Facet totals above still count the containing folder only once.
-                && (!covered(self.filter) || (advice == Some(Advice::Suggested) && self.is_duplicate(i)))
+                && (!covered_current
+                    || (advice == Some(Advice::Suggested) && self.is_duplicate(i)))
             {
                 self.visible.push(i);
             }

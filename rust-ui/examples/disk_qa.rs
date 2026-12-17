@@ -15,7 +15,7 @@ use fixture::Fixture;
 use serde_json::{Value, json};
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
     time::{Instant, UNIX_EPOCH},
@@ -165,6 +165,7 @@ fn components(d: &mut Fixture, r: &mut Report) -> io::Result<()> {
         )?;
     }
     d.file("managed/.codex/cache/blob", 10)?;
+    d.file("managed/.codex/logs/blob", 10)?;
     d.file("managed/node_modules/pkg/package.json", 8)?;
     d.file("managed/file.crdownload", 0)?;
     let (page, _) = scan(&d.path(plugins), None)?;
@@ -181,7 +182,7 @@ fn components(d: &mut Fixture, r: &mut Report) -> io::Result<()> {
         && profile
             .entries
             .iter()
-            .any(|e| e.name == "cache" && e.advice == Advice::Clean);
+            .any(|e| e.name == "logs" && e.advice == Advice::Clean);
     r.record(
         "safety.plugins",
         "插件安装树受保护，普通缓存仍可清理",
@@ -528,7 +529,8 @@ fn aggregate(r: &mut Report) {
                 tiny += usize::from(size == 72);
                 small += usize::from(size < 1 << 20);
             }
-            _ => unreachable!(),
+            TableRow::MergeDivider => (),
+            TableRow::Child(_) => unreachable!(),
         }
     }
     let paths: HashSet<_> = (0..page.row_count())
@@ -558,7 +560,8 @@ fn aggregate(r: &mut Report) {
         "disk.trace",
         "展开路径与去重容量",
         paths == expected
-            && page.row_count() == expected.len() + page.group_count()
+            && page.visible.len() == expected.len()
+            && page.visible.iter().collect::<HashSet<_>>().len() == expected.len()
             && bytes == total(&page, SUGGESTED),
         format!("可追溯 {} 项，{bytes} 字节。", paths.len()),
     );
@@ -580,9 +583,567 @@ fn aggregate(r: &mut Report) {
     }
 }
 
+fn old_file(d: &mut Fixture, relative: &str, len: u64) -> io::Result<()> {
+    let file = d.file(relative, len)?;
+    file.set_modified(UNIX_EPOCH)?;
+    Ok(())
+}
+
+fn scope_and_classification(d: &mut Fixture, r: &mut Report) -> io::Result<()> {
+    // P0-1: structural high-risk and component paths stay locked/not recommended.
+    old_file(d, "protect/CentOS/disk.vmdk", 64 * 1024 * 1024)?;
+    d.file("protect/CentOS/CentOS.vmx", 1024)?;
+    let (vm, _) = scan(&d.path("protect"), None)?;
+    let vm_entry = vm
+        .entries
+        .iter()
+        .find(|e| e.name == "CentOS")
+        .cloned()
+        .ok_or_else(|| io::Error::other("CentOS 虚拟机样本缺失"))?;
+    r.record(
+        "safety.vm",
+        "含 vmdk 的虚拟机目录不进入建议清理或可清理",
+        matches!(vm_entry.advice, Advice::Review | Advice::Protected),
+        format!("CentOS 虚拟机目录判定：{}。", vm_entry.advice.label()),
+    );
+    old_file(d, "protect/Androws/Image/system.vhd", 180 * 1024 * 1024)?;
+    let (vhd, _) = scan(&d.path("protect/Androws/Image"), None)?;
+    let vhd_ok = vhd
+        .entries
+        .iter()
+        .any(|e| e.name == "system.vhd" && matches!(e.advice, Advice::Review | Advice::Protected));
+    r.record(
+        "safety.vhd",
+        "VHD 虚拟盘文件不再落入建议清理或可清理",
+        vhd_ok,
+        format!(
+            "system.vhd 判定：{}。",
+            vhd.entries
+                .iter()
+                .find(|e| e.name == "system.vhd")
+                .map_or_else(|| "缺失".to_owned(), |e| e.advice.label().to_owned())
+        ),
+    );
+    old_file(
+        d,
+        "protect/Android/Sdk/system-images/android-36/google_apis/x86_64/system.img",
+        300 * 1024 * 1024,
+    )?;
+    let (sdk, _) = scan(
+        &d.path("protect/Android/Sdk/system-images/android-36/google_apis/x86_64"),
+        None,
+    )?;
+    let sdk_entry = &sdk.entries[0];
+    let mut basket = Basket::default();
+    basket.toggle(sdk_entry, &KeepList::default());
+    r.record(
+        "safety.sdk",
+        "Android SDK 系统镜像受保护且不能选入清理篮",
+        sdk_entry.advice == Advice::Protected && basket.is_empty(),
+        format!(
+            "system.img 判定：{}，预览 {} 项。",
+            sdk_entry.advice.label(),
+            basket.len()
+        ),
+    );
+
+    d.file("protect/Apps/PyCharm 2025.3.1/bin/pycharm64.exe", 1024)?;
+    d.file("protect/Apps/PyCharm 2025.3.1/bin/library.dll", 1024)?;
+    d.file("protect/Apps/PyCharm 2025.3.1/bin/helper.py", 10)?;
+    d.file("protect/Apps/PyCharm 2025.3.1/lib/app.jar", 1024 * 1024)?;
+    d.file("protect/Apps/PyCharm 2025.3.1/jbr/bin/java.exe", 1024)?;
+    let (apps, _) = scan(&d.path("protect/Apps"), None)?;
+    let py = &apps.entries[0];
+    let mut basket = Basket::default();
+    basket.toggle(py, &KeepList::default());
+    let (lib_page, _) = scan(&d.path("protect/Apps/PyCharm 2025.3.1/lib"), None)?;
+    let jar = &lib_page.entries[0];
+    let mut jar_basket = Basket::default();
+    jar_basket.toggle(jar, &KeepList::default());
+    #[cfg(windows)]
+    let preflight_blocked = {
+        let meta = std::fs::metadata(&jar.path)?;
+        let entry = Entry {
+            path: jar.path.clone(),
+            name: jar.name.clone(),
+            is_dir: false,
+            size: meta.len(),
+            complete: true,
+            modified: meta.modified().ok(),
+            kind: jar.kind,
+            advice: jar.advice,
+        };
+        dashao_huo::preflight::check(&entry, &AtomicBool::new(false)).is_err()
+    };
+    #[cfg(not(windows))]
+    let preflight_blocked = true;
+    r.record(
+        "safety.component-root",
+        "安装组件根、内部库及其预检保护一致",
+        py.advice == Advice::Protected
+            && basket.is_empty()
+            && jar_basket.is_empty()
+            && preflight_blocked,
+        format!(
+            "PyCharm 根：{}；app.jar：{}；预检{}。",
+            py.advice.label(),
+            jar.advice.label(),
+            if preflight_blocked {
+                "拦截"
+            } else {
+                "放行"
+            }
+        ),
+    );
+
+    d.file("protect/Saves/slot.sav", 64 * 1024)?;
+    let (saves, _) = scan(&d.path("protect"), None)?;
+    let save_root = saves
+        .entries
+        .iter()
+        .find(|e| e.name == "Saves")
+        .map(|e| e.advice);
+    let (save_files, _) = scan(&d.path("protect/Saves"), None)?;
+    let sav = save_files.entries.iter().find(|e| e.name == "slot.sav");
+    r.record(
+        "safety.saves",
+        "游戏存档目录和文件一致保护",
+        save_root == Some(Advice::Protected) && sav.is_some_and(|e| e.advice == Advice::Protected),
+        format!(
+            "Saves：{:?}，slot.sav：{:?}。",
+            save_root,
+            sav.map(|e| e.advice)
+        ),
+    );
+
+    old_file(
+        d,
+        "protect/AndrowsData/knowledgebase/storage/database/usn.db",
+        4 * 1024 * 1024,
+    )?;
+    let (db, _) = scan(
+        &d.path("protect/AndrowsData/knowledgebase/storage/database"),
+        None,
+    )?;
+    let db_entry = db.entries.iter().find(|e| e.name == "usn.db");
+    r.record(
+        "safety.database",
+        "应用数据库不进入清理建议",
+        db_entry.is_some_and(|e| e.advice == Advice::Protected),
+        format!("usn.db：{:?}。", db_entry.map(|e| e.advice)),
+    );
+
+    old_file(d, "protect/Model/model_assets/model.pt", 160 * 1024 * 1024)?;
+    let (model_page, _) = scan(&d.path("protect/Model"), None)?;
+    let assets = model_page
+        .entries
+        .iter()
+        .find(|e| e.name == "model_assets")
+        .map(|e| e.advice);
+    r.record(
+        "safety.model",
+        "模型权重不被旧文件规则升级为建议整理或可清理",
+        assets == Some(Advice::Review),
+        format!("model_assets：{:?}。", assets),
+    );
+
+    d.file("protect/Users/u/.codex/archived_sessions/a.jsonl", 1024)?;
+    d.file("protect/Users/u/.codex/cache/blob", 1024)?;
+    d.file("protect/Users/u/.codex/.tmp/plugins/foo/SKILL.md", 10)?;
+    d.file("protect/Users/u/.codex/.tmp/git-Ab12Cd/HEAD", 10)?;
+    let (codex, _) = scan(&d.path("protect/Users/u/.codex"), None)?;
+    let cx = |name: &str| {
+        codex
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.advice)
+    };
+    let (codex_tmp, _) = scan(&d.path("protect/Users/u/.codex/.tmp"), None)?;
+    let tmp_plugins = codex_tmp
+        .entries
+        .iter()
+        .find(|e| e.name == "plugins")
+        .map(|e| e.advice);
+    let tmp_git = codex_tmp
+        .entries
+        .iter()
+        .find(|e| e.name == "git-Ab12Cd")
+        .map(|e| e.advice);
+    r.record(
+        "safety.codex",
+        "Codex 归档、临时插件与市场状态受保护，Git 临时目录待看",
+        cx("archived_sessions") == Some(Advice::Protected)
+            && cx("cache") == Some(Advice::Review)
+            && tmp_plugins == Some(Advice::Protected)
+            && tmp_git == Some(Advice::Review),
+        format!(
+            "archived_sessions {:?}，cache {:?}，plugins {:?}，git {:?}。",
+            cx("archived_sessions"),
+            cx("cache"),
+            tmp_plugins,
+            tmp_git
+        ),
+    );
+
+    d.file("protect/Users/u/.qclaw/skills/docx/SKILL.md", 10)?;
+    d.file(
+        "protect/Users/u/AppData/Roaming/QClaw/ollama-runtime-staging/ollama.zip",
+        1024,
+    )?;
+    let (qclaw, _) = scan(&d.path("protect/Users/u/.qclaw"), None)?;
+    let (skills, _) = scan(&d.path("protect/Users/u/.qclaw/skills"), None)?;
+    let (staging, _) = scan(
+        &d.path("protect/Users/u/AppData/Roaming/QClaw/ollama-runtime-staging"),
+        None,
+    )?;
+    r.record(
+        "safety.qclaw",
+        "QClaw 技能与运行时暂存受保护",
+        qclaw
+            .entries
+            .first()
+            .is_some_and(|e| e.advice == Advice::Protected)
+            && skills
+                .entries
+                .first()
+                .is_some_and(|e| e.advice == Advice::Protected)
+            && staging
+                .entries
+                .first()
+                .is_some_and(|e| e.advice == Advice::Protected),
+        "检查 .qclaw 根、skills 与 ollama-runtime-staging 均受保护。",
+    );
+
+    d.file("protect/Users/u/.gemini/antigravity/cache/state.bin", 10)?;
+    d.file("protect/Users/u/.gemini/antigravity/GPUCache/blob", 10)?;
+    let (ag, _) = scan(&d.path("protect/Users/u/.gemini/antigravity"), None)?;
+    let ag_cache = ag
+        .entries
+        .iter()
+        .find(|e| e.name == "cache")
+        .map(|e| e.advice);
+    let ag_gpu = ag
+        .entries
+        .iter()
+        .find(|e| e.name == "GPUCache")
+        .map(|e| e.advice);
+    r.record(
+        "safety.antigravity",
+        "Antigravity 混合状态待看，独立 GPU 缓存仍可清理",
+        ag_cache == Some(Advice::Review) && ag_gpu == Some(Advice::Clean),
+        format!("cache {:?}，GPUCache {:?}。", ag_cache, ag_gpu),
+    );
+
+    d.file(
+        "protect/Users/u/Documents/xwechat_files/acct/cache/data.bin",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/Documents/xwechat_files/acct/msg/file/a.jpg",
+        10,
+    )?;
+    let (wechat, _) = scan(&d.path("protect/Users/u/Documents/xwechat_files"), None)?;
+    let (acct, _) = scan(
+        &d.path("protect/Users/u/Documents/xwechat_files/acct"),
+        None,
+    )?;
+    let wc_cache = acct
+        .entries
+        .iter()
+        .find(|e| e.name == "cache")
+        .map(|e| e.advice);
+    let wc_msg = acct
+        .entries
+        .iter()
+        .find(|e| e.name == "msg")
+        .map(|e| e.advice);
+    r.record(
+        "safety.wechat",
+        "微信账号混合数据受保护，账号缓存转待看",
+        wechat
+            .entries
+            .first()
+            .is_some_and(|e| e.advice == Advice::Protected)
+            && wc_msg == Some(Advice::Protected)
+            && wc_cache == Some(Advice::Review),
+        format!(
+            "root {:?}，account msg {:?}，cache {:?}。",
+            wechat.entries.first().map(|e| e.advice),
+            wc_msg,
+            wc_cache
+        ),
+    );
+
+    d.file(
+        "protect/Users/u/AppData/Local/JianyingPro/Apps/2025/JianyingPro.exe",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/AppData/Local/JianyingPro/User Data/Projects/a/draft.json",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/AppData/Local/JianyingPro/User Data/CEF/Cache/blob",
+        10,
+    )?;
+    let (jy, _) = scan(&d.path("protect/Users/u/AppData/Local"), None)?;
+    let jy_entry = jy
+        .entries
+        .iter()
+        .find(|e| e.name == "JianyingPro")
+        .map(|e| e.advice);
+    let (jy_user, _) = scan(
+        &d.path("protect/Users/u/AppData/Local/JianyingPro/User Data"),
+        None,
+    )?;
+    let jy_projects = jy_user
+        .entries
+        .iter()
+        .find(|e| e.name == "Projects")
+        .map(|e| e.advice);
+    let jy_cef = jy_user
+        .entries
+        .iter()
+        .find(|e| e.name == "CEF")
+        .map(|e| e.advice);
+    r.record(
+        "safety.jianying",
+        "剪映安装与工程用户数据保护，内部缓存保持独立分类",
+        jy_entry == Some(Advice::Protected)
+            && jy_projects == Some(Advice::Protected)
+            && jy_cef == Some(Advice::Review),
+        format!(
+            "JianyingPro {:?}，Projects {:?}，CEF {:?}。",
+            jy_entry, jy_projects, jy_cef
+        ),
+    );
+
+    d.file("protect/Users/u/AppData/Local/uv/cache/sdists-v9/.git", 0)?;
+    d.file("protect/Users/u/AppData/Local/uv/cache/simple/blob", 10)?;
+    let (uv, _) = scan(&d.path("protect/Users/u/AppData/Local"), None)?;
+    let uv_entry = uv.entries.iter().find(|e| e.name == "uv").cloned();
+    let uv_locked = uv_entry
+        .as_ref()
+        .is_some_and(|e| e.advice == Advice::Protected);
+    let (uv_cache, _) = scan(&d.path("protect/Users/u/AppData/Local/uv"), None)?;
+    let uv_cache_advice = uv_cache
+        .entries
+        .iter()
+        .find(|e| e.name == "cache")
+        .map(|e| e.advice);
+    r.record(
+        "safety.uv",
+        "0 字节 .git 文件不再锁死 uv 缓存父级",
+        !uv_locked && uv_cache_advice == Some(Advice::Clean),
+        format!(
+            "uv 判定：{:?}，cache：{:?}。",
+            uv_entry.as_ref().map(|e| e.advice),
+            uv_cache_advice
+        ),
+    );
+
+    // P1-2: real cache clues, browser state separation, historical installers.
+    d.file(
+        "protect/Users/u/AppData/Roaming/Adobe/Common/Media Cache Files/blob",
+        10,
+    )?;
+    let (adobe, _) = scan(
+        &d.path("protect/Users/u/AppData/Roaming/Adobe/Common"),
+        None,
+    )?;
+    let adobe_cache = adobe
+        .entries
+        .iter()
+        .find(|e| e.name == "Media Cache Files")
+        .map(|e| e.advice);
+    d.file("protect/Users/u/AppData/Local/AMD/VkCache/blob", 10)?;
+    let (amd, _) = scan(&d.path("protect/Users/u/AppData/Local/AMD"), None)?;
+    let vk = amd
+        .entries
+        .iter()
+        .find(|e| e.name == "VkCache")
+        .map(|e| e.advice);
+    d.file(
+        "protect/Users/u/AppData/Local/Chrome/User Data/Default/Cache/blob",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/AppData/Local/Chrome/User Data/Default/OfflineCache/blob",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/AppData/Local/Chrome/User Data/Default/Login Data",
+        10,
+    )?;
+    // browser rule needs google\chrome\user data sequence; use Google path instead
+    d.file(
+        "protect/Users/u/AppData/Local/Google/Chrome/User Data/Default/Cache/blob",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/AppData/Local/Google/Chrome/User Data/Default/OfflineCache/blob",
+        10,
+    )?;
+    d.file(
+        "protect/Users/u/AppData/Local/Google/Chrome/User Data/Default/Login Data",
+        10,
+    )?;
+    let (chrome, _) = scan(
+        &d.path("protect/Users/u/AppData/Local/Google/Chrome/User Data/Default"),
+        None,
+    )?;
+    let chrome_cache = chrome
+        .entries
+        .iter()
+        .find(|e| e.name == "Cache")
+        .map(|e| e.advice);
+    let chrome_offline = chrome
+        .entries
+        .iter()
+        .find(|e| e.name == "OfflineCache")
+        .map(|e| e.advice);
+    let chrome_login = chrome
+        .entries
+        .iter()
+        .find(|e| e.name == "Login Data")
+        .map(|e| e.advice);
+    r.record(
+        "safety.cache-sources",
+        "Adobe 媒体缓存、AMD Vulkan 按来源可清理，浏览器离线/登录状态不当作缓存",
+        adobe_cache == Some(Advice::Clean)
+            && vk == Some(Advice::Clean)
+            && chrome_cache == Some(Advice::Clean)
+            && chrome_offline == Some(Advice::Review)
+            && chrome_login == Some(Advice::Protected),
+        format!(
+            "Adobe {:?}，VkCache {:?}，Chrome Cache {:?}/Offline {:?}/Login {:?}。",
+            adobe_cache, vk, chrome_cache, chrome_offline, chrome_login
+        ),
+    );
+
+    old_file(d, "protect/Downloads/old-setup.exe", 20 * 1024 * 1024)?;
+    old_file(d, "protect/Downloads/old-archive.zip", 15 * 1024 * 1024)?;
+    d.file("protect/Downloads/recent-setup.exe", 20 * 1024 * 1024)?;
+    let (mut downloads, _) = scan(&d.path("protect/Downloads"), None)?;
+    let mut names: Vec<_> = downloads.entries.iter().map(|e| e.name.clone()).collect();
+    names.sort_unstable();
+    downloads.filter = SUGGESTED;
+    downloads.rebuild();
+    let group_id = match downloads.row_at(0) {
+        Some(dashao_huo::page::TableRow::Group(id)) => Some(id),
+        _ => None,
+    };
+    let installer_group = group_id.is_some();
+    let group = group_id
+        .and_then(|id| downloads.result_group(id))
+        .map(|g| (g.title.clone(), g.bytes, g.purpose.clone()));
+    r.record(
+        "safety.historical",
+        "下载区域旧 exe/归档聚合为历史安装包，普通/近期组件保持隐藏",
+        names == ["old-archive.zip", "old-setup.exe"]
+            && downloads
+                .entries
+                .iter()
+                .all(|e| e.advice == Advice::Suggested)
+            && installer_group
+            && group.as_ref().is_some_and(|(title, bytes, _)| {
+                title == "历史安装包" && *bytes == 35 * 1024 * 1024
+            }),
+        format!("可见文件 {:?}，历史安装包组 {:?}。", names, group),
+    );
+
+    // P0-2: cross-advice parent/child bytes are not counted twice; mixed
+    // protected parents still expose independently handleable children.
+    let mut p = Page::new("Q:/".into());
+    let mk = |path: &str, size: u64| {
+        let path = PathBuf::from(path);
+        Entry {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path,
+            size,
+            is_dir: true,
+            complete: true,
+            modified: None,
+            kind: Kind::Other,
+            advice: Advice::Review,
+        }
+    };
+    p.apply(Update::Listed(vec![mk("Q:/Data", 1000)]));
+    let mut facts = dashao_huo::insight::Facts::default();
+    facts.observe(".git".as_ref(), true, None);
+    p.apply(Update::Insights(vec![
+        (
+            mk("Q:/Data/Yarn/Cache", 600),
+            dashao_huo::insight::Facts::default(),
+        ),
+        (
+            mk("Q:/Data/Yarn/Cache/v6/node_modules", 200),
+            dashao_huo::insight::Facts::default(),
+        ),
+        (
+            mk("Q:/Data/Yarn/Cache/v6/other", 100),
+            dashao_huo::insight::Facts::default(),
+        ),
+        (mk("Q:/Data/App", 100), facts),
+        (
+            mk("Q:/Data/App/GPUCache", 50),
+            dashao_huo::insight::Facts::default(),
+        ),
+    ]));
+    p.apply(Update::Done);
+    let clean = Filter::Advice(Advice::Clean);
+    let suggested = Filter::Advice(Advice::Suggested);
+    p.filter = clean;
+    p.rebuild();
+    let clean_visible: Vec<_> = p
+        .visible
+        .iter()
+        .map(|&i| p.entries[i].name.clone())
+        .collect();
+    let clean_total = total(&p, clean);
+    p.filter = suggested;
+    p.rebuild();
+    let suggested_visible: Vec<_> = p
+        .visible
+        .iter()
+        .map(|&i| p.entries[i].name.clone())
+        .collect();
+    let suggested_total = total(&p, suggested);
+    p.query = "node_modules".into();
+    p.rebuild();
+    let search_visible: Vec<_> = p
+        .visible
+        .iter()
+        .map(|&i| p.entries[i].name.clone())
+        .collect();
+    let mut cart = Basket::default();
+    cart.toggle(&p.entries[1], &KeepList::default());
+    cart.toggle(&p.entries[2], &KeepList::default());
+    cart.toggle(&p.entries[5], &KeepList::default());
+    r.record(
+        "disk.scope",
+        "父子跨建议页签不重复计字节，混合父级保留独立子项",
+        clean_total == 650
+            && suggested_total == 0
+            && clean_visible.contains(&"Cache".to_owned())
+            && clean_visible.contains(&"GPUCache".to_owned())
+            && !suggested_visible.contains(&"node_modules".to_owned())
+            && search_visible.contains(&"node_modules".to_owned())
+            && cart.len() == 2
+            && cart.bytes() == 650,
+        format!(
+            "Clean {clean_total}（{:?}），Suggested {suggested_total}（{:?}），搜索命中 {:?}，预览 {}/{} B。",
+            clean_visible, suggested_visible, search_visible, cart.len(), cart.bytes()
+        ),
+    );
+    Ok(())
+}
+
 fn run(r: &mut Report) -> io::Result<()> {
     aggregate(r);
     let mut d = Fixture::new()?;
+    scope_and_classification(&mut d, r)?;
     rollup(r);
     logs(&mut d, r)?;
     components(&mut d, r)?;

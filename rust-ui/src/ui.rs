@@ -29,6 +29,16 @@ const TAB_HEIGHT: f32 = 30.;
 const HEADING_HEIGHT: f32 = 38.;
 const DISK_WIDTH: f32 = 68.;
 const DISK_GAP: f32 = 4.;
+struct GroupDisplay {
+    key: &'static str,
+    arrow: IconName,
+    count: String,
+    size: String,
+    summary: Option<String>,
+    purpose: String,
+    picked: Option<String>,
+    description: String,
+}
 fn row() -> Div {
     div().flex().flex_row().items_center()
 }
@@ -1154,14 +1164,9 @@ impl Browser {
                     ),
             )
     }
-    fn result_group_row(
-        &self,
-        pos: usize,
-        id: usize,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn group_display(&self, id: usize) -> Option<GroupDisplay> {
         let group = self.page.result_group(id)?;
-        let entry = &self.page.entries[id];
+        let entry = self.page.entries.get(id)?;
         let selected = if self.basket.is_empty() {
             0
         } else {
@@ -1171,11 +1176,12 @@ impl Browser {
                 .filter(|&&i| self.basket.contains(&self.page.entries[i].path))
                 .count()
         };
-        let (arrow, action) = if group.expanded {
-            (IconName::ChevronDown, tr!("收起"))
+        let arrow = if group.expanded {
+            IconName::ChevronDown
         } else {
-            (IconName::ChevronRight, tr!("展开"))
+            IconName::ChevronRight
         };
+        let action = group.toggle_action();
         let picked = (selected > 0).then(|| tr!("已选 {} 项", selected));
         let (key, count, size, summary, purpose) = if let Some(info) = &group.copies {
             let each = tr!("每份 {}", bytes(entry.size));
@@ -1211,13 +1217,81 @@ impl Browser {
             description.push_str(" · ");
             description.push_str(text);
         }
+        Some(GroupDisplay {
+            key,
+            arrow,
+            count,
+            size,
+            summary,
+            purpose,
+            picked,
+            description,
+        })
+    }
+    pub(crate) fn group_tooltip(&self, id: usize) -> Option<String> {
+        self.group_display(id).map(|display| display.description)
+    }
+    fn merge_divider_row() -> AnyElement {
+        // Same fixed row height as entries/groups: uniform_list measures row 0
+        // once, so the boundary must not introduce an offset mismatch.
+        row()
+            .h(px(38.))
+            .px(px(18.))
+            .gap(px(10.))
+            .border_b_1()
+            .border_color(rgb(LIGHT.border_soft))
+            .bg(rgb(LIGHT.surface))
+            .child(div().h(px(1.)).flex_1().bg(rgb(LIGHT.line)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child(tr!("合并项目")),
+            )
+            .child(div().h(px(1.)).flex_1().bg(rgb(LIGHT.line)))
+            .into_any_element()
+    }
+    fn result_group_row(
+        &self,
+        pos: usize,
+        id: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let group = self.page.result_group(id)?;
+        let entry = &self.page.entries[id];
+        let display = self.group_display(id)?;
+        let GroupDisplay {
+            key,
+            arrow,
+            count,
+            size,
+            summary,
+            purpose,
+            picked,
+            description,
+        } = display;
         Some(
             row()
                 .id((key, id))
                 .accessibility_id(format!("{key}-{id}"))
                 .role(Role::Button)
-                .aria_label(description.clone())
-                .tooltip(move |w, cx| Tooltip::new(description.clone()).build(w, cx))
+                .aria_label(description)
+                // App-owned tooltip state follows the current expansion in
+                // render, unlike the native tooltip view built once on enter.
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    if *hovered {
+                        let position = window.mouse_position();
+                        let next = (id, f32::from(position.x), f32::from(position.y));
+                        if this.group_tip != Some(next) {
+                            this.group_tip = Some(next);
+                            cx.notify();
+                        }
+                    } else if this.group_tip.is_some_and(|(tip, _, _)| tip == id) {
+                        this.group_tip = None;
+                        cx.notify();
+                    }
+                }))
                 .relative()
                 .w_full()
                 .h(px(38.))
@@ -1609,6 +1683,7 @@ impl Browser {
                 range
                     .filter_map(|n| match this.page.row_at(n)? {
                         TableRow::Group(id) => this.result_group_row(n, id, cx),
+                        TableRow::MergeDivider => Some(Self::merge_divider_row()),
                         TableRow::Entry(i) => {
                             Some(this.item(i, false, window, cx).into_any_element())
                         }
@@ -1851,40 +1926,56 @@ impl Browser {
             .border_color(rgb(LINE))
             .child(
                 column()
-                    .id("filters")
-                    .overflow_y_scroll()
+                    .relative()
                     .flex_1()
-                    .px(px(9.))
-                    .pt(px(3.))
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
                     .child(
                         column()
-                            .relative()
-                            .flex_shrink_0()
+                            .id("filters")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll)
+                            .px(px(9.))
+                            .pt(px(3.))
+                            .pb(px(4.))
                             .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .top(px(indicator))
-                                    .h(px(TAB_HEIGHT))
-                                    .rounded(px(6.))
-                                    .bg(rgb(TINT)),
-                            )
-                            .child(tab(Filter::All, 0, cx))
-                            .child(heading(tr!("清理建议")))
-                            .children(
-                                Advice::ALL
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, a)| tab(Filter::Advice(a), i + 1, cx)),
-                            )
-                            .child(heading(tr!("用途分类")))
-                            .children(
-                                Kind::ALL
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, k)| tab(Filter::Kind(k), i + 10, cx)),
+                                column()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .right_0()
+                                            .top(px(indicator))
+                                            .h(px(TAB_HEIGHT))
+                                            .rounded(px(6.))
+                                            .bg(rgb(TINT)),
+                                    )
+                                    .child(tab(Filter::All, 0, cx))
+                                    .child(heading(tr!("清理建议")))
+                                    .children(
+                                        Advice::ALL
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(i, a)| tab(Filter::Advice(a), i + 1, cx)),
+                                    )
+                                    .child(heading(tr!("用途分类")))
+                                    .children(
+                                        Kind::ALL
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(i, k)| tab(Filter::Kind(k), i + 10, cx)),
+                                    ),
                             ),
+                    )
+                    .child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar_scroll)
+                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
                     ),
             )
             .child(
@@ -2367,6 +2458,9 @@ impl Render for Browser {
         let width = self
             .panel_width
             .min(f32::from(window.viewport_size().width) * 0.62);
+        let group_tip = self
+            .group_tip
+            .and_then(|(id, x, y)| self.group_tooltip(id).map(|text| (text, x, y)));
         column()
             .size_full()
             .relative()
@@ -2451,6 +2545,39 @@ impl Render for Browser {
                         .bg(rgb(INK))
                         .text_color(rgb(WHITE))
                         .child(message),
+                )
+            })
+            .when_some(group_tip, |s, (description, x, y)| {
+                let viewport = window.viewport_size();
+                let vw = f32::from(viewport.width);
+                let vh = f32::from(viewport.height);
+                let max_width = 420f32.min((vw - 24.).max(120.));
+                let left = (x + 14.).min((vw - max_width - 8.).max(8.));
+                let top = if y + 64. > vh {
+                    (y - 48.).max(8.)
+                } else {
+                    y + 18.
+                };
+                s.child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .max_w(px(max_width))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(WHITE))
+                        .shadow(vec![
+                            BoxShadow::new(px(0.), px(2.), rgb(INK).opacity(0.16).into())
+                                .blur_radius(px(10.)),
+                        ])
+                        .px(px(9.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(rgb(INK))
+                        .child(description),
                 )
             })
     }

@@ -1,8 +1,13 @@
 //! Explicit folder classification. AI output is never an authorization or a
 //! replacement for a local safety decision.
 mod cache;
+mod checkpoint;
 mod evidence;
 mod job;
+pub use checkpoint::{CheckpointInfo, RunMode};
+pub fn checkpoint_info(root: &std::path::Path, config: &Config) -> CheckpointInfo {
+    checkpoint::info(root, config)
+}
 
 pub(crate) fn valid_legacy_purpose(text: &str) -> bool {
     static PRIVACY: std::sync::LazyLock<Privacy> = std::sync::LazyLock::new(|| Privacy::new(""));
@@ -119,6 +124,7 @@ pub enum Event {
         path: PathBuf,
         decision: Decision,
         cached: bool,
+        entry: Entry,
     },
     Usage {
         input: u64,
@@ -127,6 +133,9 @@ pub enum Event {
     Failed {
         count: usize,
         reason: String,
+        paths: Vec<PathBuf>,
+        entries: Vec<Entry>,
+        paid: bool,
     },
     Progress {
         done: usize,
@@ -134,6 +143,8 @@ pub enum Event {
     },
     NotStarted {
         count: usize,
+        paths: Vec<PathBuf>,
+        entries: Vec<Entry>,
     },
     Refining {
         total: usize,
@@ -190,6 +201,61 @@ pub enum Reuse {
     ForceRefresh,
 }
 
+/// Targeted invalidation for obviously stale/wrong labels. It does not touch
+/// or delete the cache file and leaves unrelated cached decisions reusable.
+pub(super) fn stale_decision(item: &Entry, decision: &Decision) -> bool {
+    let path = item
+        .path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    let purpose = decision.purpose.to_lowercase();
+    if (path.contains("\\yarn\\") || path.contains("\\.cache\\yarn"))
+        && (purpose.contains("应用版本")
+            || !(purpose.contains("yarn")
+                || purpose.contains("npm")
+                || purpose.contains("包")
+                || purpose.contains("依赖")))
+    {
+        return true;
+    }
+    if (path.contains("\\.gradle\\") || path.contains("\\gradle\\"))
+        && (purpose.contains("机器学习")
+            || purpose.contains("转换脚本")
+            || !(purpose.contains("gradle")
+                || purpose.contains("依赖")
+                || purpose.contains("构建")
+                || purpose.contains("缓存")
+                || purpose.contains("java")))
+    {
+        return true;
+    }
+    if (path.contains("\\qclaw\\") || path.contains("\\.qclaw\\"))
+        && matches!(
+            purpose.as_str(),
+            "浏览器缓存数据" | "应用缓存" | "缓存数据" | "应用主进程与渲染日志"
+        )
+    {
+        return true;
+    }
+    if path.contains("\\antigravity") && matches!(purpose.as_str(), "浏览器缓存数据" | "应用缓存")
+    {
+        return true;
+    }
+    if path.contains("dashao-huo-") && purpose.contains("unity应用资源") {
+        return true;
+    }
+    if (path.contains("\\game\\") || path.contains("gameklll")) && purpose.contains("风险课程资料")
+    {
+        return true;
+    }
+    let venv = path.contains("pyvenv")
+        || path.split('\\').any(|part| {
+            part == "venv" || part == ".venv" || part.ends_with("-venv") || part.ends_with("_venv")
+        });
+    venv && (purpose.contains("源码") || purpose.contains("脚本") || purpose.contains("开发工程"))
+}
+
 /// Restore only rows on the actual page. Never create a request client,
 /// dispatch a batch, or start a refinement when evidence is missing.
 pub fn restore_indexed(
@@ -242,11 +308,12 @@ fn restore_from(
         if stop.load(Ordering::Acquire) {
             return HashMap::new();
         }
-        let Some(card) = evidence::indexed_sample(scope, item, keep, &privacy, stop, false) else {
+        let Some(card) = evidence::indexed_sample_display(scope, item, keep, &privacy, stop, false)
+        else {
             continue;
         };
         let key = cache::fingerprint(config, item, &card);
-        if let Some(decision) = plan.cached(&cache, &key, item, &privacy) {
+        if let Some(decision) = plan.cached_display(&cache, &key, item, &privacy, &card) {
             hits.insert(item.path.clone(), decision.clone());
         }
     }
@@ -284,6 +351,132 @@ pub fn run_indexed(
         }
         ai_wire::complete(config, SYSTEM, &prompt)
     });
+}
+
+pub fn run_drive(
+    config: &Config,
+    keep: &KeepList,
+    stop: &AtomicBool,
+    scope: Scope,
+    mode: RunMode,
+    reuse: Reuse,
+    mut send: impl FnMut(Event),
+) -> CheckpointInfo {
+    let mut checkpoint = if mode == RunMode::New {
+        let candidates = evidence::candidates(&scope, keep, stop);
+        checkpoint::Checkpoint::prepare_new(
+            &scope.root,
+            config,
+            &candidates,
+            reuse != Reuse::ForceRefresh,
+        )
+    } else {
+        match checkpoint::Checkpoint::load(&scope.root, config) {
+            Some(checkpoint) => checkpoint,
+            None => return CheckpointInfo::default(),
+        }
+    };
+    // `last_error` describes the latest run only; keep prior failure states
+    // for resume/retry but never show a resolved error after success.
+    checkpoint.last_error = None;
+    let skip = checkpoint.skip_requests(reuse, mode);
+    let mut items = if mode == RunMode::New {
+        checkpoint
+            .candidates
+            .values()
+            .map(|candidate| candidate.entry.clone())
+            .collect()
+    } else {
+        checkpoint.targets(mode)
+    };
+    if mode != RunMode::New {
+        let mut eligible = Vec::with_capacity(items.len());
+        for item in items {
+            if evidence::eligible(&item, keep) {
+                eligible.push(item);
+            } else {
+                let event = Event::Failed {
+                    count: 1,
+                    reason: tr!("候选已受保护、已纠正或不再符合识别条件").into(),
+                    paths: vec![item.path.clone()],
+                    entries: vec![item],
+                    paid: false,
+                };
+                checkpoint.observe(&event);
+                send(event);
+            }
+        }
+        items = eligible;
+    }
+    let request = |batch: &[Pending<'_>]| -> Result<Reply, String> {
+        let current = KeepList::load().map_err(|_| tr!("无法核对白名单，已停止识别").to_owned())?;
+        if batch
+            .iter()
+            .any(|pending| current.covers(&pending.item.path))
+        {
+            return Err(tr!("白名单已更新，请刷新后重试").into());
+        }
+        let prompt = prompt(batch);
+        if stop.load(Ordering::Relaxed) {
+            return Err(tr!("已停止").into());
+        }
+        ai_wire::complete(config, SYSTEM, &prompt)
+    };
+    execute_checkpointed(
+        config,
+        keep,
+        stop,
+        Some(&scope),
+        &mut checkpoint,
+        &items,
+        cache::file(),
+        reuse,
+        &skip,
+        request,
+        &mut send,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_checkpointed(
+    config: &Config,
+    keep: &KeepList,
+    stop: &AtomicBool,
+    scope: Option<&Scope>,
+    checkpoint: &mut checkpoint::Checkpoint,
+    items: &[Entry],
+    cache_path: Option<PathBuf>,
+    reuse: Reuse,
+    skip: &HashSet<PathBuf>,
+    request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
+    mut send: impl FnMut(Event),
+) -> CheckpointInfo {
+    let plan = job::Plan {
+        config,
+        keep,
+        stop,
+        scope,
+    };
+    // Only failures from this run should be reported as the current error;
+    // resumed/retried runs that succeed must clear an old error label.
+    checkpoint.last_error = None;
+    let mut emit = |event: Event| {
+        let persist = matches!(
+            event,
+            Event::Progress { .. }
+                | Event::Failed { .. }
+                | Event::NotStarted { .. }
+                | Event::Refining { .. }
+        );
+        checkpoint.observe(&event);
+        if persist {
+            checkpoint.save();
+        }
+        send(event);
+    };
+    plan.execute_checkpointed(items, &mut emit, cache_path, reuse, skip, request);
+    checkpoint.save();
+    checkpoint.info()
 }
 
 fn prompt(batch: &[Pending<'_>]) -> String {

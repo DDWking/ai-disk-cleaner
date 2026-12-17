@@ -55,6 +55,7 @@ pub struct Recognition {
     // Keep results by absolute path, not by page number or displayed row.
     decisions: HashMap<PathBuf, ai::Decision>,
     restoring: HashMap<PathBuf, Arc<AtomicBool>>,
+    pub checkpoint: Option<(PathBuf, ai::CheckpointInfo)>,
 }
 
 impl Recognition {
@@ -149,12 +150,7 @@ impl Browser {
         let items: Vec<_> = page
             .entries
             .iter()
-            .filter(|e| {
-                e.is_dir
-                    && e.complete
-                    && e.advice != Advice::Protected
-                    && !self.ai.decisions.contains_key(&e.path)
-            })
+            .filter(|e| e.is_dir && e.complete && !self.ai.decisions.contains_key(&e.path))
             .cloned()
             .collect();
         if items.is_empty() {
@@ -208,10 +204,36 @@ impl Browser {
         .detach();
     }
 
+    pub fn refresh_ai_checkpoint(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.recognition_root().map(Path::to_owned) else {
+            return;
+        };
+        let Some(config) = self.ai.form.as_ref().map(|form| form.config.clone()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let job_root = root.clone();
+            let job = cx
+                .background_executor()
+                .spawn(async move { ai::checkpoint_info(&job_root, &config) });
+            let info = job.await;
+            let _ = this.update(cx, |this, cx| {
+                // A slow read from a drive we already left must not replace
+                // the checkpoint summary for the current drive.
+                if this.recognition_root() == Some(root.as_path()) {
+                    this.ai.checkpoint = Some((root.clone(), info));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn open_ai(&mut self, provider: Option<&'static str>, cx: &mut Context<Self>) {
         self.show(Some(Panel::Ai), cx);
         self.ai.removing = false;
         if provider.is_none() && self.ai.form.is_some() {
+            self.refresh_ai_checkpoint(cx);
             return;
         }
         self.choose_account(provider.map_or(Choice::Active, Choice::Preset), cx);
@@ -316,6 +338,7 @@ impl Browser {
             key,
             _address_change: subscription,
         });
+        self.refresh_ai_checkpoint(cx);
     }
 
     pub fn select_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
@@ -520,7 +543,7 @@ impl Browser {
             .is_some_and(|root| self.can_identify(root))
     }
 
-    pub fn identify(&mut self, reuse: ai::Reuse, cx: &mut Context<Self>) {
+    pub fn identify_run(&mut self, mode: ai::RunMode, reuse: ai::Reuse, cx: &mut Context<Self>) {
         if self.ai.active.is_some() {
             self.ai.stop();
             self.ai.status = tr!("正在停止，等待当前请求结束…").into();
@@ -553,7 +576,7 @@ impl Browser {
             return;
         }
         let index = self.indexes.find_whole(&root);
-        let needs_index = index.is_none();
+        let needs_index = mode == ai::RunMode::New && index.is_none();
         let excluded = std::iter::once(&self.page)
             .chain(&self.cache)
             .flat_map(Page::manual_paths)
@@ -573,6 +596,10 @@ impl Browser {
         self.ai.progress = None;
         self.ai.status = if needs_index {
             tr!("正在准备全盘目录索引…")
+        } else if mode == ai::RunMode::Continue {
+            tr!("正在恢复缓存并继续未开始项…")
+        } else if mode == ai::RunMode::RetryFailed {
+            tr!("正在重试失败项…")
         } else {
             tr!("正在整理目录线索…")
         }
@@ -583,39 +610,65 @@ impl Browser {
         enum JobMessage {
             Event(Event),
             Indexed(Arc<scan::Index>),
-            Finished(Option<DriveUsage>),
+            Finished {
+                usage: Option<DriveUsage>,
+                info: ai::CheckpointInfo,
+            },
         }
         let (tx, rx) = mpsc::sync_channel(2048);
         std::thread::spawn(move || {
             match dashao_huo::legacy::correction_paths() {
                 Ok(paths) => scope.excluded.extend(paths),
                 Err(reason) => {
-                    let _ = tx.send(JobMessage::Event(Event::Failed { count: 0, reason }));
-                    let _ = tx.send(JobMessage::Finished(None));
+                    let _ = tx.send(JobMessage::Event(Event::Failed {
+                        count: 0,
+                        reason,
+                        paths: Vec::new(),
+                        entries: Vec::new(),
+                        paid: false,
+                    }));
+                    let _ = tx.send(JobMessage::Finished {
+                        usage: None,
+                        info: ai::CheckpointInfo::default(),
+                    });
                     return;
                 }
             }
-            match scan::recognition_index(&scope.root, scope.index.take(), &signal) {
-                Ok(Some(index)) if !signal.load(Ordering::Acquire) => {
-                    if needs_index && tx.send(JobMessage::Indexed(index.clone())).is_err() {
+            if mode == ai::RunMode::New {
+                match scan::recognition_index(&scope.root, scope.index.take(), &signal) {
+                    Ok(Some(index)) if !signal.load(Ordering::Acquire) => {
+                        if needs_index && tx.send(JobMessage::Indexed(index.clone())).is_err() {
+                            return;
+                        }
+                        scope.index = Some(index);
+                    }
+                    Ok(_) => {
+                        let _ = tx.send(JobMessage::Finished {
+                            usage: None,
+                            info: ai::CheckpointInfo::default(),
+                        });
                         return;
                     }
-                    scope.index = Some(index);
-                }
-                Ok(_) => {
-                    let _ = tx.send(JobMessage::Finished(None));
-                    return;
-                }
-                Err(reason) => {
-                    let _ = tx.send(JobMessage::Event(Event::Failed { count: 0, reason }));
-                    let _ = tx.send(JobMessage::Finished(None));
-                    return;
+                    Err(reason) => {
+                        let _ = tx.send(JobMessage::Event(Event::Failed {
+                            count: 0,
+                            reason,
+                            paths: Vec::new(),
+                            entries: Vec::new(),
+                            paid: false,
+                        }));
+                        let _ = tx.send(JobMessage::Finished {
+                            usage: None,
+                            info: ai::CheckpointInfo::default(),
+                        });
+                        return;
+                    }
                 }
             }
             let mut usage = DriveUsage::default();
             #[cfg(feature = "automation")]
             let mut trace = trace::Session::default();
-            ai::run_indexed(&config, &keep, &signal, scope, reuse, |event| {
+            let info = ai::run_drive(&config, &keep, &signal, scope, mode, reuse, |event| {
                 #[cfg(feature = "automation")]
                 trace.observe(&event);
                 if let Event::Usage { input, output } = &event {
@@ -636,12 +689,15 @@ impl Browser {
             {
                 let _ = usage.save(disk);
             }
-            let _ = tx.send(JobMessage::Finished((usage.requests > 0).then_some(usage)));
+            let _ = tx.send(JobMessage::Finished {
+                usage: (usage.requests > 0).then_some(usage),
+                info,
+            });
         });
         cx.spawn(async move |this, cx| {
-            let mut resolved = HashMap::<PathBuf, bool>::new();
             let mut pending_count = 0;
-            let (mut failed, mut tokens, mut refining) = (0usize, 0u64, false);
+            let mut tokens = 0u64;
+            let mut refining = false;
             let mut error = String::new();
             loop {
                 cx.background_executor()
@@ -651,12 +707,14 @@ impl Browser {
                 let mut indexed = None;
                 let mut finished = false;
                 let mut completed_usage = None;
+                let mut completed_info = None;
                 while events.len() < 2048 {
                     match rx.try_recv() {
                         Ok(JobMessage::Event(e)) => events.push(e),
                         Ok(JobMessage::Indexed(index)) => indexed = Some(index),
-                        Ok(JobMessage::Finished(usage)) => {
+                        Ok(JobMessage::Finished { usage, info }) => {
                             completed_usage = usage;
+                            completed_info = Some(info);
                             finished = true;
                             break;
                         }
@@ -689,25 +747,15 @@ impl Browser {
                                     this.ai.record(input, output);
                                     tokens = tokens.saturating_add(input).saturating_add(output);
                                 }
-                                Event::Identified {
-                                    path,
-                                    decision,
-                                    cached: hit,
-                                } if !cancelled
-                                    && path.starts_with(&root)
-                                    && !this.keep.covers(&path) =>
+                                Event::Identified { path, decision, .. }
+                                    if !cancelled
+                                        && path.starts_with(&root)
+                                        && !this.keep.covers(&path) =>
                                 {
-                                    // Refinement can revisit an earlier path. Count it once,
-                                    // and only count it as reused if no paid pass was needed.
-                                    resolved
-                                        .entry(path.clone())
-                                        .and_modify(|old| *old &= hit)
-                                        .or_insert(hit);
                                     updates.insert(path, decision);
                                 }
-                                Event::NotStarted { count } => pending_count = count,
-                                Event::Failed { count, reason } => {
-                                    failed += count;
+                                Event::NotStarted { count, .. } => pending_count = count,
+                                Event::Failed { reason, .. } => {
                                     if error.is_empty() {
                                         error = reason;
                                     } else if !error.contains(&reason) && !error.contains('；') {
@@ -756,26 +804,52 @@ impl Browser {
                             }
                             this.ai.active = None;
                             this.ai.progress = None;
-                            let cached = resolved.values().filter(|v| **v).count();
+                            let info = completed_info.unwrap_or_default();
+                            this.ai.checkpoint = Some((root.clone(), info.clone()));
+                            let new_requests = info.identified.saturating_sub(info.cached);
                             let mut note = if cancelled {
-                                tr!("已停止 · 已识别 {} 项", resolved.len())
-                            } else if resolved.is_empty() && error.is_empty() {
+                                tr!(
+                                    "已停止 · 已识别 {} 项（缓存复用 {} · 新请求 {}）",
+                                    info.identified,
+                                    info.cached,
+                                    new_requests
+                                )
+                            } else if info.total == 0 && error.is_empty() {
                                 tr!("没有需要识别的文件夹").to_owned()
                             } else {
-                                tr!("已识别 {} 项 · 复用 {} 项", resolved.len(), cached)
+                                tr!(
+                                    "已识别 {} 项（缓存复用 {} · 新请求 {}）",
+                                    info.identified,
+                                    info.cached,
+                                    new_requests
+                                )
                             };
-                            note.push_str(&tr!(" · {} 次请求 · {} Token", sent, tokens));
-                            if !cancelled && pending_count != 0 {
-                                note.push_str(&tr!(" · {} 项未开始，可继续识别", pending_count));
+                            if !cancelled && info.failed > 0 {
+                                note.push_str(&tr!(" · 失败 {} 项", info.failed));
                             }
-                            if !cancelled && !error.is_empty() {
+                            if !cancelled && info.not_started > 0 {
+                                note.push_str(&tr!(" · {} 项未开始", info.not_started));
+                            }
+                            if info.refined_identified > 0 || info.refined_failed > 0 {
+                                note.push_str(&tr!(
+                                    " · 补查子项 成功 {} · 失败 {}",
+                                    info.refined_identified,
+                                    info.refined_failed
+                                ));
+                            }
+                            note.push_str(&tr!(" · {} 次请求 · {} Token", sent, tokens));
+                            if !cancelled && (!error.is_empty() || info.last_error.is_some()) {
                                 crate::diagnostics::record(crate::diagnostics::Fault::Recognition);
-                                if failed == 0 {
-                                    note.push_str(&format!(" · {error}"));
+                                let reason = if error.is_empty() {
+                                    info.last_error.clone().unwrap_or_default()
                                 } else {
-                                    note.push_str(&tr!("。{} 项失败：{}", failed, error));
+                                    error.clone()
+                                };
+                                if !reason.is_empty() && !note.contains(&reason) {
+                                    note.push_str(&tr!("。{}", reason));
                                 }
                             }
+                            let _ = pending_count;
                             this.ai.status = format!("{} · {note}", root.display());
                             this.notify_briefly(
                                 format!(

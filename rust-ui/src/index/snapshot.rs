@@ -1,5 +1,6 @@
 //! A short-lived directory summary, never a source of paths for file operations.
 use super::{Facts, Index, MAX_NAMES, MAX_TOTALS, Total, journal::Cursor};
+use crate::insight::FACTS_SIZE;
 use std::{
     env,
     ffi::OsString,
@@ -12,9 +13,9 @@ use std::{
 
 mod growth;
 
-const MAGIC: &[u8; 8] = b"DSHIDX\0\x05";
+const MAGIC: &[u8; 8] = b"DSHIDX\0\x06";
 const TTL: u64 = 30 * 60;
-const TOTAL_BYTES: usize = 3 * 8 + 16;
+const TOTAL_BYTES: usize = 3 * 8 + FACTS_SIZE;
 const ROW_BYTES: usize = 6 + TOTAL_BYTES;
 const MAX_FILE: usize = 192 + MAX_TOTALS * ROW_BYTES + MAX_NAMES * 2;
 

@@ -12,23 +12,33 @@ use std::{
 };
 
 const MIB: u64 = 1024 * 1024;
-const UNKNOWN_TIME: u16 = 1;
-const CONTENT: u16 = 1 << 1;
-const GUARDED: u16 = 1 << 2;
-const PROJECT: u16 = 1 << 3;
-const ASSETS: u16 = 1 << 4;
-const SETTINGS: u16 = 1 << 5;
-const DEPENDENCIES: u16 = 1 << 6;
-const EXECUTABLE: u16 = 1 << 7;
-const LIBRARY: u16 = 1 << 8;
-const UNINSTALLER: u16 = 1 << 9;
-const GAME: u16 = 1 << 10;
-const SOURCE: u16 = 1 << 11;
-const CACHE: u16 = 1 << 12;
+const UNKNOWN_TIME: u32 = 1;
+const CONTENT: u32 = 1 << 1;
+const GUARDED: u32 = 1 << 2;
+const PROJECT: u32 = 1 << 3;
+const ASSETS: u32 = 1 << 4;
+const SETTINGS: u32 = 1 << 5;
+const DEPENDENCIES: u32 = 1 << 6;
+const EXECUTABLE: u32 = 1 << 7;
+const LIBRARY: u32 = 1 << 8;
+const UNINSTALLER: u32 = 1 << 9;
+const GAME: u32 = 1 << 10;
+const SOURCE: u32 = 1 << 11;
+const CACHE: u32 = 1 << 12;
 // Identification hints only; the snapshot size and the local cleanup policy stay the same.
-const MODEL_WEIGHTS: u16 = 1 << 13;
-const CREATIVE_PROJECT: u16 = 1 << 14;
-const VIRTUAL_DISK: u16 = 1 << 15;
+const MODEL_WEIGHTS: u32 = 1 << 13;
+const CREATIVE_PROJECT: u32 = 1 << 14;
+const VIRTUAL_DISK: u32 = 1 << 15;
+const SAVE_DATA: u32 = 1 << 16;
+const DATABASE: u32 = 1 << 17;
+const PYTHON_ENV: u32 = 1 << 18;
+const DISK_IMAGE: u32 = 1 << 19;
+const DESC_EXECUTABLE: u32 = 1 << 20;
+const DESC_LIBRARY: u32 = 1 << 21;
+const DESC_UNINSTALLER: u32 = 1 << 22;
+const APP_LAYOUT: u32 = 1 << 23;
+const HIGH_RISK: u32 = SAVE_DATA | DATABASE | MODEL_WEIGHTS | VIRTUAL_DISK | DISK_IMAGE;
+pub(crate) const FACTS_SIZE: usize = 24;
 
 // Chromium and Electron ship these alongside their executables. Treat them
 // as application components without adding fields to the snapshot. A generic
@@ -40,51 +50,79 @@ fn chromium_resource(name: &[u8]) -> bool {
         || name.eq_ignore_ascii_case(b"icudtl.pak")
 }
 
-/// Fixed 16-byte snapshot payload. No names or per-file records survive.
+/// Fixed 24-byte snapshot payload. No names or per-file records survive.
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
 pub struct Facts {
     newest: u32,
-    flags: u16,
+    flags: u32,
     files: u16,
     folders: u16,
     media: u16,
     docs: u16,
     packages: u16,
+    binaries: u16,
+    sources: u16,
 }
 
 impl Facts {
-    pub fn to_bytes(self) -> [u8; 16] {
-        let mut bytes = [0; 16];
+    pub fn to_bytes(self) -> [u8; FACTS_SIZE] {
+        let mut bytes = [0; FACTS_SIZE];
         bytes[..4].copy_from_slice(&self.newest.to_le_bytes());
-        for (dst, value) in bytes[4..].as_chunks_mut::<2>().0.iter_mut().zip([
-            self.flags,
+        bytes[4..8].copy_from_slice(&self.flags.to_le_bytes());
+        for (dst, value) in bytes[8..].as_chunks_mut::<2>().0.iter_mut().zip([
             self.files,
             self.folders,
             self.media,
             self.docs,
             self.packages,
+            self.binaries,
+            self.sources,
+            0,
         ]) {
             dst.copy_from_slice(&value.to_le_bytes());
         }
         bytes
     }
 
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+    pub fn from_bytes(bytes: [u8; FACTS_SIZE]) -> Self {
         let read = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
         Self {
             newest: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-            flags: read(4),
-            files: read(6),
-            folders: read(8),
-            media: read(10),
-            docs: read(12),
-            packages: read(14),
+            flags: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            files: read(8),
+            folders: read(10),
+            media: read(12),
+            docs: read(14),
+            packages: read(16),
+            binaries: read(18),
+            sources: read(20),
         }
     }
 
     pub fn absorb_newest(&mut self, child: &Self) {
         self.newest = self.newest.max(child.newest);
-        self.flags |= child.flags & (UNKNOWN_TIME | CONTENT | GUARDED);
+        // User-data/risk flags travel upward so a mixed parent cannot offer a
+        // whole-folder cleanup while its protected descendant remains hidden.
+        // Python environments stay local to their own directory marker.
+        self.flags |= child.flags
+            & (UNKNOWN_TIME
+                | CONTENT
+                | GUARDED
+                | HIGH_RISK
+                | CREATIVE_PROJECT
+                | DESC_EXECUTABLE
+                | DESC_LIBRARY
+                | DESC_UNINSTALLER
+                | APP_LAYOUT);
+        if child.flags & (EXECUTABLE | DESC_EXECUTABLE) != 0 {
+            self.flags |= DESC_EXECUTABLE;
+        }
+        if child.flags & (LIBRARY | DESC_LIBRARY) != 0 {
+            self.flags |= DESC_LIBRARY;
+        }
+        if child.flags & (UNINSTALLER | DESC_UNINSTALLER) != 0 {
+            self.flags |= DESC_UNINSTALLER;
+        }
     }
 
     pub fn observe(&mut self, name: &OsStr, is_dir: bool, modified: Option<SystemTime>) {
@@ -107,9 +145,13 @@ impl Facts {
             self.flags |= match &*lower {
                 b".git" => GUARDED | PROJECT,
                 b".codex-plugin" | b".claude-plugin" => GUARDED,
-                b".ssh" | b".gnupg" | b".codex" | b".claude" | b".gemini" | b"appdata"
-                | b"xwechat_files" | b"telegram desktop" | b"windowsapps" | b"saved games"
-                | b"vmware" | b"virtualbox vms" | b"virtual machines" | b"wsl" | b"lxss" => GUARDED,
+                b".ssh" | b".gnupg" | b".codex" | b".claude" | b".gemini" | b".qclaw"
+                | b".openclaw" | b"appdata" | b"xwechat_files" | b"telegram desktop"
+                | b"windowsapps" | b"saved games" | b"vmware" | b"virtualbox vms"
+                | b"virtual machines" | b"wsl" | b"lxss" => GUARDED,
+                b"bin" | b"lib" | b"libs" | b"jbr" | b"plugins" | b"resources" | b"locales"
+                | b"apps" | b"runtime" | b"runtimes" | b"engine" | b"common7" | b"ide"
+                | b"tools" | b"x64" | b"x86" | b"win64" => APP_LAYOUT,
                 b"assets" => ASSETS,
                 b"projectsettings" => SETTINGS,
                 b"node_modules" | b".venv" | b"venv" | b".npm" => DEPENDENCIES,
@@ -133,9 +175,13 @@ impl Facts {
             ""
         };
         match ext {
-            "dll" => self.flags |= LIBRARY,
+            "dll" => {
+                self.flags |= LIBRARY;
+                self.binaries = self.binaries.saturating_add(1);
+            }
             "exe" => {
                 self.flags |= EXECUTABLE;
+                self.binaries = self.binaries.saturating_add(1);
                 if name
                     .get(..5)
                     .is_some_and(|s| s.eq_ignore_ascii_case(b"unins"))
@@ -146,8 +192,13 @@ impl Facts {
             "sys" | "pdb" | "ocx" => (),
             _ => self.flags |= CONTENT,
         }
-        if name.eq_ignore_ascii_case(b"ntuser.dat") || name.eq_ignore_ascii_case(b".git") {
+        // A zero-byte file named .git is not a repository marker. Only the
+        // real directory marker and Windows account hives lock ancestors.
+        if name.eq_ignore_ascii_case(b"ntuser.dat") {
             self.flags |= GUARDED;
+        }
+        if name.eq_ignore_ascii_case(b"pyvenv.cfg") {
+            self.flags |= PYTHON_ENV;
         }
         let project = match ext {
             "sln" | "csproj" | "vcxproj" | "uproject" => true,
@@ -167,9 +218,12 @@ impl Facts {
             self.flags |= PROJECT;
         }
         self.flags |= match ext {
-            "safetensors" | "gguf" | "onnx" => MODEL_WEIGHTS,
+            "safetensors" | "gguf" | "onnx" | "pt" | "pth" | "ckpt" | "tflite" => MODEL_WEIGHTS,
             "psd" | "prproj" | "aep" | "blend" => CREATIVE_PROJECT,
-            "vhdx" | "vhd" | "vdi" | "vmdk" => VIRTUAL_DISK,
+            "vhdx" | "vhd" | "vdi" | "vmdk" | "qcow2" | "vmx" | "vmsd" | "vmsn" => VIRTUAL_DISK,
+            "sav" | "save" | "srm" | "dsv" | "sl2" => SAVE_DATA,
+            "db" | "sqlite" | "sqlite3" | "mdb" | "accdb" => DATABASE,
+            "img" | "iso" | "wim" | "esd" => DISK_IMAGE,
             _ => 0,
         };
         match model::file_kind(ext) {
@@ -179,7 +233,8 @@ impl Facts {
             Kind::Games if ext == "pak" && chromium_resource(name) => self.flags |= LIBRARY,
             Kind::Games => self.flags |= GAME,
             Kind::Dev if matches!(ext, "rs" | "py" | "cpp" | "cs" | "go" | "java") => {
-                self.flags |= SOURCE
+                self.flags |= SOURCE;
+                self.sources = self.sources.saturating_add(1);
             }
             _ => (),
         }
@@ -213,6 +268,42 @@ impl Facts {
 
     pub(crate) fn creative_project(self) -> bool {
         self.has(CREATIVE_PROJECT)
+    }
+
+    pub(crate) fn game_save(self) -> bool {
+        self.has(SAVE_DATA)
+    }
+
+    pub(crate) fn database(self) -> bool {
+        self.has(DATABASE)
+    }
+
+    pub(crate) fn disk_image(self) -> bool {
+        self.has(DISK_IMAGE)
+    }
+
+    pub(crate) fn python_env(self) -> bool {
+        self.has(PYTHON_ENV)
+    }
+
+    fn source_dominant(self) -> bool {
+        self.sources > 0 && u32::from(self.sources) * 2 > u32::from(self.binaries)
+    }
+
+    fn install_root_context(path: &Path) -> bool {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        if parent.parent().is_none() {
+            return true;
+        }
+        let Some(name) = parent.file_name().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "program files" | "program files (x86)" | "programdata" | "programs" | "apps"
+        )
     }
 
     pub(crate) fn libraries(self) -> bool {
@@ -250,13 +341,26 @@ impl Facts {
             (self.has(MODEL_WEIGHTS), "model-weights"),
             (self.has(CREATIVE_PROJECT), "creative-project"),
             (self.has(VIRTUAL_DISK), "virtual-disk"),
+            (self.has(SAVE_DATA), "game-save"),
+            (self.has(DATABASE), "database"),
+            (self.has(PYTHON_ENV), "python-env"),
+            (self.has(DISK_IMAGE), "disk-image"),
         ]
         .into_iter()
         .filter_map(|(present, tag)| present.then_some(tag))
     }
 
-    fn has(&self, flags: u16) -> bool {
+    fn has(&self, flags: u32) -> bool {
         self.flags & flags != 0
+    }
+
+    pub(crate) fn has_public_binaries(self) -> bool {
+        (self.has(EXECUTABLE) || self.has(DESC_EXECUTABLE))
+            && (self.has(LIBRARY) || self.has(DESC_LIBRARY) || self.has(UNINSTALLER))
+    }
+
+    pub(crate) fn absorb_component(&mut self) {
+        self.flags |= DESC_EXECUTABLE | DESC_LIBRARY;
     }
 
     fn project(&self) -> bool {
@@ -267,31 +371,64 @@ impl Facts {
         self.has(UNINSTALLER) || self.has(EXECUTABLE) && self.has(LIBRARY)
     }
 
-    // Only the files directly in a folder can establish an application root.
-    // An executable and library in an unrelated download pile are not enough.
+    // A component/application root is established by direct binaries or by
+    // the immediate version/bin/lib layout, never by a short folder name.
     pub(crate) fn application(&self, path: &Path) -> bool {
-        if !self.software() || self.project() || self.has(SOURCE) {
-            return false;
-        }
-        let Some(name) = path.file_name() else {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             return false;
         };
-        ![
-            "downloads",
-            "download",
-            "下载",
-            "下载文件",
-            "desktop",
-            "桌面",
-            "documents",
-            "文档",
-            "temp",
-            "tmp",
-            "users",
-            "programdata",
-        ]
-        .iter()
-        .any(|other| name.eq_ignore_ascii_case(other))
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("download")
+            || lower.ends_with("下载")
+            || [
+                "downloads",
+                "download",
+                "下载",
+                "下载文件",
+                "desktop",
+                "桌面",
+                "documents",
+                "文档",
+                "temp",
+                "tmp",
+                "users",
+                "programdata",
+                "node_modules",
+                "site-packages",
+            ]
+            .iter()
+            .any(|other| lower == *other)
+            || self.project()
+            || self.has(DEPENDENCIES)
+        {
+            return false;
+        }
+        // A few helper scripts beside a real binary layout do not turn an
+        // installed application into a developer project.
+        if self.source_dominant() {
+            return false;
+        }
+        let direct = self.has(UNINSTALLER) || self.has(EXECUTABLE) && self.has(LIBRARY);
+        if direct {
+            return true;
+        }
+        // Portable single-program folder directly under a volume root or a
+        // software container. Avoid marking ordinary user download trees.
+        let context = Self::install_root_context(path);
+        if context && self.has(EXECUTABLE) {
+            return true;
+        }
+        // Versioned layouts (Qt, JetBrains, Visual Studio, WeGame, ...) keep
+        // executables one level down. Bound this to an install root context.
+        if context
+            && self.has(APP_LAYOUT)
+            && self.files <= 32
+            && self.folders <= 32
+            && (self.has(DESC_UNINSTALLER) || self.has(DESC_EXECUTABLE) && self.has(DESC_LIBRARY))
+        {
+            return true;
+        }
+        false
     }
 
     fn dominant(&self, n: u16) -> bool {
@@ -317,6 +454,74 @@ pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
     let base @ (kind, advice, _) = model::analyze(entry);
     if !entry.is_dir || advice == Advice::Protected {
         return base;
+    }
+    if facts.virtual_disk() {
+        return (
+            Kind::Dev,
+            Advice::Review,
+            tr!(
+                "包含虚拟机磁盘或运行镜像，可能保存完整系统和个人文件。请先核对备份，再决定是否处理。"
+            ),
+        );
+    }
+    if facts.model_weights() {
+        return (
+            Kind::Dev,
+            Advice::Review,
+            tr!("包含本地模型权重，删除后可能需要重新训练或下载。请先在所属项目中核对。"),
+        );
+    }
+    if facts.database() {
+        let app_data = entry.path.ancestors().filter_map(Path::file_name).any(|s| {
+            matches!(
+                s.to_string_lossy().to_ascii_lowercase().as_str(),
+                "appdata" | "programdata" | "database" | "databases" | "storage" | "knowledgebase"
+            )
+        });
+        return (
+            Kind::Apps,
+            if app_data {
+                Advice::Protected
+            } else {
+                Advice::Review
+            },
+            if app_data {
+                tr!("包含应用或知识库数据库，删除可能丢失用户数据。请通过所属软件备份或管理。")
+            } else {
+                tr!("可能是应用或项目数据库，请先核对备份和所属程序。")
+            },
+        );
+    }
+    if facts.game_save() {
+        return (
+            Kind::Games,
+            Advice::Protected,
+            tr!("包含游戏存档或玩家资料。请先通过游戏内备份或云同步核对进度。"),
+        );
+    }
+    if facts.disk_image()
+        && ["android", "sdk", "system-images", "emulator"]
+            .iter()
+            .any(|part| {
+                entry
+                    .path
+                    .ancestors()
+                    .filter_map(Path::file_name)
+                    .any(|s| s.eq_ignore_ascii_case(part))
+            })
+    {
+        return (
+            Kind::Dev,
+            Advice::Protected,
+            tr!("Android SDK 或模拟器系统镜像，请通过 SDK Manager 管理。"),
+        );
+    }
+    if facts.python_env() {
+        return (
+            Kind::Dev,
+            Advice::Review,
+            tr!("发现 pyvenv.cfg，可能是 Python 虚拟环境。请先确认项目依赖，能重建环境后再处理。"),
+        );
     }
     let kind = if facts.project() || facts.has(SOURCE) {
         Kind::Dev
@@ -358,6 +563,13 @@ pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
     if advice == Advice::Clean && facts.libraries() && !facts.has_sources() && !facts.has(GAME) {
         return (Kind::Apps, Advice::Review, tr!("程序运行组件"));
     }
+    if facts.has(CREATIVE_PROJECT) {
+        return (
+            kind,
+            Advice::Review,
+            tr!("包含创作工程、用户数据或模型文件，请先在所属软件中核对并保留原件。"),
+        );
+    }
     if advice == Advice::Clean
         && !facts.project()
         && !facts.has(SOURCE | GAME)
@@ -365,6 +577,13 @@ pub fn classify(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) {
         && !facts.dominant(facts.media)
     {
         return base;
+    }
+    if advice != Advice::Clean && facts.has(SAVE_DATA | DATABASE | MODEL_WEIGHTS | VIRTUAL_DISK) {
+        return (
+            kind,
+            Advice::Review,
+            tr!("包含创作工程、用户数据或模型文件，请先在所属软件中核对并保留原件。"),
+        );
     }
     if facts.unchanged(entry) && advice != Advice::Clean {
         return (
@@ -538,7 +757,7 @@ mod tests {
     #[test]
     fn dominant_types_and_project_markers_survive_snapshot_roundtrip() {
         let entry = directory("D:/Mix");
-        assert_eq!(std::mem::size_of::<Facts>(), 16);
+        assert_eq!(std::mem::size_of::<Facts>(), FACTS_SIZE);
         for (facts, kind, advice) in [
             (
                 observed(&["1.MKV", "图.jpg", "note.txt"], &[]),
@@ -694,12 +913,21 @@ mod tests {
             observed(&["app.exe", "app.dll"], &[]),
             observed(&["main.rs"], &[]),
             observed(&["a.pdf", "b.txt"], &[]),
+            observed(&["Art.psd"], &[]),
+            observed(&["Cut.prproj"], &[]),
         ] {
             assert_ne!(classify(&entry, &facts).1, Advice::Clean);
         }
+        assert_eq!(
+            classify(&entry, &observed(&["Art.psd"], &[])).1,
+            Advice::Review
+        );
         let mut parent = observed(&[], &["sub"]);
         parent.absorb_newest(&observed(&[], &[".git"]));
         assert_eq!(classify(&entry, &parent).1, Advice::Protected);
+        let mut creative = observed(&[], &["sub"]);
+        creative.absorb_newest(&observed(&["Art.psd"], &[]));
+        assert_eq!(classify(&entry, &creative).1, Advice::Review);
         assert_eq!(priority(&entry, &parent), 0);
         let system = directory("C:/Windows/GPUCache");
         assert_eq!(priority(&system, &Facts::default()), 0);

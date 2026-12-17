@@ -1,7 +1,12 @@
 //! One coordinator owns progress, cache commits and publication. Workers only
 //! return replies: the order of responses must not affect path assignment.
 use super::*;
-use std::{collections::BTreeMap, sync::mpsc, thread};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::mpsc,
+    thread,
+};
 
 const PARALLEL: usize = 4;
 const LARGE: u64 = 500 * 1024 * 1024;
@@ -94,16 +99,76 @@ impl Plan<'_> {
         key: &str,
         item: &Entry,
         privacy: &Privacy,
+        card: &Value,
+    ) -> Option<&'a Decision> {
+        self.cached_inner(cache, key, item, privacy, card, false)
+    }
+
+    pub(super) fn cached_display<'a>(
+        &self,
+        cache: &'a Cache,
+        key: &str,
+        item: &Entry,
+        privacy: &Privacy,
+        card: &Value,
+    ) -> Option<&'a Decision> {
+        self.cached_inner(cache, key, item, privacy, card, true)
+    }
+
+    fn cached_inner<'a>(
+        &self,
+        cache: &'a Cache,
+        key: &str,
+        item: &Entry,
+        privacy: &Privacy,
+        card: &Value,
+        allow_protected: bool,
+    ) -> Option<&'a Decision> {
+        if self.cancelled() {
+            return None;
+        }
+        if let Some(decision) = self.cached_at(cache, key, item, privacy, allow_protected) {
+            return Some(decision);
+        }
+        let scope = self.scope?;
+        let legacy = evidence::legacy_card(scope, item, privacy, card)?;
+        let legacy_key = cache::fingerprint(self.config, item, &legacy);
+        if legacy_key == key {
+            return None;
+        }
+        self.cached_at(cache, &legacy_key, item, privacy, allow_protected)
+    }
+
+    fn cached_at<'a>(
+        &self,
+        cache: &'a Cache,
+        key: &str,
+        item: &Entry,
+        privacy: &Privacy,
+        allow_protected: bool,
     ) -> Option<&'a Decision> {
         let decision = cache.get(key)?;
-        if let Some(expected) = cache.deep_key(key) {
-            let card =
-                evidence::indexed_sample(self.scope?, item, self.keep, privacy, self.stop, true)?;
-            if cache::fingerprint(self.config, item, &card) != expected {
-                return None;
-            }
+        if stale_decision(item, decision) {
+            return None;
         }
-        (!self.cancelled()).then_some(decision)
+        if let Some(expected) = cache.deep_key(key) {
+            let scope = self.scope?;
+            let card = if allow_protected {
+                evidence::indexed_sample_display(scope, item, self.keep, privacy, self.stop, true)?
+            } else {
+                evidence::indexed_sample(scope, item, self.keep, privacy, self.stop, true)?
+            };
+            if cache::fingerprint(self.config, item, &card) == expected {
+                return Some(decision);
+            }
+            if let Some(legacy) = evidence::legacy_card(scope, item, privacy, &card)
+                && cache::fingerprint(self.config, item, &legacy) == expected
+            {
+                return Some(decision);
+            }
+            return None;
+        }
+        Some(decision)
     }
 
     #[cfg(test)]
@@ -120,9 +185,33 @@ impl Plan<'_> {
     pub(super) fn execute_with_policy(
         &self,
         items: &[Entry],
+        send: impl FnMut(Event),
+        path: Option<PathBuf>,
+        reuse: Reuse,
+        request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
+    ) {
+        self.execute_internal(items, send, path, reuse, &HashSet::new(), request);
+    }
+
+    pub(super) fn execute_checkpointed(
+        &self,
+        items: &[Entry],
+        send: impl FnMut(Event),
+        path: Option<PathBuf>,
+        reuse: Reuse,
+        skip_requests: &HashSet<PathBuf>,
+        request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
+    ) {
+        self.execute_internal(items, send, path, reuse, skip_requests, request);
+    }
+
+    fn execute_internal(
+        &self,
+        items: &[Entry],
         mut send: impl FnMut(Event),
         path: Option<PathBuf>,
         reuse: Reuse,
+        skip_requests: &HashSet<PathBuf>,
         request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
     ) {
         let targets: Vec<_> = items
@@ -134,7 +223,7 @@ impl Plan<'_> {
             return;
         }
         let total = targets.len();
-        let mut done = 0;
+        let mut done = 0usize;
         send(Event::Progress { done, total });
         if total == 0 || self.cancelled() {
             return;
@@ -145,72 +234,117 @@ impl Plan<'_> {
         let width = if self.scope.is_some() { PARALLEL } else { 1 };
         let mut uncertain = Uncertain::default();
         let mut refined_parents = Vec::new();
-        let mut missing = 0usize;
-        for (wave, entries) in targets.chunks(BATCH * width).enumerate() {
-            let mut pending = Vec::new();
-            for (i, &item) in entries.iter().enumerate() {
-                if self.cancelled() {
-                    return;
+        let mut identified = HashSet::new();
+        let mut failed = HashSet::new();
+        let skipped: HashSet<PathBuf> = targets
+            .iter()
+            .filter(|item| skip_requests.contains(&item.path))
+            .map(|item| item.path.clone())
+            .collect();
+        // Unresolved original candidates (main parsed answer missing) are
+        // finalized only after the single refinement pass.
+        let mut missing_entries: BTreeMap<PathBuf, Entry> = BTreeMap::new();
+
+        // Restore every valid cached decision before dispatching any new
+        // request. This makes resume-after-interruption cheap and deterministic
+        // and prevents a format error in one batch from hiding cached siblings.
+        let mut pending = Vec::new();
+        for (index, item) in targets.iter().enumerate() {
+            if self.cancelled() {
+                return;
+            }
+            let card = match self.scope {
+                Some(scope) => {
+                    evidence::indexed_sample(scope, item, self.keep, &privacy, self.stop, false)
                 }
-                let card = match self.scope {
-                    Some(scope) => {
-                        evidence::indexed_sample(scope, item, self.keep, &privacy, self.stop, false)
-                    }
-                    None => evidence::sample(item, self.keep, &privacy, self.stop),
-                };
-                if self.cancelled() {
-                    return;
-                }
-                if let Some(mut card) = card {
-                    let key = cache::fingerprint(self.config, item, &card);
-                    let id = wave * BATCH * width + i + 1;
+                None => evidence::sample(item, self.keep, &privacy, self.stop),
+            };
+            if self.cancelled() {
+                return;
+            }
+            let id = index + 1;
+            if let Some(mut card) = card {
+                let key = cache::fingerprint(self.config, item, &card);
+                if reuse == Reuse::Allowed
+                    && let Some(decision) = self.cached(&cache, &key, item, &privacy, &card)
+                {
                     let deep_key = cache.deep_key(&key);
-                    if reuse == Reuse::Allowed
-                        && let Some(decision) = self.cached(&cache, &key, item, &privacy)
-                    {
-                        if self.scope.is_some() && deep_key.is_none() {
-                            uncertain.consider(item, id, &key, Some(decision));
-                        } else if deep_key.is_some() && self.scope.is_some() {
-                            // A refined parent can have an independent child label to restore.
-                            refined_parents.push(item);
-                        }
-                        send(Event::Identified {
-                            path: item.path.clone(),
-                            decision: decision.clone(),
-                            cached: true,
-                        });
-                    } else {
-                        card["id"] = json!(id);
-                        pending.push(Pending {
-                            item,
-                            id,
-                            key,
-                            card,
-                        });
-                        continue;
+                    if self.scope.is_some() && deep_key.is_none() {
+                        uncertain.consider(item, id, &key, Some(decision));
+                    } else if deep_key.is_some() && self.scope.is_some() {
+                        refined_parents.push(*item);
                     }
-                } else {
-                    send(Event::Failed {
-                        count: 1,
-                        reason: tr!("目录不可读或缺少可用线索").into(),
+                    send(Event::Identified {
+                        path: item.path.clone(),
+                        decision: decision.clone(),
+                        cached: true,
+                        entry: (*item).clone(),
                     });
+                    identified.insert(item.path.clone());
+                    done += 1;
+                    send(Event::Progress { done, total });
+                    continue;
                 }
+                if skip_requests.contains(&item.path) {
+                    // Already identified/failed in the checkpoint: never
+                    // silently re-request it during a normal/continue run.
+                    done += 1;
+                    send(Event::Progress { done, total });
+                    continue;
+                }
+                card["id"] = json!(id);
+                pending.push(Pending {
+                    item,
+                    id,
+                    key,
+                    card,
+                });
+            } else if skip_requests.contains(&item.path) {
                 done += 1;
                 send(Event::Progress { done, total });
+            } else {
+                done += 1;
+                failed.insert(item.path.clone());
+                send(Event::Failed {
+                    count: 1,
+                    reason: tr!("目录不可读或缺少可用线索").into(),
+                    paths: vec![item.path.clone()],
+                    entries: vec![(*item).clone()],
+                    paid: false,
+                });
+                send(Event::Progress { done, total });
             }
-            let mut blocked = false;
-            let mut usable_batch = false;
-            dispatch(&pending, self.stop, &request, |start, result| {
-                let batch = &pending[start..pending.len().min(start + BATCH)];
+        }
+        if self.cancelled() {
+            return;
+        }
+
+        let mut blocked = false;
+        for wave in pending.chunks(BATCH * width) {
+            if self.cancelled() {
+                return;
+            }
+            let mut missing_rows: Vec<Entry> = Vec::new();
+            dispatch(wave, self.stop, &request, |start, result| {
+                let batch = &wave[start..wave.len().min(start + BATCH)];
                 let reply = match result {
                     Ok(reply) => reply,
                     Err(reason) => {
                         blocked = true;
                         done += batch.len();
+                        let entries: Vec<_> = batch.iter().map(|row| row.item.clone()).collect();
+                        let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+                        for path in &paths {
+                            failed.insert(path.clone());
+                        }
                         send(Event::Failed {
-                            count: batch.len(),
+                            count: entries.len(),
                             reason,
+                            paths,
+                            entries,
+                            paid: false,
                         });
+                        send(Event::Progress { done, total });
                         return;
                     }
                 };
@@ -224,18 +358,26 @@ impl Plan<'_> {
                 let mut answers = match validated(&reply, &privacy) {
                     Ok(answers) => answers,
                     Err(reason) => {
+                        // One malformed/truncated batch must not abort other
+                        // batches or later waves. It is a paid failed batch.
                         done += batch.len();
+                        let entries: Vec<_> = batch.iter().map(|row| row.item.clone()).collect();
+                        let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+                        for path in &paths {
+                            failed.insert(path.clone());
+                        }
                         send(Event::Failed {
-                            count: batch.len(),
+                            count: entries.len(),
                             reason: reason.into(),
+                            paths,
+                            entries,
+                            paid: true,
                         });
                         send(Event::Progress { done, total });
                         return;
                     }
                 };
-                usable_batch = true;
                 let mut updated = false;
-                let mut failed = 0;
                 for row in batch {
                     if self.cancelled() {
                         break;
@@ -243,20 +385,32 @@ impl Plan<'_> {
                     let decision = answers.remove(&row.id);
                     if self.scope.is_some() {
                         uncertain.consider(row.item, row.id, &row.key, decision.as_ref());
-                        if decision.is_none() {
-                            missing += 1;
+                        if let Some(decision) = decision {
+                            cache.insert(row.key.clone(), decision.clone());
+                            updated = true;
+                            send(Event::Identified {
+                                path: row.item.path.clone(),
+                                decision,
+                                cached: false,
+                                entry: row.item.clone(),
+                            });
+                            identified.insert(row.item.path.clone());
+                        } else {
+                            missing_entries.insert(row.item.path.clone(), row.item.clone());
                         }
-                    } else if decision.is_none() {
-                        failed += 1;
-                    }
-                    if let Some(decision) = decision {
+                    } else if let Some(decision) = decision {
                         cache.insert(row.key.clone(), decision.clone());
                         updated = true;
                         send(Event::Identified {
                             path: row.item.path.clone(),
                             decision,
                             cached: false,
+                            entry: row.item.clone(),
                         });
+                        identified.insert(row.item.path.clone());
+                    } else {
+                        missing_rows.push(row.item.clone());
+                        failed.insert(row.item.path.clone());
                     }
                 }
                 if updated {
@@ -265,8 +419,11 @@ impl Plan<'_> {
                 if self.cancelled() {
                     return;
                 }
-                if failed > 0 {
-                    send(incomplete(failed));
+                if !missing_rows.is_empty() {
+                    for row in &missing_rows {
+                        lost(&mut failed, row);
+                    }
+                    send(incomplete(&missing_rows));
                 }
                 done += batch.len();
                 send(Event::Progress { done, total });
@@ -274,28 +431,45 @@ impl Plan<'_> {
             if self.cancelled() {
                 return;
             }
-            // Stop subsequent spending on a transport failure or a wave
-            // with no readable replies. Jobs not yet attempted are not failures.
-            if blocked || (!pending.is_empty() && !usable_batch) {
-                if missing > 0 {
-                    send(incomplete(missing));
+            if blocked {
+                // Batches already attempted without a usable answer are paid
+                // failures; unattempted targets remain resumable.
+                if !missing_entries.is_empty() {
+                    let entries: Vec<_> = missing_entries
+                        .values()
+                        .filter(|e| !identified.contains(&e.path) && !failed.contains(&e.path))
+                        .cloned()
+                        .collect();
+                    for entry in &entries {
+                        failed.insert(entry.path.clone());
+                    }
+                    if !entries.is_empty() {
+                        send(incomplete(&entries));
+                    }
                 }
+                let remaining: Vec<_> = targets
+                    .iter()
+                    .filter(|entry| {
+                        !identified.contains(&entry.path)
+                            && !failed.contains(&entry.path)
+                            && !skipped.contains(&entry.path)
+                    })
+                    .map(|entry| (*entry).clone())
+                    .collect();
+                send(Event::NotStarted {
+                    count: remaining.len(),
+                    paths: remaining.iter().map(|e| e.path.clone()).collect(),
+                    entries: remaining,
+                });
                 send(Event::Progress { done, total });
-                if done < total {
-                    send(Event::NotStarted {
-                        count: total - done,
-                    });
-                }
                 return;
             }
         }
+
         if let Some(scope) = self.scope
             && (!uncertain.0.is_empty() || !refined_parents.is_empty())
         {
-            let seen = targets
-                .iter()
-                .map(|e| e.path.as_path())
-                .collect::<HashSet<_>>();
+            let seen: HashSet<&Path> = targets.iter().map(|e| e.path.as_path()).collect();
             let mut parents_to_check = Vec::new();
             let mut children = Vec::new();
             let mut extra = Vec::new();
@@ -324,6 +498,7 @@ impl Plan<'_> {
                     card,
                 });
             }
+            let mut child_seen: HashSet<PathBuf> = HashSet::new();
             for item in parents_to_check.into_iter().chain(refined_parents) {
                 if children.len() >= BATCH || self.cancelled() {
                     break;
@@ -332,6 +507,7 @@ impl Plan<'_> {
                 children.extend(
                     evidence::unexplored(scope, item, &seen, self.keep, self.stop)
                         .into_iter()
+                        .filter(|child| child_seen.insert(child.path.clone()))
                         .take(remaining),
                 );
             }
@@ -348,13 +524,15 @@ impl Plan<'_> {
                 };
                 let key = cache::fingerprint(self.config, item, &card);
                 if reuse == Reuse::Allowed
-                    && let Some(decision) = self.cached(&cache, &key, item, &privacy)
+                    && let Some(decision) = self.cached(&cache, &key, item, &privacy, &card)
                 {
                     send(Event::Identified {
                         path: item.path.clone(),
                         decision: decision.clone(),
                         cached: true,
+                        entry: item.clone(),
                     });
+                    identified.insert(item.path.clone());
                     continue;
                 }
                 let id = total + n + 1;
@@ -369,20 +547,33 @@ impl Plan<'_> {
             if !extra.is_empty() && !self.cancelled() {
                 send(Event::Refining { total: extra.len() });
                 let mut refined = 0;
+                let mut refined_failed: Vec<Entry> = Vec::new();
                 for batch in extra.chunks(BATCH) {
                     if self.cancelled() {
                         return;
                     }
-                    missing += batch.iter().filter(|row| row.id > total).count();
                     match request(batch) {
                         Err(reason) => {
                             if !self.cancelled() {
-                                send(Event::Failed {
-                                    count: missing,
-                                    reason,
-                                });
+                                let entries: Vec<_> = batch
+                                    .iter()
+                                    .filter(|row| !identified.contains(&row.item.path))
+                                    .map(|row| row.item.clone())
+                                    .collect();
+                                for entry in &entries {
+                                    failed.insert(entry.path.clone());
+                                }
+                                if !entries.is_empty() {
+                                    send(Event::Failed {
+                                        count: entries.len(),
+                                        paths: entries.iter().map(|e| e.path.clone()).collect(),
+                                        entries,
+                                        reason,
+                                        paid: false,
+                                    });
+                                }
                             }
-                            return;
+                            break;
                         }
                         Ok(reply) => {
                             send(Event::Usage {
@@ -395,11 +586,29 @@ impl Plan<'_> {
                             let mut answers = match validated(&reply, &privacy) {
                                 Ok(answers) => answers,
                                 Err(reason) => {
-                                    send(Event::Failed {
-                                        count: missing,
-                                        reason: reason.into(),
+                                    let entries: Vec<_> = batch
+                                        .iter()
+                                        .filter(|row| !identified.contains(&row.item.path))
+                                        .map(|row| row.item.clone())
+                                        .collect();
+                                    for entry in &entries {
+                                        failed.insert(entry.path.clone());
+                                    }
+                                    if !entries.is_empty() {
+                                        send(Event::Failed {
+                                            count: entries.len(),
+                                            paths: entries.iter().map(|e| e.path.clone()).collect(),
+                                            entries,
+                                            reason: reason.into(),
+                                            paid: true,
+                                        });
+                                    }
+                                    refined += batch.len();
+                                    send(Event::Progress {
+                                        done: refined,
+                                        total: extra.len(),
                                     });
-                                    return;
+                                    continue;
                                 }
                             };
                             for row in batch {
@@ -419,19 +628,25 @@ impl Plan<'_> {
                                             } else if decision.kind.is_none() {
                                                 decision.kind = old.kind;
                                             }
-                                        } else {
-                                            missing -= 1;
                                         }
                                         cache.refine(row.key.clone(), deep, decision.clone());
+                                        missing_entries.remove(&row.item.path);
                                     } else {
-                                        missing -= 1;
                                         cache.insert(row.key.clone(), decision.clone());
+                                        missing_entries.remove(&row.item.path);
                                     }
                                     send(Event::Identified {
                                         path: row.item.path.clone(),
                                         decision,
                                         cached: false,
+                                        entry: row.item.clone(),
                                     });
+                                    identified.insert(row.item.path.clone());
+                                } else if row.id > total
+                                    && !identified.contains(&row.item.path)
+                                    && !failed.contains(&row.item.path)
+                                {
+                                    refined_failed.push(row.item.clone());
                                 }
                             }
                             cache.save();
@@ -443,12 +658,42 @@ impl Plan<'_> {
                         total: extra.len(),
                     });
                 }
+                if !refined_failed.is_empty() && !self.cancelled() {
+                    let mut unique = HashSet::new();
+                    let entries: Vec<_> = refined_failed
+                        .into_iter()
+                        .filter(|entry| {
+                            !identified.contains(&entry.path)
+                                && !failed.contains(&entry.path)
+                                && unique.insert(entry.path.clone())
+                        })
+                        .collect();
+                    for entry in &entries {
+                        failed.insert(entry.path.clone());
+                    }
+                    if !entries.is_empty() {
+                        send(incomplete(&entries));
+                    }
+                }
             }
         }
-        if missing > 0 && !self.cancelled() {
-            send(incomplete(missing));
+        if !missing_entries.is_empty() && !self.cancelled() {
+            let entries: Vec<_> = missing_entries
+                .into_values()
+                .filter(|entry| !identified.contains(&entry.path) && !failed.contains(&entry.path))
+                .collect();
+            if !entries.is_empty() {
+                for entry in &entries {
+                    failed.insert(entry.path.clone());
+                }
+                send(incomplete(&entries));
+            }
         }
     }
+}
+
+fn lost(failed: &mut HashSet<PathBuf>, entry: &Entry) {
+    failed.insert(entry.path.clone());
 }
 
 fn validated(reply: &Reply, privacy: &Privacy) -> Result<HashMap<usize, Decision>, &'static str> {
@@ -458,9 +703,12 @@ fn validated(reply: &Reply, privacy: &Privacy) -> Result<HashMap<usize, Decision
     parse_checked(&reply.text, privacy).ok_or_else(|| tr!("模型回复格式不符合要求"))
 }
 
-fn incomplete(count: usize) -> Event {
+fn incomplete(entries: &[Entry]) -> Event {
     Event::Failed {
-        count,
+        count: entries.len(),
         reason: tr!("部分目录未返回有效用途，可重新识别").into(),
+        paths: entries.iter().map(|e| e.path.clone()).collect(),
+        entries: entries.to_vec(),
+        paid: true,
     }
 }

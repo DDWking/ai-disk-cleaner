@@ -40,13 +40,18 @@ pub(super) fn fingerprint(config: &Config, item: &Entry, card: &Value) -> String
     format!("{:x}", hash.finalize())
 }
 
+pub(crate) fn directory() -> Option<PathBuf> {
+    match env::var("DASHAOHUO_CONFIG_DIR") {
+        Ok(s) if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
+        Err(env::VarError::NotUnicode(_)) => None,
+        _ => {
+            Some(PathBuf::from(env::var_os("APPDATA").filter(|s| !s.is_empty())?).join("DashaoHuo"))
+        }
+    }
+}
+
 pub(super) fn file() -> Option<PathBuf> {
-    let dir = match env::var("DASHAOHUO_CONFIG_DIR") {
-        Ok(s) if !s.trim().is_empty() => PathBuf::from(s.trim()),
-        Err(env::VarError::NotUnicode(_)) => return None,
-        _ => PathBuf::from(env::var_os("APPDATA").filter(|s| !s.is_empty())?).join("DashaoHuo"),
-    };
-    Some(dir.join("rust-decisions-v2.json"))
+    Some(directory()?.join("rust-decisions-v2.json"))
 }
 
 pub(super) struct Cache {

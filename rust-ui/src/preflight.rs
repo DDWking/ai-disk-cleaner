@@ -175,13 +175,68 @@ fn check_attributes(meta: &Metadata) -> Result<(), String> {
     Ok(())
 }
 
+fn skip_ancestor(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return true;
+    };
+    let lower = name.to_ascii_lowercase();
+    // A profile folder is a broad user container; its protected children are
+    // handled individually rather than locking every descendant.
+    if path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("users"))
+    {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "users"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "appdata"
+            | "local"
+            | "locallow"
+            | "roaming"
+            | "programs"
+            | "temp"
+            | "tmp"
+            | ".codex"
+            | ".claude"
+            | ".gemini"
+            | ".qclaw"
+            | ".openclaw"
+            | "xwechat_files"
+            | "telegram desktop"
+            | "user data"
+            | "antigravity"
+            | "antigravity-cli"
+            | "jianyingpro"
+            | "windows"
+            | "system volume information"
+    ) {
+        return true;
+    }
+    // Account directories directly under xwechat_files are mixed containers;
+    // their individually classified cache children still get checked.
+    path.parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("xwechat_files"))
+}
+
 fn check_location(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<(), String> {
     let path = &entry.path;
     let drive = local_name(path)?;
     if !entry.complete || entry.modified.is_none() {
         return Err(tr!("扫描信息不完整，请重新扫描").into());
     }
-    if entry.advice == Advice::Protected || model::analyze(entry).1 == Advice::Protected {
+    let (_, local_advice, _) = model::classify_detail(path, entry.is_dir);
+    if entry.advice == Advice::Protected || local_advice == Advice::Protected {
+        // Keep the established generic protection message for stale advice;
+        // path-based component roots get their specific reason in ancestors.
         return Err(blocked().into());
     }
     if keep.covers(path) {
@@ -216,6 +271,20 @@ fn check_location(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<(
         }
         if crate::scan::application_root(ancestor, stop) {
             return Err(model::component().2.into());
+        }
+        if crate::scan::python_env_root(ancestor, stop) {
+            return Err(
+                tr!("这是 Python 虚拟环境的一部分，单独删除可能导致环境或软件无法运行。").into(),
+            );
+        }
+        if !skip_ancestor(ancestor) {
+            let (_, advice, reason) = model::classify_detail(ancestor, true);
+            if advice == Advice::Protected {
+                return Err(reason.into());
+            }
+            if let Some(reason) = crate::scan::protected_directory(ancestor, stop) {
+                return Err(reason.into());
+            }
         }
     }
     Ok(())
@@ -269,11 +338,16 @@ fn probe(path: &Path, digest: &mut Sha256) -> Result<(File, Metadata), String> {
         .map_err(failure)?;
     let meta = file.metadata().map_err(failure)?;
     check_attributes(&meta)?;
-    if (!meta.is_dir() && !meta.is_file())
-        || meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0
-        || model::classify(path, meta.is_dir(), None).1 == Advice::Protected
-    {
+    if (!meta.is_dir() && !meta.is_file()) || meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0 {
         return Err(blocked().into());
+    }
+    let (_, advice, reason) = model::classify_detail(path, meta.is_dir());
+    if advice == Advice::Protected {
+        return Err(if reason == model::component().2 {
+            reason.into()
+        } else {
+            blocked().into()
+        });
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the open handle and the output record live through this call.
@@ -321,7 +395,11 @@ fn inspect(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<Stamp, S
     }
     // Hold each ancestor handle without delete sharing while walking its
     // children. Memory and open handles scale with depth, not file count.
-    while let Some((_, iter, folder, facts)) = stack.last_mut() {
+    loop {
+        let root_level = stack.len() == 1;
+        let Some((_, iter, folder, facts)) = stack.last_mut() else {
+            break;
+        };
         cancelled(stop)?;
         let Some(item) = iter.next() else {
             // Check already enumerated names even when a whole parent was
@@ -329,7 +407,41 @@ fn inspect(entry: &Entry, keep: &KeepList, stop: &AtomicBool) -> Result<Stamp, S
             if facts.application(folder) {
                 return Err(model::component().2.into());
             }
+            let done_facts = *facts;
+            let check = if root_level {
+                entry.clone()
+            } else {
+                Entry {
+                    path: folder.clone(),
+                    name: folder
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    is_dir: true,
+                    size: 1,
+                    complete: true,
+                    modified: None,
+                    kind: model::Kind::Other,
+                    advice: Advice::Review,
+                }
+            };
+            let (_, advice, reason) = crate::insight::classify(&check, &done_facts);
+            if advice == Advice::Protected {
+                return Err(reason.into());
+            }
+            if root_level
+                && matches!(entry.advice, Advice::Clean | Advice::Suggested)
+                && matches!(advice, Advice::Review | Advice::Protected)
+            {
+                return Err(blocked().into());
+            }
             stack.pop();
+            // Fold child protection/user-data flags into the enclosing folder
+            // so selecting a parent cannot bypass a nested save/database,
+            // component layout or guarded directory.
+            if let Some(parent) = stack.last_mut() {
+                parent.3.absorb_newest(&done_facts);
+            }
             continue;
         };
         let path = item.map_err(failure)?.path();
@@ -646,6 +758,45 @@ mod tests {
         for p in plugins.ancestors().take_while(|p| p.starts_with(&root)) {
             fs::remove_dir(p).unwrap();
         }
+    }
+
+    #[test]
+    fn parent_preflight_rejects_nested_project_or_virtual_disk_and_stale_clean_advice() {
+        let root = std::env::temp_dir().join(format!(
+            "preflight-parent-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = root.join("Cache");
+        let child = cache.join("Art.psd");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(&child, b"a").unwrap();
+        let stop = AtomicBool::new(false);
+        let keep = KeepList::default();
+        let mut stale_cache = entry(&cache, 1);
+        stale_cache.advice = Advice::Suggested;
+        let cache_rejected = inspect(&stale_cache, &keep, &stop);
+        let mut stale_parent = entry(&root, 1);
+        stale_parent.advice = Advice::Suggested;
+        let parent_rejected = inspect(&stale_parent, &keep, &stop);
+        fs::remove_file(&child).unwrap();
+        fs::write(cache.join("disk.vmdk"), b"a").unwrap();
+        let mut vmdk_cache = entry(&cache, 1);
+        vmdk_cache.advice = Advice::Suggested;
+        let vmdk_rejected = inspect(&vmdk_cache, &keep, &stop);
+        let mut vmdk_parent = entry(&root, 1);
+        vmdk_parent.advice = Advice::Suggested;
+        let vmdk_parent_rejected = inspect(&vmdk_parent, &keep, &stop);
+        fs::remove_file(cache.join("disk.vmdk")).unwrap();
+        fs::remove_dir(cache).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(cache_rejected.unwrap_err(), blocked());
+        assert_eq!(parent_rejected.unwrap_err(), blocked());
+        assert_eq!(vmdk_rejected.unwrap_err(), blocked());
+        assert_eq!(vmdk_parent_rejected.unwrap_err(), blocked());
     }
 
     #[test]

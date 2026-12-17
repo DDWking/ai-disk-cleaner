@@ -87,7 +87,7 @@ impl Run {
                 self.input = self.input.saturating_add(input);
                 self.output = self.output.saturating_add(output);
             }
-            Event::Failed { count, .. } | Event::NotStarted { count } => self.failed += count,
+            Event::Failed { count, .. } | Event::NotStarted { count, .. } => self.failed += count,
             _ => (),
         }
     }

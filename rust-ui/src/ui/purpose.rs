@@ -28,6 +28,7 @@ fn known_label(title: &str, codex_git: bool) -> Option<&'static str> {
         "log" | "logs" => tr!("程序运行日志"),
         ".tmp" | "temp" | "tmp" => tr!("临时文件目录"),
         "cache" | "caches" | "cache2" | "cacheddata" | ".cache" | "offlinecache" => tr!("应用缓存"),
+        "历史安装包" => tr!("历史安装包"),
         ".parcel-cache" | "nv_cache" => tr!("缓存与临时"),
         "emoji-resource" => tr!("表情资源目录"),
         "assets" => tr!("资源目录"),

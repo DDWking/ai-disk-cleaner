@@ -1,5 +1,5 @@
 use super::*;
-use dashao_huo::ai::Reuse;
+use dashao_huo::ai::{Reuse, RunMode};
 use dashao_huo::ai_config::{Choice, Health, Protocol};
 use dashao_huo::tr;
 use gpui_kit::component::tooltip::Tooltip;
@@ -35,6 +35,21 @@ fn option(key: String, name: &'static str, selected: bool, disabled: bool) -> St
 }
 
 impl Browser {
+    fn refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.btn("refresh-ai", tr!("重新识别"), cx)
+            .h(px(34.))
+            .px(px(10.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .child(tr!("重新识别"))
+            .tooltip(|w, cx| {
+                Tooltip::new(tr!("跳过缓存，重新识别当前磁盘，会消耗 Token")).build(w, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.identify_run(RunMode::New, Reuse::ForceRefresh, cx)
+            }))
+    }
+
     fn model_choices(&self, page: usize, cx: &mut Context<Self>) -> Div {
         const PAGE: usize = 6;
         let Some(form) = &self.ai.form else {
@@ -456,37 +471,156 @@ impl Browser {
                     tr!("识别当前磁盘，不受浏览目录、搜索或筛选影响。仅发送脱敏目录线索，跳过已纠正、受保护和白名单项。AI 不会勾选或授权删除。")
                 },
             ))
+            .when_some(
+                root.and_then(|root| {
+                    ai.checkpoint
+                        .as_ref()
+                        .filter(|(path, _)| path == root)
+                        .map(|(_, info)| info)
+                }),
+                |s, info| {
+                    if info.total == 0 {
+                        s
+                    } else {
+                        s.child(
+                            div().text_color(rgb(MUTED)).text_size(px(12.)).child(tr!(
+                                "唯一候选 {} · 已识别 {}（缓存复用 {}）· 失败 {} · 未开始 {}",
+                                info.total,
+                                info.identified,
+                                info.cached,
+                                info.failed,
+                                info.not_started
+                            )),
+                        )
+                    }
+                },
+            )
             .child(
                 {
-                    let run_label = if running {
-                        tr!("停止识别")
-                    } else if self.page.sample() {
-                        tr!("示例数据不可识别")
-                    } else if root.is_none() {
-                        tr!("仅支持本机磁盘识别")
-                    } else if root.is_some_and(|root| self.recognition_scan_pending(root)) {
-                        tr!("等待磁盘扫描完成")
+                    let info = root.and_then(|root| {
+                        ai.checkpoint
+                            .as_ref()
+                            .filter(|(path, _)| path == root)
+                            .map(|(_, info)| info)
+                    });
+                    let has_continue = info.is_some_and(|info| info.not_started > 0);
+                    let has_retry = info.is_some_and(|info| info.failed > 0);
+                    if running {
+                        let label = tr!("停止识别");
+                        row().gap(px(8.)).child(
+                            self.btn("run-ai", label, cx)
+                                .flex_1()
+                                .h(px(34.))
+                                .bg(rgb(ORANGE))
+                                .text_color(rgb(WHITE))
+                                .child(label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.identify_run(RunMode::New, Reuse::Allowed, cx)
+                                })),
+                        )
+                    } else if !enabled {
+                        let label = if self.page.sample() {
+                            tr!("示例数据不可识别")
+                        } else if root.is_none() {
+                            tr!("仅支持本机磁盘识别")
+                        } else {
+                            tr!("等待磁盘扫描完成")
+                        };
+                        row().gap(px(8.)).child(
+                            self.btn("run-ai", label, cx)
+                                .flex_1()
+                                .h(px(34.))
+                                .bg(rgb(ORANGE))
+                                .text_color(rgb(WHITE))
+                                .opacity(0.45)
+                                .child(label),
+                        )
+                    } else if has_continue {
+                        let continue_label =
+                            tr!("继续未开始项（{}）", info.unwrap().not_started);
+                        let continue_name = continue_label.clone();
+                        let mut row = row().gap(px(8.)).child(
+                            self.btn("continue-ai", continue_label, cx)
+                                .flex_1()
+                                .h(px(34.))
+                                .bg(rgb(ORANGE))
+                                .text_color(rgb(WHITE))
+                                .hover(|s| s.bg(rgb(RUST)))
+                                .child(continue_name)
+                                .tooltip(|w, cx| {
+                                    Tooltip::new(tr!(
+                                        "先恢复有效缓存，仅请求未开始且没有缓存的候选；不重试失败项"
+                                    ))
+                                    .build(w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.identify_run(RunMode::Continue, Reuse::Allowed, cx)
+                                })),
+                        );
+                        if has_retry {
+                            let retry_label =
+                                tr!("重试失败项（{}）", info.unwrap().failed);
+                            let retry_name = retry_label.clone();
+                            row = row.child(
+                                self.btn("retry-ai", retry_label, cx)
+                                    .h(px(34.))
+                                    .px(px(10.))
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .child(retry_name)
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new(tr!(
+                                            "仅重试失败候选，不重复请求已识别项；会发起请求并可能计费"
+                                        ))
+                                        .build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.identify_run(RunMode::RetryFailed, Reuse::Allowed, cx)
+                                    })),
+                            );
+                        }
+                        if self.page.sample() || root.is_none() {
+                            row
+                        } else {
+                            row.child(self.refresh_button(cx))
+                        }
+                    } else if has_retry {
+                        let retry_label = tr!("重试失败项（{}）", info.unwrap().failed);
+                        let retry_name = retry_label.clone();
+                        row().gap(px(8.))
+                            .child(
+                                self.btn("retry-ai", retry_label, cx)
+                                    .flex_1()
+                                    .h(px(34.))
+                                    .bg(rgb(ORANGE))
+                                    .text_color(rgb(WHITE))
+                                    .hover(|s| s.bg(rgb(RUST)))
+                                    .child(retry_name)
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new(tr!(
+                                            "仅重试失败候选，不重复请求已识别项；会发起请求并可能计费"
+                                        ))
+                                        .build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.identify_run(RunMode::RetryFailed, Reuse::Allowed, cx)
+                                    })),
+                            )
+                            .child(self.refresh_button(cx))
                     } else {
-                        tr!("识别用途与建议")
-                    };
-                    row().gap(px(8.)).child(self.btn("run-ai", run_label, cx)
-                        .flex_1()
-                        .h(px(34.))
-                        .bg(rgb(ORANGE))
-                        .text_color(rgb(WHITE))
-                        .hover(|s| s.bg(rgb(RUST)))
-                        .when(!enabled && !running, |s| s.opacity(0.45))
-                        .child(run_label)
-                        .when(enabled || running, |s| {
-                            s.on_click(cx.listener(|this, _, _, cx| this.identify(Reuse::Allowed, cx)))
-                        }))
-                        .when(enabled && !running, |s| {
-                            s.child(self.btn("refresh-ai", tr!("重新识别"), cx)
-                                .h(px(34.)).px(px(10.)).border_1().border_color(rgb(LINE))
-                                .child(tr!("重新识别"))
-                                .tooltip(|w, cx| Tooltip::new(tr!("跳过缓存，重新识别当前磁盘，会消耗 Token")).build(w, cx))
-                                .on_click(cx.listener(|this, _, _, cx| this.identify(Reuse::ForceRefresh, cx))))
-                        })
+                        let run_label = tr!("识别用途与建议");
+                        row().gap(px(8.)).child(self.btn("run-ai", run_label, cx)
+                            .flex_1()
+                            .h(px(34.))
+                            .bg(rgb(ORANGE))
+                            .text_color(rgb(WHITE))
+                            .hover(|s| s.bg(rgb(RUST)))
+                            .child(run_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.identify_run(RunMode::New, Reuse::Allowed, cx)
+                            })))
+                            .child(self.refresh_button(cx))
+                    }
                 },
             )
             .child(

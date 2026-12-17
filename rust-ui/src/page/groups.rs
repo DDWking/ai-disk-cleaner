@@ -13,13 +13,20 @@ pub enum TableRow {
     Entry(usize),
     Child(usize),
     Group(usize),
+    /// Non-interactive visual break before the grouped block. It occupies a
+    /// normal row slot so the uniform list keeps its row height and offsets,
+    /// but it is never a candidate, selection or keyboard stop.
+    MergeDivider,
 }
 impl TableRow {
     pub fn entry(self) -> Option<usize> {
         match self {
             Self::Entry(i) | Self::Child(i) => Some(i),
-            Self::Group(_) => None,
+            Self::Group(_) | Self::MergeDivider => None,
         }
+    }
+    pub fn selectable(self) -> bool {
+        !matches!(self, Self::MergeDivider)
     }
 }
 
@@ -31,6 +38,7 @@ enum Family<'a> {
     Folder(String, &'a Path),
     Fragments(&'a Path, crate::model::Kind),
     CodexGit(&'a Path),
+    History(&'a Path),
 }
 
 const MIB: u64 = 1 << 20;
@@ -125,7 +133,25 @@ fn source(e: &Entry) -> (&Path, Use) {
     (owner, usage)
 }
 
+fn download_anchor(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.contains("download")
+                || lower.ends_with("下载")
+                || matches!(lower.as_str(), "迅雷下载" | "下载目录" | "下载文件")
+        })
+    })
+}
+
 fn family(e: &Entry) -> Option<Family<'_>> {
+    if !e.is_dir
+        && e.advice == Advice::Suggested
+        && crate::model::historical_installer(&e.path, e.modified, e.size)
+        && let Some(anchor) = download_anchor(&e.path)
+    {
+        return Some(Family::History(anchor));
+    }
     let (owner, usage) = source(e);
     if matches!(
         usage,
@@ -268,6 +294,17 @@ pub struct ResultGroup {
     pub latest: Option<SystemTime>,
     pub expanded: bool,
 }
+impl ResultGroup {
+    /// Hover/ARIA action text derived from the current expansion state. The
+    /// view reads this every frame so a held pointer never sees stale text.
+    pub fn toggle_action(&self) -> &'static str {
+        if self.expanded {
+            crate::tr!("收起")
+        } else {
+            crate::tr!("展开")
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -336,6 +373,30 @@ impl Page {
     }
     pub fn group_count(&self) -> usize {
         self.layout.groups.len()
+    }
+    /// Keyboard navigation over real rows, skipping the visual merge divider.
+    pub fn next_row(&self, current: Option<usize>, delta: isize) -> Option<usize> {
+        let len = self.row_count();
+        if len == 0 {
+            return None;
+        }
+        let step = if delta < 0 { -1 } else { 1 };
+        let current = current.map(|i| i.min(len - 1));
+        if current.is_some() && delta == 0 {
+            return current.filter(|&i| self.row_at(i).is_some_and(TableRow::selectable));
+        }
+        let mut pos = match current {
+            Some(i) => i as isize + step,
+            None if delta < 0 => len as isize - 1,
+            None => 0,
+        };
+        while pos >= 0 && pos < len as isize {
+            if self.row_at(pos as usize).is_some_and(TableRow::selectable) {
+                return Some(pos as usize);
+            }
+            pos += step;
+        }
+        current.filter(|&i| self.row_at(i).is_some_and(TableRow::selectable))
     }
     pub fn result_group(&self, id: usize) -> Option<&ResultGroup> {
         self.layout.groups.get(&id)
@@ -457,6 +518,7 @@ impl Page {
         buckets.retain(|(key, advice), members| {
             let usage = match key {
                 Family::Source(_, usage) => *usage,
+                Family::History(_) => return true,
                 Family::Fragments(..) | Family::Folder(..)
                     if members.len() == 1 && self.entries[members[0]].size < MIB =>
                 {
@@ -506,6 +568,7 @@ impl Page {
                 }
                 let context = match &family {
                     Family::Folder(_, scope) | Family::Fragments(scope, _) => location(scope),
+                    Family::History(scope) => location(scope),
                     _ => None,
                 };
                 let aggregate = match family {
@@ -521,12 +584,13 @@ impl Page {
                     copies,
                     matches!(family, Family::CodexGit(_)),
                     matches!(family, Family::Fragments(..)),
+                    matches!(family, Family::History(_)),
                     context,
                     members,
                 ))
             })
             .collect();
-        for (aggregate, copies, git, fragments, context, members) in candidates {
+        for (aggregate, copies, git, fragments, history, context, members) in candidates {
             // The first path, unlike a scan index, is stable if the page has
             // to be reloaded from disk on the way back.
             let id = *members
@@ -538,6 +602,8 @@ impl Page {
                 codex_git: git,
                 purpose: if let Some((_, usage)) = &aggregate {
                     Some(usage.label().into())
+                } else if history {
+                    Some(crate::tr!("历史安装包").into())
                 } else if git || copies {
                     None
                 } else {
@@ -546,6 +612,8 @@ impl Page {
                 context,
                 title: if let Some((title, _)) = aggregate {
                     title
+                } else if history {
+                    crate::tr!("历史安装包").into()
                 } else if git {
                     crate::tr!("Codex Git 临时目录").into()
                 } else if fragments {
@@ -590,13 +658,20 @@ impl Page {
                 .then_with(|| a.title.cmp(&b.title))
                 .then_with(|| self.entries[i].path.cmp(&self.entries[j].path))
         });
-        self.layout.rows.extend(
-            self.visible
-                .iter()
-                .copied()
-                .filter(|i| !grouped.contains(i))
-                .map(TableRow::Entry),
-        );
+        let loose: Vec<_> = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|i| !grouped.contains(i))
+            .collect();
+        if !loose.is_empty() {
+            self.layout
+                .rows
+                .extend(loose.into_iter().map(TableRow::Entry));
+            // Both regions are present: mark the intentional restart of the
+            // sort before the grouped block.
+            self.layout.rows.push(TableRow::MergeDivider);
+        }
         for id in headers {
             let group = &groups[&id];
             self.layout.rows.push(TableRow::Group(id));
@@ -665,7 +740,7 @@ mod tests {
     }
     #[test]
     fn singles_precede_groups_in_both_directions_and_children_follow_their_header() {
-        use TableRow::{Child, Entry, Group};
+        use TableRow::{Child, Entry, Group, MergeDivider};
         let mut page = example();
         for (name, size) in [("Editor", 10240 * MIB), ("Player", 80 * MIB)] {
             let mut item = page.entries[1].clone();
@@ -676,13 +751,19 @@ mod tests {
         }
         page.ordered_by = None;
         page.rebuild();
-        assert_eq!(page.layout.rows, [Entry(5), Entry(6), Group(1), Group(4)]);
-        assert!(page.toggle_group(2));
+        assert_eq!(
+            page.layout.rows,
+            [Entry(5), Entry(6), MergeDivider, Group(1), Group(4)]
+        );
+        assert_eq!(page.result_group(1).unwrap().toggle_action(), "展开");
+        assert!(page.toggle_group(3));
+        assert_eq!(page.result_group(1).unwrap().toggle_action(), "收起");
         assert_eq!(
             page.layout.rows,
             [
                 Entry(5),
                 Entry(6),
+                MergeDivider,
                 Group(1),
                 Child(2),
                 Child(1),
@@ -697,6 +778,7 @@ mod tests {
             [
                 Entry(6),
                 Entry(5),
+                MergeDivider,
                 Group(4),
                 Group(1),
                 Child(3),
@@ -704,6 +786,62 @@ mod tests {
                 Child(2)
             ]
         );
+        assert!(page.toggle_group(4));
+        assert_eq!(page.result_group(1).unwrap().toggle_action(), "展开");
+        assert_eq!(
+            page.layout.rows,
+            [Entry(6), Entry(5), MergeDivider, Group(4), Group(1)]
+        );
+    }
+    #[test]
+    fn merge_divider_appears_only_for_mixed_results_and_never_shifts_keyboard_entries() {
+        use TableRow::{Child, Entry, Group, MergeDivider};
+        let mut page = example();
+        page.ascending = true;
+        page.rebuild();
+        // Only groups are visible here: no loose/group boundary is inserted.
+        assert_eq!(page.layout.rows, [Group(4), Group(1)]);
+        assert!(!page.layout.rows.contains(&MergeDivider));
+        for (name, size) in [("Editor", 10240 * MIB), ("Player", 80 * MIB)] {
+            let mut item = page.entries[1].clone();
+            item.name = name.into();
+            item.path = page.entries[0].path.join(name);
+            item.size = size;
+            page.entries.push(item);
+        }
+        page.ordered_by = None;
+        page.rebuild();
+        assert_eq!(
+            page.layout.rows,
+            [Entry(6), Entry(5), MergeDivider, Group(4), Group(1)]
+        );
+        // Keyboard navigation never lands on the divider and never moves an
+        // entry index when crossing the boundary.
+        assert_eq!(page.next_row(None, 1), Some(0));
+        assert_eq!(page.next_row(Some(0), 1), Some(1));
+        assert_eq!(page.next_row(Some(1), 1), Some(3));
+        assert_eq!(page.next_row(Some(3), -1), Some(1));
+        assert_eq!(page.next_row(Some(0), -1), Some(0));
+        assert_eq!(page.next_row(Some(4), 1), Some(4));
+        assert_eq!(page.row_at(2), Some(MergeDivider));
+        assert_eq!(page.row_at(2).and_then(TableRow::entry), None);
+        assert!(!page.toggle_group(2));
+        assert!(page.toggle_group(4));
+        assert_eq!(page.row_at(5), Some(Child(3)));
+        assert_eq!(page.next_row(Some(4), 1), Some(5));
+        // Search removes the grouped block and its boundary together.
+        page.query = "GPUCache".into();
+        page.rebuild();
+        assert!(!page.layout.rows.contains(&MergeDivider));
+        assert_eq!(page.row_count(), 3);
+        page.query.clear();
+        page.filter = Filter::All;
+        page.ordered_by = None;
+        page.rebuild();
+        // A single region (loose entries only) has no extra divider either.
+        assert_eq!(page.group_count(), 0);
+        assert!(!page.layout.rows.contains(&MergeDivider));
+        assert_eq!(page.row_count(), page.visible.len());
     }
     #[test]
     fn collapsed_group_preserves_real_candidates_and_selection_through_search_and_sort() {
@@ -1006,23 +1144,29 @@ mod tests {
         .collect();
         page.apply(Update::Listed(rows));
         page.apply(Update::Done);
+        // UI grouping tests use a synthetic Clean set; classification of
+        // Codex temp repositories is covered by the rules tests.
+        for entry in &mut page.entries {
+            entry.advice = Advice::Clean;
+        }
         page
     }
     #[test]
     fn codex_git_in_all_preserves_actual_rows_and_reveals_the_target_after_folding() {
         let mut page = temp_page("Q:/workspace/.codex/.tmp");
         assert_eq!(page.visible, [3, 1, 0, 2, 4]);
-        assert_eq!(page.row_count(), 3);
-        assert_eq!(page.row_at(2), Some(TableRow::Group(0)));
+        assert_eq!(page.row_count(), 4);
+        assert_eq!(page.row_at(2), Some(TableRow::MergeDivider));
+        assert_eq!(page.row_at(3), Some(TableRow::Group(0)));
         assert_eq!(page.result_group(0).unwrap().bytes, 60);
         assert_eq!(page.totals[&Filter::All], 96);
         assert_eq!(page.reveal_row(0), Some(0));
         assert_eq!(page.reveal_row(4), Some(1));
-        assert_eq!(page.row_count(), 3);
-        assert_eq!(page.reveal_row(3), Some(5));
-        assert_eq!(page.row_at(5), Some(TableRow::Child(2)));
-        assert_eq!(page.reveal_row(1), Some(3));
-        assert_eq!(page.row_at(3), Some(TableRow::Child(1)));
+        assert_eq!(page.row_count(), 4);
+        assert_eq!(page.reveal_row(3), Some(6));
+        assert_eq!(page.row_at(6), Some(TableRow::Child(2)));
+        assert_eq!(page.reveal_row(1), Some(4));
+        assert_eq!(page.row_at(4), Some(TableRow::Child(1)));
         assert_eq!(page.reveal_row(4), Some(1));
         page.query = "27EFJQ".into();
         page.rebuild();
@@ -1036,13 +1180,13 @@ mod tests {
         page.filter = Filter::All;
         page.rebuild();
         assert_eq!(page.result_group(0).unwrap().members, [0, 2]);
-        assert_eq!(page.row_count(), 6);
+        assert_eq!(page.row_count(), 7);
         assert!(page.layout.rows.contains(&TableRow::Entry(1)));
     }
     #[test]
     fn restore_view_after_revisit_or_eviction_uses_paths_not_old_indices() {
         let mut page = temp_page("Q:/workspace/.codex/.tmp");
-        assert!(page.toggle_group(2));
+        assert!(page.toggle_group(3));
         page.filter = Filter::Advice(Advice::Clean);
         page.sort = Sort::Name;
         page.ascending = true;
@@ -1057,6 +1201,10 @@ mod tests {
         restored.restore_view(original);
         restored.apply(Update::Listed(rows));
         restored.apply(Update::Done);
+        for entry in &mut restored.entries {
+            entry.advice = Advice::Clean;
+        }
+        restored.rebuild();
         assert_eq!(restored.filter, Filter::Advice(Advice::Clean));
         assert_eq!(restored.sort, Sort::Name);
         assert!(restored.ascending);

@@ -15,13 +15,45 @@ use std::{
 
 mod indexed;
 
-pub(super) use indexed::{candidates, indexed_sample, unexplored};
+pub(super) use indexed::{
+    candidates, indexed_sample, indexed_sample_display, legacy_card, unexplored,
+};
 
 const SAMPLE_LIMIT: usize = 128;
 const DIR_LIMIT: usize = 5;
 const TYPE_LIMIT: usize = 8;
 
 pub(super) struct Privacy(Vec<String>);
+
+fn strip_numeric_ids(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let close = match c {
+            '(' => Some(')'),
+            '（' => Some('）'),
+            '[' => Some(']'),
+            '【' => Some('】'),
+            _ => None,
+        };
+        if let Some(close) = close
+            && let Some(end) = chars[i + 1..].iter().position(|&x| x == close)
+        {
+            let inside: String = chars[i + 1..i + 1 + end].iter().collect();
+            let trimmed = inside.trim();
+            if trimmed.len() >= 6 && trimmed.chars().all(|d| d.is_ascii_digit()) {
+                i += end + 2;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    // Remove only the whitespace exposed by a stripped suffix; keep the rest.
+    out.trim().to_owned()
+}
 
 impl Privacy {
     pub(super) fn new(key: &str) -> Self {
@@ -88,7 +120,16 @@ impl Privacy {
             })
     }
 
-    fn name(&self, path: &Path) -> Option<String> {
+    fn valid_name(&self, name: &str) -> bool {
+        !name.is_empty()
+            && name.chars().count() <= 40
+            && name.chars().all(|c| allowed(c) || " ._-()（）".contains(c))
+            && self.safe(name)
+    }
+
+    // Profile and name validation from the previous release, used only to
+    // find and reuse valid old cache records under their legacy fingerprint.
+    pub(super) fn legacy_name(&self, path: &Path) -> Option<String> {
         let name = path.file_name()?.to_str()?.trim();
         if name.is_empty()
             || name.chars().count() > 40
@@ -97,8 +138,6 @@ impl Privacy {
         {
             return None;
         }
-        // Also hide other Windows profiles, even if their names differ from
-        // the account running this process.
         for ancestor in path.ancestors() {
             if ancestor
                 .parent()
@@ -111,6 +150,37 @@ impl Privacy {
             }
         }
         Some(name.into())
+    }
+
+    pub(super) fn name(&self, path: &Path) -> Option<String> {
+        let raw = path.file_name()?.to_str()?.trim();
+        let clean = if self.valid_name(raw) {
+            raw.to_owned()
+        } else {
+            // Store IDs such as WeGame's "(2001715)" are stripped before the
+            // existing privacy checks; phone numbers and other digits remain
+            // rejected because only a parenthesized/bracketed >=6-digit ID is
+            // removable. Revalidate the remainder with the exact same rules.
+            let stripped = strip_numeric_ids(raw);
+            if stripped == raw || !self.valid_name(&stripped) {
+                return None;
+            }
+            stripped
+        };
+        // Also hide other Windows profiles, even if their names differ from
+        // the account running this process.
+        for ancestor in path.ancestors() {
+            if ancestor
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|s| s.eq_ignore_ascii_case("users"))
+                && let Some(profile) = ancestor.file_name().and_then(|s| s.to_str())
+                && clean.to_lowercase().contains(&profile.to_lowercase())
+            {
+                return None;
+            }
+        }
+        Some(clean)
     }
 
     pub(super) fn purpose(&self, text: &str) -> bool {

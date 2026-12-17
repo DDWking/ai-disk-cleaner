@@ -35,7 +35,7 @@ pub(crate) fn plugin_tree(path: &Path) -> bool {
             .to_ascii_lowercase()
             .as_str()
         {
-            ".codex" | ".claude" => is_plugins || is_skills,
+            ".codex" | ".claude" | ".qclaw" | ".openclaw" => is_plugins || is_skills,
             ".agents" => is_skills,
             ".vscode" | ".vscode-insiders" | ".cursor" | ".windsurf" | ".vscode-server" => {
                 is_extensions
@@ -50,6 +50,459 @@ pub(crate) fn download_marker(ext: &str) -> bool {
         ext,
         "crdownload" | "qkdownloading" | "part" | "bc!" | "aria2" | "xltd"
     )
+}
+
+fn download_context(path: &str) -> bool {
+    path.split('\\').any(|part| {
+        let part = part.trim();
+        part == "downloads"
+            || part == "download"
+            || part == "downloaded files"
+            || part.contains("download")
+            || part == "迅雷下载"
+            || part == "下载目录"
+            || part == "下载文件"
+            || part.ends_with("下载")
+    })
+}
+
+fn old_enough(modified: Option<SystemTime>, days: u64) -> bool {
+    modified
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= Duration::from_secs(days * 86_400))
+}
+
+/// Downloads often contain old installers and archives that must stay
+/// separate from application components. Only old, reasonably large files in
+/// a download area are surfaced, and only for manual review (never Clean).
+pub(crate) fn historical_installer(path: &Path, modified: Option<SystemTime>, size: u64) -> bool {
+    if size < 8 * MIB || !old_enough(modified, 90) {
+        return false;
+    }
+    let lower = key(path);
+    if !download_context(&lower) {
+        return false;
+    }
+    let name = lower.rsplit('\\').next().unwrap_or_default();
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    matches!(
+        ext,
+        "exe"
+            | "msi"
+            | "msix"
+            | "msixbundle"
+            | "appx"
+            | "appxbundle"
+            | "apk"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "tar"
+            | "gz"
+            | "xz"
+            | "tgz"
+            | "iso"
+            | "img"
+            | "wim"
+            | "esd"
+            | "cab"
+    )
+}
+
+fn has_segment(path: &str, names: &[&str]) -> bool {
+    path.split('\\').any(|part| names.contains(&part))
+}
+
+fn browser_profile(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('\\').collect();
+    parts.windows(3).any(|w| {
+        matches!(
+            (w[0], w[1], w[2]),
+            ("google", "chrome", "user data")
+                | ("microsoft", "edge", "user data")
+                | ("bravesoftware", "brave-browser", "user data")
+                | (_, "arc", "user data")
+        )
+    }) || parts.windows(2).any(|w| w == ["mozilla", "firefox"])
+}
+
+fn codex_temp_git(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('\\').collect();
+    let tmp = parts.iter().position(|p| *p == ".tmp");
+    let codex = parts.iter().position(|p| *p == ".codex");
+    let (Some(codex), Some(tmp)) = (codex, tmp) else {
+        return false;
+    };
+    if codex >= tmp {
+        return false;
+    }
+    parts.get(tmp + 1).is_some_and(|p| {
+        p.strip_prefix("git-").is_some_and(|suffix| {
+            suffix.len() == 6
+                && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !suffix.bytes().all(|b| b.is_ascii_lowercase())
+        })
+    })
+}
+
+fn early_protection(path: &str, dir: bool, ext: &str) -> Option<ResultRow> {
+    // Codex session archives, temporary plugin checkouts and marketplace
+    // state are user/assistant state, not generic temporary files.
+    if has_segment(path, &[".codex"]) {
+        let parts: Vec<&str> = path.split('\\').collect();
+        if let Some(at) = parts.iter().position(|p| *p == ".codex") {
+            let rest = &parts[at + 1..];
+            if rest
+                .first()
+                .is_some_and(|p| matches!(*p, "archived_sessions" | "history" | "memories"))
+            {
+                return Some((
+                    Kind::Dev,
+                    Advice::Protected,
+                    tr!("Codex 归档会话或助手状态，删除可能丢失工作记录。"),
+                ));
+            }
+            if rest.contains(&".tmp") {
+                if codex_temp_git(path) {
+                    return Some((
+                        Kind::Dev,
+                        Advice::Review,
+                        tr!("Codex 临时 Git 仓库，可能包含尚未合并的改动，请先核对。"),
+                    ));
+                }
+                if has_segment(
+                    path,
+                    &[
+                        "plugins",
+                        "bundled-marketplaces",
+                        "marketplaces",
+                        "codex-plus-plugin-market",
+                        ".agents",
+                    ],
+                ) || path.contains("staging-")
+                {
+                    return Some((
+                        Kind::Dev,
+                        Advice::Protected,
+                        tr!("Codex 临时插件或插件市场状态，删除可能影响插件和技能使用。"),
+                    ));
+                }
+                return Some((
+                    Kind::Dev,
+                    Advice::Review,
+                    tr!("Codex 临时目录，可能混有插件、市场状态或临时仓库，请进入后单独核对。"),
+                ));
+            }
+            if rest.first().is_some_and(|p| *p == "cache") {
+                return Some((
+                    Kind::Dev,
+                    Advice::Review,
+                    tr!("Codex 缓存可能保存会话索引或助手状态，请确认无需保留后再清理。"),
+                ));
+            }
+        }
+    }
+    // QClaw keeps skills, memory, tasks and updater staging under its own
+    // directories. Only suffix names below the app anchor are considered so
+    // an unrelated parent such as Temp/Projects cannot change the decision.
+    let parts: Vec<&str> = path.split('\\').collect();
+    if let Some(at) = parts
+        .iter()
+        .position(|p| matches!(*p, ".qclaw" | "openclaw" | "qclaw"))
+    {
+        let suffix = &parts[at + 1..];
+        if suffix.contains(&"ollama-runtime-staging") {
+            return Some((
+                Kind::Dev,
+                Advice::Protected,
+                tr!("QClaw 本地运行时暂存包，可能是离线运行所需的唯一副本，请先在应用内核对。"),
+            ));
+        }
+        if suffix.is_empty()
+            || suffix
+                .first()
+                .is_some_and(|p| matches!(*p, "skills" | "plugins" | "memory" | "tasks" | "config"))
+        {
+            return Some((
+                Kind::Dev,
+                Advice::Protected,
+                tr!("QClaw 技能、配置、记忆或任务数据，请通过 QClaw 自身管理。"),
+            ));
+        }
+        if suffix
+            .first()
+            .is_some_and(|p| matches!(*p, "cache" | "caches" | "logs" | "log" | "temp" | "tmp"))
+        {
+            // Explicit cache/log subfolders stay independently classified.
+        } else {
+            return Some((
+                Kind::Dev,
+                Advice::Protected,
+                tr!("QClaw 应用数据或运行组件，删除可能影响技能和任务。"),
+            ));
+        }
+    }
+    // Antigravity keeps assistant sessions/state mixed with Chromium caches.
+    let antigravity = parts.iter().position(|p| {
+        matches!(*p, "antigravity" | "antigravity-cli" | "antigravity-ide")
+            || p.starts_with("antigravity")
+    });
+    if let Some(at) = antigravity
+        && (parts.contains(&".gemini") || parts.contains(&"appdata"))
+    {
+        let suffix = &parts[at + 1..];
+        if suffix.iter().any(|p| {
+            matches!(
+                *p,
+                "gpucache" | "code cache" | "shadercache" | "dawncache" | "grshadercache"
+            )
+        }) {
+            return Some((
+                Kind::Other,
+                Advice::Clean,
+                tr!("Chromium 图形或代码缓存。关闭应用后可清理，下次启动会重新生成。"),
+            ));
+        }
+        if suffix
+            .iter()
+            .any(|p| matches!(*p, "cache" | "caches" | "temp" | "tmp" | "logs" | "log"))
+        {
+            return Some((
+                Kind::Dev,
+                Advice::Review,
+                tr!("Antigravity 缓存或临时目录可能混有助手会话和登录状态，请先在应用内核对。"),
+            ));
+        }
+        return Some((
+            Kind::Dev,
+            Advice::Protected,
+            tr!("Antigravity 助手会话、配置或登录状态，请保留并使用应用内管理。"),
+        ));
+    }
+    // WeChat account cache/temp is mixed with account state; only explicitly
+    // separated chat attachments remain protected by the path signature.
+    if let Some(at) = parts.iter().position(|p| *p == "xwechat_files") {
+        let suffix = &parts[at + 1..];
+        if suffix
+            .iter()
+            .any(|p| matches!(*p, "cache" | "caches" | "temp" | "tmp" | "log" | "logs"))
+        {
+            return Some((
+                Kind::Other,
+                Advice::Review,
+                tr!("微信账号目录中的缓存或临时项可能混有账号状态，请先退出微信并核对内容。"),
+            ));
+        }
+        // The account folder itself is mixed user data, not a cleanup target.
+        if suffix.len() == 1 {
+            return Some((
+                Kind::Other,
+                Advice::Protected,
+                tr!("微信账号目录包含聊天记录、附件和缓存，请进入后单独核对缓存。"),
+            ));
+        }
+    }
+    // Jianying installed apps and user projects are protected, while known
+    // regenerable Chromium/CEF caches can still be handled independently.
+    if let Some(at) = parts
+        .iter()
+        .position(|p| p.contains("jianyingpro") || p.contains("jianyinghubmcp"))
+    {
+        let suffix = &parts[at + 1..];
+        if parts[at].contains("jianyinghubmcp") {
+            return Some((
+                Kind::Apps,
+                Advice::Protected,
+                tr!("剪映 MCP 运行时组件，单独删除可能影响连接功能。"),
+            ));
+        }
+        if suffix.contains(&"apps") {
+            return Some((
+                Kind::Apps,
+                Advice::Protected,
+                tr!("剪映安装组件，请通过应用自身升级或卸载。"),
+            ));
+        }
+        if suffix.iter().any(|p| *p == "projects" || *p == "drafts") {
+            return Some((
+                Kind::Media,
+                Advice::Protected,
+                tr!("剪映工程或草稿可能包含唯一素材和编辑记录，请先备份。"),
+            ));
+        }
+        if suffix.is_empty() {
+            return Some((
+                Kind::Apps,
+                Advice::Protected,
+                tr!("剪映应用目录可能包含安装组件、工程和用户数据，请通过应用自身管理。"),
+            ));
+        }
+        if suffix.len() == 1 && suffix[0] == "user data" {
+            return Some((
+                Kind::Media,
+                Advice::Protected,
+                tr!("剪映用户数据混合工程、配置和缓存，不能整夹删除。请进入后单独核对缓存。"),
+            ));
+        }
+        if suffix.first().is_some_and(|p| *p == "user data") {
+            let inside = &suffix[1..];
+            if !inside.iter().any(|p| {
+                matches!(
+                    *p,
+                    "cache"
+                        | "caches"
+                        | "code cache"
+                        | "gpucache"
+                        | "shadercache"
+                        | "temp"
+                        | "tmp"
+                        | "logs"
+                        | "cef"
+                )
+            }) {
+                return Some((
+                    Kind::Media,
+                    Advice::Review,
+                    tr!("剪映用户数据可能包含工程配置或素材，请先在剪映中核对。"),
+                ));
+            }
+        } else if !suffix
+            .iter()
+            .any(|p| matches!(*p, "cef" | "cache" | "caches" | "code cache" | "gpucache"))
+            && !suffix.is_empty()
+        {
+            return Some((
+                Kind::Apps,
+                Advice::Protected,
+                tr!("剪映应用目录可能包含安装组件、工程和用户数据，请通过应用自身管理。"),
+            ));
+        }
+    }
+    // Android SDK system images are installed emulator components.
+    if path.contains("android\\sdk\\system-images")
+        || path.contains("android\\sdk\\emulator")
+        || path.contains("android\\sdk\\platforms")
+    {
+        return Some((
+            Kind::Dev,
+            Advice::Protected,
+            tr!("Android SDK 或模拟器组件镜像，请通过 SDK Manager 管理。"),
+        ));
+    }
+    // Adobe media caches are regenerable, but only in Adobe's own cache
+    // locations; installation and project files remain protected/review.
+    if path.contains("adobe\\") && has_segment(path, &["media cache", "media cache files"]) {
+        return Some((
+            Kind::Media,
+            Advice::Clean,
+            tr!("Adobe 媒体缓存，关闭 Premiere/After Effects 等程序后可清理，下次会重新生成。"),
+        ));
+    }
+    // Vulkan and shader caches are real regenerable GPU caches only under
+    // vendor/system cache locations, not arbitrary folders with short names.
+    let gpu_owner = has_segment(path, &["amd", "nvidia", "intel"])
+        || path.ends_with("\\d3dscache")
+        || path.contains("\\microsoft\\directx shader cache");
+    if gpu_owner
+        && has_segment(
+            path,
+            &[
+                "dxcache",
+                "dxcache2",
+                "glcache",
+                "vkcache",
+                "vk_cache",
+                "vulkan",
+                "vulkan cache",
+                "shadercache",
+                "shader cache",
+                "d3dscache",
+                "directx shader cache",
+                "dawncache",
+                "graphitecache",
+                "grshadercache",
+            ],
+        )
+    {
+        return Some((
+            Kind::Dev,
+            Advice::Clean,
+            tr!("显卡驱动或着色器编译缓存。退出相关程序后可清理，下次运行可能需要重新编译。"),
+        ));
+    }
+    if has_segment(
+        path,
+        &["grshadercache", "dawngraphitecache", "dawnwebgpucache"],
+    ) {
+        return Some((
+            Kind::Other,
+            Advice::Clean,
+            tr!("Chromium 图形或着色器缓存。关闭应用后可清理，下次启动会重新生成。"),
+        ));
+    }
+    // Browser offline/session/login state must not be swept into web cache.
+    if browser_profile(path) {
+        let profile = parts
+            .iter()
+            .position(|p| *p == "user data" || *p == "firefox")
+            .map_or(&parts[..], |at| &parts[at + 1..]);
+        if profile.iter().any(|p| {
+            matches!(
+                *p,
+                "cookies" | "login data" | "web data" | "local state" | "preferences" | "logins"
+            )
+        }) {
+            return Some((
+                Kind::Other,
+                Advice::Protected,
+                tr!("浏览器登录、Cookie 或配置状态，请保留或通过浏览器自身清理。"),
+            ));
+        }
+        if profile.iter().any(|p| {
+            matches!(
+                *p,
+                "offlinecache"
+                    | "service worker"
+                    | "cachestorage"
+                    | "indexdb"
+                    | "indexeddb"
+                    | "local storage"
+                    | "session storage"
+                    | "sessionstorage"
+            )
+        }) {
+            return Some((
+                Kind::Other,
+                Advice::Review,
+                tr!(
+                    "浏览器离线内容、站点数据或登录状态，不能一概当作网页缓存，请先在浏览器内核对。"
+                ),
+            ));
+        }
+    }
+    // Game saves are identified structurally from save files/folders rather
+    // than from the short name "存档" alone.
+    if matches!(ext, "sav" | "save" | "srm" | "dsv" | "sl2")
+        && (path.contains("存档")
+            || has_segment(
+                path,
+                &["saves", "savegames", "saved games", "game", "steam", "游戏"],
+            ))
+    {
+        return Some((
+            Kind::Games,
+            Advice::Protected,
+            tr!("游戏存档或玩家资料。请先通过游戏内备份或云同步核对进度。"),
+        ));
+    }
+    if dir && has_segment(path, &["saved games", "savegames"]) {
+        return Some((
+            Kind::Games,
+            Advice::Protected,
+            tr!("游戏存档或玩家资料。请先通过游戏内备份或云同步核对进度。"),
+        ));
+    }
+    None
 }
 
 // Match complete components. A path like `npm-cache-old` is not an npm cache.
@@ -518,6 +971,25 @@ pub(super) fn evaluate(
             )
         };
     }
+    if let Some(row) = early_protection(&path, dir, ext) {
+        // Regenerable cache shortcuts must not bypass the completeness gate:
+        // an unmeasured or empty folder is always shown for review.
+        if row.1 == Advice::Clean
+            && let Some((size, complete)) = measured
+            && (!complete || size == 0)
+        {
+            return (
+                row.0,
+                Advice::Review,
+                if !complete {
+                    tr!("容量尚未完整统计，请等待扫描结束或检查跳过的项目。")
+                } else {
+                    tr!("未统计到可释放的空间。零字节不代表目录内没有文件。")
+                },
+            );
+        }
+        return row;
+    }
     let kind = hit.map_or(kind, |hit| hit.0);
     if let Some((size, complete)) = measured {
         if !complete {
@@ -618,6 +1090,64 @@ pub(super) fn evaluate(
         return (kind, result.0, result.1);
     }
     let large = |mb: u64| size.is_none_or(|n| n >= mb * MIB);
+    if historical_installer(original, modified, size.unwrap_or_default()) {
+        return (
+            Kind::Installers,
+            Advice::Suggested,
+            tr!(
+                "下载区域中至少 90 天未修改的安装包或归档。仅建议人工复查，请确认无需离线安装或保留后再处理。"
+            ),
+        );
+    }
+    // Ordinary standalone executables and libraries stay hidden by the
+    // browser and protected if reached another way. Historical download
+    // installers were handled above.
+    if matches!(ext, "exe" | "dll" | "sys") {
+        return super::component();
+    }
+    if matches!(ext, "db" | "sqlite" | "sqlite3" | "mdb" | "accdb") {
+        if has_segment(
+            &path,
+            &[
+                "appdata",
+                "programdata",
+                "database",
+                "databases",
+                "storage",
+                "knowledgebase",
+            ],
+        ) {
+            return (
+                Kind::Apps,
+                Advice::Protected,
+                tr!("应用或知识库数据库，删除可能丢失用户数据。请通过所属软件备份或管理。"),
+            );
+        }
+        return (
+            Kind::Apps,
+            Advice::Review,
+            tr!("可能是应用或项目数据库，请先核对备份和所属程序。"),
+        );
+    }
+    if matches!(ext, "sav" | "save" | "srm" | "dsv" | "sl2") {
+        if path.contains("存档")
+            || has_segment(
+                &path,
+                &["saves", "savegames", "saved games", "game", "steam", "游戏"],
+            )
+        {
+            return (
+                Kind::Games,
+                Advice::Protected,
+                tr!("游戏存档或玩家资料。请先通过游戏内备份或云同步核对进度。"),
+            );
+        }
+        return (
+            Kind::Games,
+            Advice::Review,
+            tr!("可能是游戏或应用存档，请先核对备份。"),
+        );
+    }
     let (advice, reason) = match ext {
         "prproj" | "aep" | "psd" | "cr2" | "nef" | "raw" => (
             Advice::Review,
@@ -627,14 +1157,22 @@ pub(super) fn evaluate(
             Advice::Review,
             tr!("游戏资源文件可能与其他组件一起使用，请通过游戏平台管理。"),
         ),
-        "gguf" | "safetensors" | "onnx" => (
+        "gguf" | "safetensors" | "onnx" | "pt" | "pth" | "ckpt" | "tflite" => (
             Advice::Review,
             tr!("本地模型权重，删除后可能需要重新下载或训练。"),
         ),
-        "vhdx" | "vmdk" | "vdi" => (
+        "vhdx" | "vhd" | "vmdk" | "vdi" | "qcow2" | "vmx" | "vmsd" | "vmsn" => (
             Advice::Review,
             tr!("虚拟磁盘可能包含完整系统和个人文件，请先核对备份。"),
         ),
+        _ if ext == "img"
+            && has_segment(&path, &["system-images", "sdk", "android", "emulator"]) =>
+        {
+            (
+                Advice::Protected,
+                tr!("Android SDK 或模拟器系统镜像，请通过 SDK Manager 管理。"),
+            )
+        }
         "tmp" | "temp" | "dmp" if old(1) => (
             Advice::Clean,
             tr!("临时文件或故障转储已超过一天未修改。请确认程序已退出、无需继续诊断。"),
@@ -776,7 +1314,7 @@ mod tests {
             (r"D:\Projects\go\pkg\models", Advice::Review),
             (r"D:\Documents\traefik\cache", Advice::Suggested),
             (r"D:\AppData\Roaming\npm\go-build", Advice::Protected),
-            (r"D:\XWECHAT_files\profile\cache", Advice::Clean),
+            (r"D:\XWECHAT_files\profile\cache", Advice::Review),
             (r"D:\XWeChat_files\profile\msg\cache", Advice::Protected),
             (r"D:\.codex\logs", Advice::Clean),
             (r"D:\.codex\worktrees\src\node_modules", Advice::Protected),
@@ -798,10 +1336,20 @@ mod tests {
     fn incomplete_or_zero_byte_cache_cannot_be_recommended() {
         for measurement in [(0, true), (MIB, false)] {
             let source = Some(measurement);
-            assert_eq!(
-                evaluate(Path::new(r"D:\uv\cache"), true, None, source).1,
-                Advice::Review
-            );
+            for path in [
+                r"D:\uv\cache",
+                r"D:\Adobe\Common\Media Cache Files",
+                r"D:\AMD\VkCache",
+                r"D:\AppData\Local\Antigravity\GPUCache",
+                r"D:\AppData\Local\NVIDIA\DXCache",
+                r"D:\AppData\Local\D3DSCache",
+            ] {
+                assert_eq!(
+                    evaluate(Path::new(path), true, None, source).1,
+                    Advice::Review,
+                    "{path}"
+                );
+            }
             assert_eq!(
                 evaluate(Path::new(r"D:\Windows\uv\cache"), true, None, source).1,
                 Advice::Protected
@@ -857,9 +1405,12 @@ mod tests {
                 "{name}"
             );
         }
+        assert_eq!(
+            evaluate(Path::new(r"D:\.codex\cache"), true, None, None).1,
+            Advice::Review
+        );
         for name in [
             r"D:\.codex\plugins-old\cache",
-            r"D:\.codex\cache",
             r"D:\.claude\logs",
             r"D:\plugins\GPUCache",
             r"D:\.vscode\extensions-old\GPUCache",
@@ -906,8 +1457,12 @@ mod tests {
             };
             assert_eq!(review(days, mb * MIB), Advice::Suggested, "{name}");
             assert_eq!(review(days - 1, mb * MIB), Advice::Review, "{name}");
-            // 低于专项大小阈值时，若仍满足通用旧文件规则（≥180 天且 ≥100 MB）则归建议整理。
-            let fallback = if days >= 180 && mb * MIB > 100 * MIB {
+            // Download-area archives/installers at least 90 days old and 8 MiB
+            // are surfaced for manual review as historical installers; other
+            // types still need the general >=180-day/100-MiB rule.
+            let historical =
+                matches!(name, "backup.rar" | "install.iso") && days >= 90 && mb * MIB > 8 * MIB;
+            let fallback = if historical || (days >= 180 && mb * MIB > 100 * MIB) {
                 Advice::Suggested
             } else {
                 Advice::Review

@@ -167,7 +167,10 @@ impl FileProbes {
                     continue;
                 }
                 let path = item.path();
-                if model::hidden_file(&path) {
+                let modified = meta.modified().ok();
+                if model::hidden_file(&path)
+                    && !model::historical_installer(&path, modified, meta.len())
+                {
                     continue;
                 }
                 let mut entry = Entry {
@@ -176,7 +179,7 @@ impl FileProbes {
                     is_dir: false,
                     size: meta.len(),
                     complete: true,
-                    modified: meta.modified().ok(),
+                    modified,
                     kind: Kind::Other,
                     advice: Advice::Review,
                 };

@@ -8,7 +8,7 @@ use std::{
 
 #[path = "rules.rs"]
 mod rules;
-pub(crate) use rules::{download_marker, plugin_tree};
+pub(crate) use rules::{download_marker, historical_installer, plugin_tree};
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -324,6 +324,11 @@ pub(crate) fn python_app(path: &Path) -> Option<&str> {
 pub fn classify(path: &Path, is_dir: bool, modified: Option<SystemTime>) -> (Kind, Advice) {
     let (kind, advice, _) = rules::evaluate(path, is_dir, modified, None);
     (kind, advice)
+}
+
+/// Same path rules as `classify`, plus the localized reason for the UI/preflight.
+pub(crate) fn classify_detail(path: &Path, is_dir: bool) -> (Kind, Advice, &'static str) {
+    rules::evaluate(path, is_dir, None, None)
 }
 
 pub(crate) fn component() -> (Kind, Advice, &'static str) {
