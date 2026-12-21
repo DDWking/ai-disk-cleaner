@@ -5,8 +5,8 @@
 //!   followed by verified uninstall residue (with personal/unknown items auto-held as safety exceptions),
 //!   then version-matched old installers, group-compared duplicate files (explicit pick, >=1 copy locked),
 //!   and finally AI-analyzed large folders (default untouched, user decides).
-//! - Global pending plan starts empty (0 items, 0 B), never pre-selects, never lets safety exceptions
-//!   enter the plan, never double-counts across navigation/tab switches, and executes offline simulation only.
+//! Never touches the real filesystem; all cleanup plans start empty (0 items, 0 B).
+#![allow(dead_code)]
 use std::{cmp::Reverse, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1195,6 +1195,8 @@ pub struct DemoState {
     /// Single source of truth for items currently inside the global pending cleanup plan.
     /// Indexed by `[raw_batch][item_idx]`. Starts ALL false; never double-counts.
     pub in_plan: Vec<Vec<bool>>,
+    /// Per-item ring consumption state (`ring_resolved[raw_batch][item_idx] = true` once decided on the dial ring).
+    pub ring_resolved: Vec<Vec<bool>>,
     /// Decision status per display slot.
     pub batch_decision: Vec<BatchDecision>,
     pub modal: ModalView,
@@ -1226,6 +1228,10 @@ impl DemoState {
             .iter()
             .map(|b| vec![false; b.items.len()])
             .collect();
+        let ring_resolved: Vec<Vec<bool>> = BATCHES_RAW
+            .iter()
+            .map(|b| vec![false; b.items.len()])
+            .collect();
         let focused_item = batch_order
             .iter()
             .map(|&raw_b| {
@@ -1252,6 +1258,7 @@ impl DemoState {
             user_kept,
             explicit_selected,
             in_plan,
+            ring_resolved,
             batch_decision: vec![BatchDecision::Pending; n],
             modal: ModalView::None,
             clean_started: None,
@@ -1611,6 +1618,181 @@ impl DemoState {
         Some(next)
     }
 
+    /// Item indices represented as physical sectors on the AI Batch Dial Ring for `slot`.
+    /// For DuplicateCompare, each duplicate group maps to 1 decision sector (the DuplicateCandidate,
+    /// paired with its locked original inside the right comparison card).
+    pub fn ring_item_indices(&self, slot: usize) -> Vec<usize> {
+        let spec = self.batch_at(slot);
+        if spec.mode == BatchMode::DuplicateCompare {
+            spec.items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, it)| (it.role == ItemRole::DuplicateCandidate).then_some(i))
+                .collect()
+        } else {
+            (0..spec.items.len()).collect()
+        }
+    }
+
+    pub fn is_ring_item_resolved(&self, slot: usize, item_idx: usize) -> bool {
+        let raw_b = self.raw_batch_at(slot);
+        self.ring_resolved
+            .get(raw_b)
+            .and_then(|v| v.get(item_idx))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn ring_remaining_indices(&self, slot: usize) -> Vec<usize> {
+        self.ring_item_indices(slot)
+            .into_iter()
+            .filter(|&i| !self.is_ring_item_resolved(slot, i))
+            .collect()
+    }
+
+    /// Count of remaining eligible (non-protected) recommended items & MB in the current ring batch.
+    pub fn ring_remaining_adoptable(&self, slot: usize) -> (usize, u32) {
+        let spec = self.batch_at(slot);
+        if spec.requires_explicit_selection() {
+            return (0, 0);
+        }
+        let mut count = 0usize;
+        let mut mb = 0u32;
+        for idx in self.ring_remaining_indices(slot) {
+            let it = &spec.items[idx];
+            if it.role == ItemRole::Recommended && !self.is_user_kept(slot, idx) {
+                count += 1;
+                mb += it.size_mb;
+            }
+        }
+        (count, mb)
+    }
+
+    /// Find the paired locked original item for a DuplicateCandidate sector.
+    pub fn duplicate_original_for(&self, slot: usize, cand_idx: usize) -> Option<&'static BatchItemSpec> {
+        let spec = self.batch_at(slot);
+        let gid = spec.items.get(cand_idx)?.dup_group?;
+        spec.items
+            .iter()
+            .find(|it| it.dup_group == Some(gid) && it.role == ItemRole::DuplicateProtected)
+    }
+
+    /// Consume one sector on the dial ring by adding it to the pending cleanup plan.
+    /// Hard safety guardrail: protected items (SafetyException / DuplicateProtected) are rejected.
+    /// Returns `Some((size_mb, batch_now_empty))`.
+    pub fn decide_ring_item_clean(&mut self, item_idx: usize) -> Option<(u32, bool)> {
+        let slot = self.current_slot;
+        let raw_b = self.raw_batch_at(slot);
+        let spec = &BATCHES_RAW[raw_b];
+        let item = spec.items.get(item_idx)?;
+        if item.role.is_protected() {
+            return None;
+        }
+        if item.role == ItemRole::Recommended {
+            self.user_kept[raw_b][item_idx] = false;
+        } else if item.role.is_explicit_choice() {
+            self.explicit_selected[raw_b][item_idx] = true;
+        }
+        self.in_plan[raw_b][item_idx] = true;
+        self.ring_resolved[raw_b][item_idx] = true;
+
+        let remaining = self.ring_remaining_indices(slot);
+        if let Some(&next_idx) = remaining.first() {
+            self.focused_item[slot] = next_idx;
+            Some((item.size_mb, false))
+        } else {
+            self.batch_decision[slot] = if self.plan_in_slot(slot).0 > 0 {
+                BatchDecision::Adopted
+            } else {
+                BatchDecision::Kept
+            };
+            Some((item.size_mb, true))
+        }
+    }
+
+    /// Consume one sector on the dial ring by explicitly keeping it (never enters plan).
+    /// Works for all roles including SafetyException (acknowledging safe protection).
+    /// Returns `Some(batch_now_empty)`.
+    pub fn decide_ring_item_keep(&mut self, item_idx: usize) -> Option<bool> {
+        let slot = self.current_slot;
+        let raw_b = self.raw_batch_at(slot);
+        let spec = &BATCHES_RAW[raw_b];
+        let item = spec.items.get(item_idx)?;
+        self.in_plan[raw_b][item_idx] = false;
+        if item.role == ItemRole::Recommended {
+            self.user_kept[raw_b][item_idx] = true;
+        } else if item.role.is_explicit_choice() {
+            self.explicit_selected[raw_b][item_idx] = false;
+        }
+        self.ring_resolved[raw_b][item_idx] = true;
+
+        let remaining = self.ring_remaining_indices(slot);
+        if let Some(&next_idx) = remaining.first() {
+            self.focused_item[slot] = next_idx;
+            Some(false)
+        } else {
+            self.batch_decision[slot] = if self.plan_in_slot(slot).0 > 0 {
+                BatchDecision::Adopted
+            } else {
+                BatchDecision::Kept
+            };
+            Some(true)
+        }
+    }
+
+    /// One-click adopt all remaining eligible Recommended items in the current ring batch
+    /// (safety exceptions are auto-resolved as kept and NEVER enter the plan).
+    pub fn adopt_remaining_ring_batch(&mut self) -> Option<(usize, u32)> {
+        let slot = self.current_slot;
+        let raw_b = self.raw_batch_at(slot);
+        let spec = &BATCHES_RAW[raw_b];
+        if spec.requires_explicit_selection() {
+            return None;
+        }
+        let remaining = self.ring_remaining_indices(slot);
+        if remaining.is_empty() {
+            return None;
+        }
+        let mut added_count = 0usize;
+        let mut added_mb = 0u32;
+        for idx in remaining {
+            let it = &spec.items[idx];
+            if it.role == ItemRole::Recommended
+                && !self.user_kept[raw_b][idx]
+                && !it.role.is_protected()
+            {
+                if !self.in_plan[raw_b][idx] {
+                    added_count += 1;
+                    added_mb += it.size_mb;
+                }
+                self.in_plan[raw_b][idx] = true;
+            }
+            self.ring_resolved[raw_b][idx] = true;
+        }
+        self.batch_decision[slot] = if self.plan_in_slot(slot).0 > 0 {
+            BatchDecision::Adopted
+        } else {
+            BatchDecision::Kept
+        };
+        (added_count > 0).then_some((added_count, added_mb))
+    }
+
+    /// Refill a batch's ring so the user can re-review every item from scratch.
+    pub fn reset_ring_batch(&mut self, slot: usize) {
+        if slot >= self.batch_count() {
+            return;
+        }
+        let raw_b = self.raw_batch_at(slot);
+        self.ring_resolved[raw_b].fill(false);
+        self.in_plan[raw_b].fill(false);
+        self.user_kept[raw_b].fill(false);
+        self.explicit_selected[raw_b].fill(false);
+        self.batch_decision[slot] = BatchDecision::Pending;
+        if let Some(&first) = self.ring_item_indices(slot).first() {
+            self.focused_item[slot] = first;
+        }
+    }
+
     /// Undo an Adopted/Kept decision on a batch, returning it to Pending and clearing its plan membership.
     pub fn undo_batch_decision(&mut self, slot: usize) {
         if slot >= self.batch_count() {
@@ -1618,7 +1800,11 @@ impl DemoState {
         }
         let raw_b = self.raw_batch_at(slot);
         self.in_plan[raw_b].fill(false);
+        self.ring_resolved[raw_b].fill(false);
         self.batch_decision[slot] = BatchDecision::Pending;
+        if let Some(&first) = self.ring_item_indices(slot).first() {
+            self.focused_item[slot] = first;
+        }
     }
 
     /// Remove a single item directly from the unified Plan Review modal.
@@ -1627,6 +1813,7 @@ impl DemoState {
             return;
         }
         self.in_plan[raw_b][item_idx] = false;
+        self.ring_resolved[raw_b][item_idx] = false;
         let item = &BATCHES_RAW[raw_b].items[item_idx];
         if item.role == ItemRole::Recommended {
             self.user_kept[raw_b][item_idx] = true;
@@ -1970,5 +2157,40 @@ mod tests {
         assert!(ListCategory::ALL.contains(&ListCategory::LargeFiles));
         assert!(state.category_count(ListCategory::LargeFiles) >= 6);
         assert_eq!(state.category_count(ListCategory::All), LIST_ENTRIES.len());
+    }
+
+    #[test]
+    fn ring_per_item_consumption_empties_sectors_and_protects_exceptions() {
+        let mut state = DemoState::new(OverviewStage::AiBatches);
+        assert_eq!(state.ring_item_indices(0).len(), 5);
+        assert_eq!(state.ring_remaining_indices(0).len(), 5);
+
+        // Consume item 0 (Windows Update 1820 MB) as Clean -> ring shrinks to 4
+        assert_eq!(state.decide_ring_item_clean(0), Some((1820, false)));
+        assert_eq!(state.ring_remaining_indices(0), vec![1, 2, 3, 4]);
+        assert_eq!(state.plan_totals(), (1, 1820));
+        assert_eq!(state.focus_idx(), 1);
+
+        // Consume item 1 (Chrome 1240 MB) as Keep -> ring shrinks to 3, plan stays 1820 MB
+        assert_eq!(state.decide_ring_item_keep(1), Some(false));
+        assert_eq!(state.ring_remaining_indices(0), vec![2, 3, 4]);
+        assert_eq!(state.plan_totals(), (1, 1820));
+
+        // Protected exception item 4 (Chrome profile) MUST reject clean, accept keep!
+        assert_eq!(state.decide_ring_item_clean(4), None);
+        assert!(!state.is_in_plan(0, 4));
+        assert_eq!(state.decide_ring_item_keep(4), Some(false));
+        assert!(!state.is_in_plan(0, 4));
+
+        // Adopt remaining eligible items (items 2 & 3 -> 980 + 740 = 1720 MB) -> empties ring completely!
+        assert_eq!(state.adopt_remaining_ring_batch(), Some((2, 1720)));
+        assert!(state.ring_remaining_indices(0).is_empty());
+        assert_eq!(state.batch_decision[0], BatchDecision::Adopted);
+        assert_eq!(state.plan_totals(), (3, 1820 + 1720));
+
+        // Resetting ring refills all 5 sectors and clears slot 0 plan
+        state.reset_ring_batch(0);
+        assert_eq!(state.ring_remaining_indices(0).len(), 5);
+        assert_eq!(state.plan_totals(), (0, 0));
     }
 }

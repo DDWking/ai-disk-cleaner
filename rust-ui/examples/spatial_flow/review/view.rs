@@ -10,34 +10,28 @@
 //!   the unified plan before offline simulated cleanup.
 //! - `列表视图`: preserves DashaoHuo's existing category rail (including 大文件) + fine-grained list.
 use super::{
-    canvas_art::{self, RingGeometry},
+    canvas_art::{self, AiDialGeometry, DepartingSector, DialSectorDraw, RingGeometry},
     state::{
-        BatchDecision, BatchItemSpec, BatchMode, BatchSpec, Confidence,
-        DRIVE_FREE_GB, DRIVE_TOTAL_GB, DRIVE_USED_GB, DemoState, ItemRole, ItemVisual,
-        LIST_ENTRIES, ListCategory, MFT_DIRS, ModalView, OverviewStage, RiskTier, TopTab,
+        BatchDecision, BatchItemSpec, BatchMode, BatchSpec,
+        DRIVE_FREE_GB, DRIVE_TOTAL_GB, DRIVE_USED_GB, DemoState, ItemVisual,
+        LIST_ENTRIES, ListCategory, MFT_DIRS, ModalView, OverviewStage, TopTab,
     },
     *,
 };
 use crate::flow::FILES;
 
-const BATCH_SWITCH_SECS: f32 = 0.42;
-const ADOPT_FLIGHT_SECS: f32 = 0.56;
-const ADOPT_ADVANCE_AT: f32 = 0.40;
-const PLAN_COUNT_SECS: f32 = 0.48;
-
-#[derive(Clone, Copy)]
-struct BatchSwitchAnim {
-    dir: f32, // +1.0 = advancing forward, -1.0 = stepping backward
-    started_at: Clock,
-}
+const ADOPT_FLIGHT_SECS: f32 = 0.54;
+const PLAN_COUNT_SECS: f32 = 0.46;
+const BLADE_POP_SECS: f32 = 0.36;
+const CARD_SWAP_SECS: f32 = 0.28;
+const DEPART_SLICE_SECS: f32 = 0.36;
+const RECHARGE_SECS: f32 = 0.58;
+const EMPTY_HOLD_SECS: f32 = 0.48;
 
 #[derive(Clone, Copy)]
 struct AdoptAnim {
     started_at: Clock,
     card_count: usize,
-    from_slot: usize,
-    auto_advance: bool,
-    advanced: bool,
 }
 
 pub(super) struct ReviewDemo {
@@ -47,11 +41,16 @@ pub(super) struct ReviewDemo {
     opened_at: Clock,
     from_splash: bool,
     tab_switched_at: Clock,
-    batch_switch: Option<BatchSwitchAnim>,
     adopt_anim: Option<AdoptAnim>,
     plan_mb_from: f32,
     plan_mb_to: f32,
     plan_mb_changed_at: Clock,
+    // Living Mechanical Dial Ring animations
+    blade_pop_at: Clock,
+    card_swap_at: Clock,
+    departing_sector: Option<(f32, f32, bool, Clock)>,
+    ring_recharge_at: Clock,
+    auto_recharge_pending: Option<(usize, Clock)>,
 }
 
 fn ease_out_quint(t: f32) -> f32 {
@@ -72,6 +71,7 @@ fn smoothstep(t: f32) -> f32 {
 impl ReviewDemo {
     pub(super) fn new(initial: OverviewStage, from_splash: bool) -> Self {
         let now = Clock::now();
+        let settled = now - std::time::Duration::from_secs(5);
         Self {
             state: DemoState::new(initial),
             logo: image(LOGO),
@@ -79,11 +79,15 @@ impl ReviewDemo {
             opened_at: now,
             from_splash,
             tab_switched_at: now,
-            batch_switch: None,
             adopt_anim: None,
             plan_mb_from: 0.,
             plan_mb_to: 0.,
             plan_mb_changed_at: now,
+            blade_pop_at: settled,
+            card_swap_at: settled,
+            departing_sector: None,
+            ring_recharge_at: settled,
+            auto_recharge_pending: None,
         }
     }
 
@@ -121,24 +125,25 @@ impl ReviewDemo {
         (1. - elapsed / 0.65).clamp(0., 1.)
     }
 
-    fn record_batch_switch(&mut self, from_slot: usize, to_slot: usize) {
-        if from_slot != to_slot {
-            let dir = if to_slot > from_slot { 1.0 } else { -1.0 };
-            self.batch_switch = Some(BatchSwitchAnim {
-                dir,
-                started_at: Clock::now(),
-            });
-        }
+    fn trigger_ring_recharge(&mut self) {
+        let now = Clock::now();
+        self.ring_recharge_at = now;
+        self.blade_pop_at = now;
+        self.card_swap_at = now;
+        self.departing_sector = None;
+        self.auto_recharge_pending = None;
     }
 
-    fn batch_switch_progress(&self) -> Option<(BatchSwitchAnim, f32)> {
-        let anim = self.batch_switch?;
-        let t = (anim.started_at.elapsed().as_secs_f32() / BATCH_SWITCH_SECS).clamp(0., 1.);
-        if t >= 1.0 {
-            None
-        } else {
-            Some((anim, t))
-        }
+    fn sector_span_for(&self, slot: usize, item_idx: usize) -> Option<(f32, f32)> {
+        let spec = self.state.batch_at(slot);
+        let ring_items = self.state.ring_item_indices(slot);
+        let pos = ring_items.iter().position(|&idx| idx == item_idx)?;
+        let sizes: Vec<u32> = ring_items
+            .iter()
+            .map(|&idx| spec.items[idx].size_mb)
+            .collect();
+        let spans = canvas_art::compute_dial_sectors(&sizes);
+        spans.get(pos).copied()
     }
 
     fn mft_intro(&self) -> f32 {
@@ -1401,1531 +1406,64 @@ impl ReviewDemo {
     }
 
     // -------------------------------------------------------------------------
-    // OVERVIEW STAGE B: PROACTIVE AI SUGGESTION STAGE (TAILORED PER BATCH)
+    // OVERVIEW STAGE B: LIVING MECHANICAL DIAL RING (LOGO-ECHOING SECTOR CONSUMPTION)
     // -------------------------------------------------------------------------
 
-    fn risk_badge_colors(risk: RiskTier, conf: Confidence) -> (u32, u32) {
-        match (risk, conf) {
-            (RiskTier::Low, Confidence::High) => (SOFT_GREEN, GREEN),
-            (RiskTier::Verify, _) => (GOLD_SOFT, GOLD_TEXT),
-            _ => (0xf1efe9, INK),
+    fn dial_status_badge(spec: &BatchSpec, item: &BatchItemSpec) -> (u32, &'static str) {
+        if item.role.is_protected() {
+            return (GREEN, "AI 自动保护 · 建议保留");
+        }
+        match spec.mode {
+            BatchMode::CacheByApp => (GREEN, "低风险 · 可安全重建"),
+            BatchMode::VerifiedResidue => (GREEN, "双证据核实 · 已卸载残留"),
+            BatchMode::InstallerMatch => (GOLD_TEXT, "版本比对 · 已有更新版本"),
+            BatchMode::DuplicateCompare => (GOLD_TEXT, "逐组比对 · 原件已锁定"),
+            BatchMode::LargeFolderSummary => (INK, "人工判断 · 默认不动"),
         }
     }
 
-    /// Precision Swiss/Braun industrial module card for Auto/Verify batches (Cache / Residue / Installers).
-    /// Zero checkboxes: uses proportional footprint, Mono telemetry, 12-segment volume LED bar,
-    /// bespoke instrument internals (Version Caliper / Unlinked Status), and explicit「保留此项」switch.
-    #[allow(clippy::too_many_arguments)]
-    fn suggested_item_card(
-        &self,
-        slot: usize,
-        item_idx: usize,
-        spec: &BatchSpec,
-        item: &BatchItemSpec,
-        flex_weight: f32,
-        share_ratio: f32,
-        focused: bool,
-        in_plan: bool,
-        slide_y: f32,
-        alpha: f32,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let border_col = if in_plan {
-            GOLD
-        } else if focused {
-            INK
-        } else {
-            0xdedbd4
-        };
-        let top_rail_col = if in_plan || focused { GOLD } else { 0xd0cdc6 };
-        let module_prefix = match spec.mode {
-            BatchMode::CacheByApp => "CACHE",
-            BatchMode::VerifiedResidue => "RESIDUE",
-            BatchMode::InstallerMatch => "SETUP",
-            _ => "ITEM",
-        };
-        let lit_leds = ((share_ratio * 12.0).round() as usize).clamp(2, 12);
-        let lift_y = if focused { -3.0 } else { 0.0 };
-
-        col()
-            .id(format!("sugg-card-{slot}-{item_idx}"))
-            .flex_1()
-            .flex_grow(flex_weight)
-            .min_w(px(0.))
-            .cursor_pointer()
-            .mt(px((slide_y + lift_y).max(0.)))
-            .mb(px((-lift_y).max(0.)))
-            .rounded(px(14.))
-            .overflow_hidden()
-            .bg(rgb(if in_plan { 0xfff8f4 } else { WHITE }).opacity(0.98))
-            .border_1()
-            .border_color(rgb(border_col))
-            .shadow(if focused {
-                hero_card_shadow()
-            } else {
-                instrument_shadow()
-            })
-            .opacity(alpha)
-            .hover(|s| s.border_color(rgb(GOLD)))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.state.focus_idx() != item_idx {
-                    this.state.set_focus(item_idx);
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.set_focus(item_idx);
-                cx.notify();
-            }))
-            // Precision hardware top accent rail
-            .child(
-                div()
-                    .w_full()
-                    .h(px(if focused || in_plan { 3.5 } else { 2.5 }))
-                    .bg(rgb(top_rail_col)),
-            )
-            // Main body
-            .child(
-                col()
-                    .flex_1()
-                    .px(px(15.))
-                    .pt(px(11.))
-                    .pb(px(13.))
-                    .gap(px(8.))
-                    // Technical micro-telemetry strip: CODE + App/Group + Oversized Mono Size
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                row()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px(px(6.))
-                                            .py(px(1.5))
-                                            .rounded(px(4.))
-                                            .bg(rgb(if focused { INK } else { 0xf0eee8 }))
-                                            .child(
-                                                mono_bold(
-                                                    format!("{module_prefix}·{:02}", item_idx + 1),
-                                                    10.,
-                                                    if focused { WHITE } else { MUTED },
-                                                )
-                                                .whitespace_nowrap(),
-                                            ),
-                                    )
-                                    .child(
-                                        label(item.app_or_group, 11.2, MUTED)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_nowrap()
-                                            .truncate(),
-                                    ),
-                            )
-                            .child(
-                                mono_bold(
-                                    item.size_text,
-                                    if flex_weight < 1.25 { 18. } else { 20. },
-                                    if focused || in_plan { GOLD } else { INK },
-                                )
-                                .flex_shrink_0()
-                                .whitespace_nowrap(),
-                            ),
-                    )
-                    // Row 1b: Icon + Bold Item Name + 12-segment physical volume LED meter
-                    .child(
-                        row()
-                            .gap(px(10.))
-                            .items_center()
-                            .child(self.item_visual(item.visual, 34.))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(5.))
-                                    .child(
-                                        bold(item.name, 14.5)
-                                            .whitespace_nowrap()
-                                            .truncate(),
-                                    )
-                                    // Braun 12-segment physical volume meter
-                                    .child(
-                                        row()
-                                            .gap(px(2.5))
-                                            .items_center()
-                                            .children((0..12).map(|seg| {
-                                                let lit = seg < lit_leds;
-                                                div()
-                                                    .w(px(10.))
-                                                    .h(px(4.5))
-                                                    .rounded(px(1.5))
-                                                    .bg(rgb(if lit {
-                                                        if focused || in_plan {
-                                                            GOLD
-                                                        } else {
-                                                            INK
-                                                        }
-                                                    } else {
-                                                        0xeae8e1
-                                                    }))
-                                            }))
-                                            .child(
-                                                mono(
-                                                    format!("{:.0}%", share_ratio * 100.),
-                                                    9.5,
-                                                    MUTED,
-                                                )
-                                                .pl(px(4.))
-                                                .whitespace_nowrap(),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    // Row 2: Bespoke Mode-Specific Precision Instrument Readout
-                    .child(match spec.mode {
-                        BatchMode::InstallerMatch => {
-                            // Braun Visual Version Caliper Track: 旧包 17.8 ━━▶ 本机已装 17.12
-                            let mut parts = item.subtitle.split('→');
-                            let left_ver = parts.next().unwrap_or(item.subtitle).trim();
-                            let right_ver = parts.next().unwrap_or("已匹配本机").trim();
-                            row()
-                                .w_full()
-                                .gap(px(6.))
-                                .px(px(9.))
-                                .py(px(5.))
-                                .rounded(px(8.))
-                                .bg(rgb(0xf7f5f0))
-                                .border_1()
-                                .border_color(rgb(0xe8e5dd))
-                                .items_center()
-                                .child(
-                                    mono(left_ver, 10.5, MUTED)
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap(),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(12.))
-                                        .h(px(1.5))
-                                        .bg(rgb(GOLD).opacity(0.70)),
-                                )
-                                .child(icon(IconName::ArrowRight, 11., GOLD))
-                                .child(
-                                    row()
-                                        .flex_shrink_0()
-                                        .gap(px(4.))
-                                        .px(px(7.))
-                                        .py(px(2.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(INK))
-                                        .child(
-                                            div()
-                                                .size(px(5.5))
-                                                .rounded_full()
-                                                .bg(rgb(GREEN)),
-                                        )
-                                        .child(
-                                            mono_bold(right_ver, 10., WHITE)
-                                                .whitespace_nowrap(),
-                                        ),
-                                )
-                        }
-                        BatchMode::VerifiedResidue => row()
-                            .w_full()
-                            .gap(px(6.))
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                row()
-                                    .gap(px(4.))
-                                    .px(px(7.))
-                                    .py(px(2.5))
-                                    .rounded(px(5.))
-                                    .bg(rgb(INK))
-                                    .child(div().size(px(5.5)).rounded_full().bg(rgb(GOLD)))
-                                    .child(mono_bold("UNLINKED", 9.5, WHITE).whitespace_nowrap()),
-                            )
-                            .children(item.evidence_tags.iter().map(|tag| {
-                                row()
-                                    .gap(px(4.))
-                                    .px(px(7.))
-                                    .py(px(2.5))
-                                    .rounded(px(5.))
-                                    .bg(rgb(SOFT_GREEN))
-                                    .child(icon(IconName::ShieldCheck, 11., GREEN))
-                                    .child(semibold(*tag, 10.5, GREEN).whitespace_nowrap())
-                            })),
-                        _ => row()
-                            .gap(px(6.))
-                            .px(px(9.))
-                            .py(px(4.))
-                            .rounded(px(7.))
-                            .bg(rgb(0xf6f4ef))
-                            .border_1()
-                            .border_color(rgb(0xebe8e0))
-                            .child(div().size(px(5.5)).rounded_full().bg(rgb(GOLD)))
-                            .child(
-                                mono(item.subtitle, 10.5, 0x454440)
-                                    .whitespace_nowrap()
-                                    .truncate(),
-                            ),
-                    })
-                    // Row 3: Honest 1-sentence reason
-                    .child(
-                        label(item.reason, 11.8, 0x454440)
-                            .line_height(px(17.))
-                            .flex_1(),
-                    )
-                    // Row 4: Hardware status + Tactile「保留此项」switch
-                    .child(
-                        row()
-                            .pt(px(6.))
-                            .justify_between()
-                            .items_center()
-                            .border_t_1()
-                            .border_color(rgb(0xf0ede6))
-                            .child(
-                                row()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .size(px(6.5))
-                                            .rounded_full()
-                                            .bg(rgb(if in_plan { GOLD } else { GREEN })),
-                                    )
-                                    .child(
-                                        semibold(
-                                            if in_plan {
-                                                "已入待确认计划"
-                                            } else {
-                                                item.badge
-                                            },
-                                            11.,
-                                            if in_plan { GOLD_TEXT } else { MUTED },
-                                        )
-                                        .whitespace_nowrap(),
-                                    ),
-                            )
-                            .child(
-                                row()
-                                    .id(format!("keep-item-{slot}-{item_idx}"))
-                                    .cursor_pointer()
-                                    .gap(px(4.))
-                                    .px(px(10.))
-                                    .h(px(26.))
-                                    .rounded(px(7.))
-                                    .bg(rgb(0xf3f1eb))
-                                    .border_1()
-                                    .border_color(rgb(0xdcd9d1))
-                                    .hover(|s| s.bg(rgb(SOFT_GREEN)).border_color(rgb(GREEN)))
-                                    .child(icon(IconName::ShieldCheck, 12., INK))
-                                    .child(semibold("保留此项", 11.2, INK).whitespace_nowrap())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.toggle_item_keep(item_idx);
-                                        this.sync_plan_counter_anim();
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-    }
-
-    /// Compact architectural specimen chip inside the Recessed Safety Vault:
-    /// - User-kept items (warm orange left rail, click「恢复建议」)
-    /// - Safety exceptions (emerald green lock rail, strictly untouched)
-    fn aside_retained_card(
-        &self,
-        slot: usize,
-        item_idx: usize,
-        item: &BatchItemSpec,
-        is_user_kept: bool,
-        focused: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let rail_col = if is_user_kept { GOLD } else { GREEN };
-        row()
-            .id(format!("aside-card-{slot}-{item_idx}"))
-            .w_full()
-            .cursor_pointer()
-            .overflow_hidden()
-            .rounded(px(10.))
-            .bg(rgb(WHITE).opacity(if focused { 0.98 } else { 0.88 }))
-            .border_1()
-            .border_color(rgb(if focused { rail_col } else { 0xe1ded6 }))
-            .hover(|s| s.border_color(rgb(rail_col)))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.state.focus_idx() != item_idx {
-                    this.state.set_focus(item_idx);
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.set_focus(item_idx);
-                cx.notify();
-            }))
-            // Left vertical safety rail
-            .child(div().w(px(3.5)).h_full().flex_shrink_0().bg(rgb(rail_col)))
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(11.))
-                    .gap(px(5.))
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(self.item_visual(item.visual, 24.))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        semibold(item.name, 12.2, INK)
-                                            .whitespace_nowrap()
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        mono(item.size_text, 10.5, MUTED).whitespace_nowrap(),
-                                    ),
-                            )
-                            .when(is_user_kept, |r| {
-                                r.child(
-                                    row()
-                                        .id(format!("restore-item-{slot}-{item_idx}"))
-                                        .cursor_pointer()
-                                        .gap(px(4.))
-                                        .px(px(8.))
-                                        .h(px(23.))
-                                        .rounded(px(6.))
-                                        .bg(rgb(GOLD_SOFT))
-                                        .border_1()
-                                        .border_color(rgb(GOLD_BORDER))
-                                        .hover(|s| s.bg(rgb(GOLD_TINT)).border_color(rgb(GOLD)))
-                                        .child(icon(IconName::RotateCcw, 11., GOLD_TEXT))
-                                        .child(
-                                            semibold("恢复建议", 10.5, GOLD_TEXT)
-                                                .whitespace_nowrap(),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.toggle_item_keep(item_idx);
-                                            this.sync_plan_counter_anim();
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .when(!is_user_kept, |r| {
-                                r.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .bg(rgb(SOFT_GREEN))
-                                        .child(
-                                            mono_bold("LOCKED", 9.5, GREEN).whitespace_nowrap(),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(label(item.reason, 11., MUTED).line_height(px(15.))),
-            )
-    }
-
-    /// Layout 1: Proportional Volume Bento Deck + Recessed Anodized Safety Vault.
-    fn render_recommended_batch_body(
-        &self,
-        slot: usize,
-        spec: &BatchSpec,
-        focus: usize,
-        enter_t: f32,
-        slide_dir: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let active_indices = self.state.active_suggested_indices(slot);
-        let user_kept_indices = self.state.user_kept_indices(slot);
-        let exc_indices = self.state.exception_indices(slot);
-        let aside_total = user_kept_indices.len() + exc_indices.len();
-        let total_active_mb: f32 = active_indices
-            .iter()
-            .map(|&i| spec.items[i].size_mb as f32)
-            .sum::<f32>()
-            .max(1.0);
-
-        let weight_for = |item_idx: usize| -> f32 {
-            // Physically map real disk volume to horizontal card weight while guaranteeing clean legibility!
-            let mb = spec.items[item_idx].size_mb as f32;
-            (0.96 + (mb / total_active_mb) * 1.65).clamp(1.12, 1.85)
-        };
-
-        let primary_content: Div = if active_indices.is_empty() {
-            col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .rounded(px(14.))
-                .bg(rgb(WHITE).opacity(0.90))
-                .border_1()
-                .border_color(rgb(0xdedbd4))
-                .child(icon(IconName::ShieldCheck, 34., GREEN))
-                .child(bold("本批建议项已全部退入保护舱", 16.))
-                .child(label(
-                    "右侧保护舱内随时可点「恢复建议」，或直接切换至下一批。",
-                    12.5,
-                    MUTED,
-                ))
-        } else if active_indices.len() == 4 {
-            // Asymmetric Proportional Volume Instrument Deck (larger items physically command more space!)
-            let row1 = &active_indices[0..2];
-            let row2 = &active_indices[2..4];
-            col()
-                .flex_1()
-                .gap(px(12.))
-                .justify_center()
-                .child(
-                    row()
-                        .w_full()
-                        .items_stretch()
-                        .gap(px(12.))
-                        .children(row1.iter().enumerate().map(|(pos, &item_idx)| {
-                            let st = ((enter_t - pos as f32 * 0.06) / 0.72).clamp(0., 1.);
-                            let dy = (1. - ease_out_quint(st)) * 20.;
-                            let share = (spec.items[item_idx].size_mb as f32 / total_active_mb)
-                                .clamp(0.08, 1.0);
-                            self.suggested_item_card(
-                                slot,
-                                item_idx,
-                                spec,
-                                &spec.items[item_idx],
-                                weight_for(item_idx),
-                                share,
-                                focus == item_idx,
-                                self.state.is_in_plan(slot, item_idx),
-                                dy,
-                                smoothstep(st),
-                                cx,
-                            )
-                        })),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .items_stretch()
-                        .gap(px(12.))
-                        .children(row2.iter().enumerate().map(|(pos, &item_idx)| {
-                            let st =
-                                ((enter_t - (pos + 2) as f32 * 0.06) / 0.72).clamp(0., 1.);
-                            let dy = (1. - ease_out_quint(st)) * 20.;
-                            let share = (spec.items[item_idx].size_mb as f32 / total_active_mb)
-                                .clamp(0.08, 1.0);
-                            self.suggested_item_card(
-                                slot,
-                                item_idx,
-                                spec,
-                                &spec.items[item_idx],
-                                weight_for(item_idx),
-                                share,
-                                focus == item_idx,
-                                self.state.is_in_plan(slot, item_idx),
-                                dy,
-                                smoothstep(st),
-                                cx,
-                            )
-                        })),
-                )
-        } else {
-            // 1..=3 items: proportional tactile showcase deck (focused card elevates cleanly!)
-            col()
-                .flex_1()
-                .w_full()
-                .justify_center()
-                .child(
-                    row()
-                        .w_full()
-                        .h(px(286.))
-                        .items_stretch()
-                        .gap(px(13.))
-                        .children(active_indices.iter().enumerate().map(|(pos, &item_idx)| {
-                            let st = ((enter_t - pos as f32 * 0.07) / 0.74).clamp(0., 1.);
-                            let dy = (1. - ease_out_quint(st)) * 22.;
-                            let share = (spec.items[item_idx].size_mb as f32 / total_active_mb)
-                                .clamp(0.10, 1.0);
-                            self.suggested_item_card(
-                                slot,
-                                item_idx,
-                                spec,
-                                &spec.items[item_idx],
-                                weight_for(item_idx),
-                                share,
-                                focus == item_idx,
-                                self.state.is_in_plan(slot, item_idx),
-                                dy,
-                                smoothstep(st),
-                                cx,
-                            )
-                        })),
-                )
-        };
-
-        let aside_st = ((enter_t - 0.14) / 0.76).clamp(0., 1.);
-        let aside_alpha = smoothstep(aside_st);
-        let aside_dx = (1. - ease_out_quint(aside_st)) * 24. * slide_dir;
-
-        row()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.))
-            .items_stretch()
-            .gap(px(16.))
-            // Left: Primary Proportional Instrument Stage
-            .child(
-                col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .min_h(px(0.))
-                    .gap(px(8.))
-                    .child(
-                        row()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                row()
-                                    .gap(px(7.))
-                                    .items_center()
-                                    .child(div().size(px(7.)).rounded_full().bg(rgb(GOLD)))
-                                    .child(
-                                        mono_bold(
-                                            format!("ACTIVE DECK // {:02}", active_indices.len()),
-                                            11.,
-                                            INK,
-                                        )
-                                        .whitespace_nowrap(),
-                                    )
-                                    .child(semibold("AI 建议清理模块", 12.5, MUTED)),
-                            )
-                            .child(
-                                label("卡片宽度按占用体积比例排布 · 单项可随时退入右侧保护舱", 11.2, MUTED)
-                                    .whitespace_nowrap(),
-                            ),
-                    )
-                    .child(primary_content),
-            )
-            // Right: Recessed Anodized Safety Vault (visually stepped back from the active deck!)
-            .child(
-                col()
-                    .w(px(314.))
-                    .flex_shrink_0()
-                    .min_h(px(0.))
-                    .pl(px(aside_dx.max(0.)))
-                    .opacity(aside_alpha)
-                    .rounded(px(14.))
-                    .overflow_hidden()
-                    .bg(rgb(0xefede7).opacity(0.95))
-                    .border_1()
-                    .border_color(rgb(0xdcd9d0))
-                    // Anodized dark-charcoal Vault Header Chassis
-                    .child(
-                        row()
-                            .w_full()
-                            .h(px(38.))
-                            .px(px(13.))
-                            .justify_between()
-                            .items_center()
-                            .bg(rgb(INK))
-                            .child(
-                                row()
-                                    .gap(px(7.))
-                                    .items_center()
-                                    .child(div().size(px(7.)).rounded_full().bg(rgb(GREEN)))
-                                    .child(
-                                        mono_bold("SAFE VAULT", 11., WHITE).whitespace_nowrap(),
-                                    )
-                                    .child(label("保护舱", 11.5, 0xa8a69e).whitespace_nowrap()),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.))
-                                    .py(px(1.5))
-                                    .rounded(px(4.))
-                                    .bg(rgb(0x282826))
-                                    .child(
-                                        mono_bold(format!("{:02} LOCKED", aside_total), 10., GREEN)
-                                            .whitespace_nowrap(),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .id(format!("aside-scroll-{slot}"))
-                            .flex_1()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .p(px(11.))
-                            .gap(px(8.))
-                            .when(!user_kept_indices.is_empty(), |c| {
-                                c.child(
-                                    mono_bold("USER KEPT // 手动保留", 10., GOLD_TEXT)
-                                        .pl(px(2.)),
-                                )
-                                .children(user_kept_indices.iter().map(|&idx| {
-                                    self.aside_retained_card(
-                                        slot,
-                                        idx,
-                                        &spec.items[idx],
-                                        true,
-                                        focus == idx,
-                                        cx,
-                                    )
-                                }))
-                            })
-                            .when(!exc_indices.is_empty(), |c| {
-                                c.child(
-                                    mono_bold("AUTO SHIELD // AI 自动保护", 10., GREEN)
-                                        .pl(px(2.)),
-                                )
-                                .children(exc_indices.iter().map(|&idx| {
-                                    self.aside_retained_card(
-                                        slot,
-                                        idx,
-                                        &spec.items[idx],
-                                        false,
-                                        focus == idx,
-                                        cx,
-                                    )
-                                }))
-                            }),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .bg(rgb(0xe6e3db))
-                            .border_t_1()
-                            .border_color(rgb(0xd8d5cc))
-                            .child(icon(IconName::ShieldCheck, 12., GREEN))
-                            .child(
-                                label("保护舱隔离项绝不随整批采纳", 10.8, 0x565550)
-                                    .whitespace_nowrap()
-                                    .truncate(),
-                            ),
-                    ),
-            )
-    }
-
-    /// Layout 2: Duplicate File Group-by-Group Comparison (Protected original locked >= 1 copy).
-    fn render_duplicate_compare_body(
-        &self,
-        slot: usize,
-        spec: &BatchSpec,
-        focus: usize,
-        enter_t: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut group_ids: Vec<usize> = Vec::new();
-        for item in spec.items {
-            if let Some(g) = item.dup_group
-                && !group_ids.contains(&g)
-            {
-                group_ids.push(g);
-            }
-        }
-
-        col()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.))
-            .gap(px(10.))
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        row()
-                            .gap(px(7.))
-                            .child(icon(IconName::Copy, 14., GOLD))
-                            .child(semibold(
-                                "逐组比对 · 左侧原件已锁定保留，右侧副本须由你明确选择",
-                                13.,
-                                INK,
-                            )),
-                    )
-                    .child(label(
-                        "每组至少保留 1 份 · 绝不批量误收未选副本",
-                        11.5,
-                        GREEN,
-                    )),
-            )
-            .child(
-                col()
-                    .id(format!("dup-groups-scroll-{slot}"))
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .justify_center()
-                    .gap(px(13.))
-                    .children(group_ids.into_iter().enumerate().map(|(g_pos, gid)| {
-                        let st = ((enter_t - g_pos as f32 * 0.08) / 0.72).clamp(0., 1.);
-                        let dy = (1. - ease_out_quint(st)) * 18.;
-                        let alpha = smoothstep(st);
-                        let orig_idx = spec
-                            .items
-                            .iter()
-                            .position(|it| {
-                                it.dup_group == Some(gid) && it.role == ItemRole::DuplicateProtected
-                            })
-                            .unwrap_or(0);
-                        let cand_idx = spec
-                            .items
-                            .iter()
-                            .position(|it| {
-                                it.dup_group == Some(gid)
-                                    && it.role == ItemRole::DuplicateCandidate
-                            })
-                            .unwrap_or(1);
-                        let orig = &spec.items[orig_idx];
-                        let cand = &spec.items[cand_idx];
-                        let cand_selected = self.state.is_explicit_selected(slot, cand_idx);
-                        let cand_in_plan = self.state.is_in_plan(slot, cand_idx);
-
-                        row()
-                            .w_full()
-                            .mt(px(dy.max(0.)))
-                            .opacity(alpha)
-                            .p(px(13.))
-                            .gap(px(14.))
-                            .rounded(px(16.))
-                            .bg(rgb(WHITE).opacity(0.97))
-                            .border_1()
-                            .border_color(rgb(if cand_selected || cand_in_plan {
-                                GOLD
-                            } else {
-                                LINE
-                            }))
-                            .shadow(card_shadow())
-                            // Left: Locked Original (NOT selectable)
-                            .child(
-                                row()
-                                    .id(format!("dup-orig-{slot}-{orig_idx}"))
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .p(px(11.))
-                                    .gap(px(10.))
-                                    .rounded(px(12.))
-                                    .bg(rgb(0xf4fbf8))
-                                    .border_1()
-                                    .border_color(rgb(if focus == orig_idx {
-                                        GREEN
-                                    } else {
-                                        0xd4ede4
-                                    }))
-                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                        if *hovered && this.state.focus_idx() != orig_idx {
-                                            this.state.set_focus(orig_idx);
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(self.item_visual(orig.visual, 32.))
-                                    .child(
-                                        col()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(2.))
-                                            .child(
-                                                row()
-                                                    .gap(px(6.))
-                                                    .child(
-                                                        semibold(orig.name, 13., INK)
-                                                            .whitespace_nowrap()
-                                                            .truncate(),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .px(px(7.))
-                                                            .py(px(1.5))
-                                                            .rounded_full()
-                                                            .bg(rgb(SOFT_GREEN))
-                                                            .child(
-                                                                semibold(
-                                                                    "原件 · 锁定保留",
-                                                                    10.,
-                                                                    GREEN,
-                                                                )
-                                                                .whitespace_nowrap(),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                label(
-                                                    format!("{} · {}", orig.dir, orig.modified),
-                                                    11.,
-                                                    MUTED,
-                                                )
-                                                .whitespace_nowrap()
-                                                .truncate(),
-                                            ),
-                                    )
-                                    .child(
-                                        semibold(orig.size_text, 13.5, GREEN)
-                                            .whitespace_nowrap(),
-                                    ),
-                            )
-                            // Center: Anodized SHA-256 Optical Match Bridge
-                            .child(
-                                col()
-                                    .w(px(124.))
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(4.))
-                                    .child(
-                                        row()
-                                            .w_full()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(2.))
-                                                    .bg(rgb(GREEN).opacity(0.65)),
-                                            )
-                                            .child(
-                                                row()
-                                                    .px(px(8.))
-                                                    .py(px(3.5))
-                                                    .gap(px(4.))
-                                                    .rounded(px(6.))
-                                                    .bg(rgb(INK))
-                                                    .child(
-                                                        div()
-                                                            .size(px(5.5))
-                                                            .rounded_full()
-                                                            .bg(rgb(GOLD)),
-                                                    )
-                                                    .child(
-                                                        mono_bold("SHA-256", 9.5, WHITE)
-                                                            .whitespace_nowrap(),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(2.))
-                                                    .bg(rgb(if cand_selected {
-                                                        GOLD
-                                                    } else {
-                                                        0xc8c5bc
-                                                    })),
-                                            ),
-                                    )
-                                    .child(
-                                        mono(format!("GRP·{:02} · 100%", g_pos + 1), 9.5, MUTED)
-                                            .whitespace_nowrap(),
-                                    ),
-                            )
-                            // Right: Selectable Duplicate Copy
-                            .child(
-                                row()
-                                    .id(format!("dup-select-{slot}-{cand_idx}"))
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .cursor_pointer()
-                                    .p(px(11.))
-                                    .gap(px(10.))
-                                    .rounded(px(12.))
-                                    .bg(rgb(if cand_selected { 0xfff4ee } else { 0xfaf9f7 }))
-                                    .border_1()
-                                    .border_color(rgb(if cand_selected {
-                                        GOLD
-                                    } else if focus == cand_idx {
-                                        GOLD_BORDER
-                                    } else {
-                                        LINE
-                                    }))
-                                    .hover(|s| s.border_color(rgb(GOLD)))
-                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                        if *hovered && this.state.focus_idx() != cand_idx {
-                                            this.state.set_focus(cand_idx);
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.toggle_explicit_select(cand_idx);
-                                        this.sync_plan_counter_anim();
-                                        cx.notify();
-                                    }))
-                                    .child(self.item_visual(cand.visual, 32.))
-                                    .child(
-                                        col()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(2.))
-                                            .child(
-                                                semibold(cand.name, 13., INK)
-                                                    .whitespace_nowrap()
-                                                    .truncate(),
-                                            )
-                                            .child(
-                                                label(
-                                                    format!("{} · {}", cand.dir, cand.modified),
-                                                    11.,
-                                                    MUTED,
-                                                )
-                                                .whitespace_nowrap()
-                                                .truncate(),
-                                            ),
-                                    )
-                                    .child(
-                                        row()
-                                            .gap(px(5.))
-                                            .px(px(11.))
-                                            .h(px(30.))
-                                            .rounded_full()
-                                            .bg(rgb(if cand_selected { GOLD } else { WHITE }))
-                                            .border_1()
-                                            .border_color(rgb(if cand_selected {
-                                                GOLD
-                                            } else {
-                                                GOLD_BORDER
-                                            }))
-                                            .when(cand_selected, |r| {
-                                                r.child(icon(IconName::Check, 13., WHITE))
-                                            })
-                                            .child(
-                                                semibold(
-                                                    if cand_in_plan {
-                                                        "已在计划"
-                                                    } else if cand_selected {
-                                                        "已选此副本"
-                                                    } else {
-                                                        "选择此副本"
-                                                    },
-                                                    11.5,
-                                                    if cand_selected { WHITE } else { GOLD_TEXT },
-                                                )
-                                                .whitespace_nowrap(),
-                                            ),
-                                    ),
-                            )
-                    })),
-            )
-    }
-
-    /// Layout 3: AI Large Folder Summary — Real folder names + generic folder icons +
-    /// content composition bar + path/size/basis; defaults to untouched, user decides!
-    fn render_large_folders_body(
-        &self,
-        slot: usize,
-        spec: &BatchSpec,
-        focus: usize,
-        enter_t: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let render_card = |item_idx: usize, pos: usize, cx: &mut Context<Self>| -> Stateful<Div> {
-            let item = &spec.items[item_idx];
-            let selected = self.state.is_explicit_selected(slot, item_idx);
-            let in_plan = self.state.is_in_plan(slot, item_idx);
-            let st = ((enter_t - pos as f32 * 0.06) / 0.72).clamp(0., 1.);
-            let dy = (1. - ease_out_quint(st)) * 18.;
-
-            col()
-                .id(format!("folder-card-{slot}-{item_idx}"))
-                .flex_1()
-                .min_w(px(0.))
-                .cursor_pointer()
-                .mt(px(dy.max(0.)))
-                .opacity(smoothstep(st))
-                .rounded(px(14.))
-                .overflow_hidden()
-                .bg(rgb(if selected { 0xfff8f4 } else { WHITE }).opacity(0.98))
-                .border_1()
-                .border_color(rgb(if selected {
-                    GOLD
-                } else if focus == item_idx {
-                    INK
-                } else {
-                    0xdedbd4
-                }))
-                .shadow(if focus == item_idx || selected {
-                    hero_card_shadow()
-                } else {
-                    instrument_shadow()
-                })
-                .hover(|s| s.border_color(rgb(GOLD)))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered && this.state.focus_idx() != item_idx {
-                        this.state.set_focus(item_idx);
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.set_focus(item_idx);
-                    cx.notify();
-                }))
-                // Top X-ray hardware accent strip
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(if selected { 3.5 } else { 2.5 }))
-                        .bg(rgb(if selected { GOLD } else { 0xd0cdc6 })),
-                )
-                .child(
-                    col()
-                        .flex_1()
-                        .p(px(14.))
-                        .gap(px(8.))
-                        // Top row: Telemetry code + Generic folder icon + Real folder name + Oversized Mono Size
-                        .child(
-                            row()
-                                .gap(px(10.))
-                                .items_center()
-                                .child(self.folder_glyph(34., selected))
-                                .child(
-                                    col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(2.))
-                                        .child(
-                                            row()
-                                                .gap(px(6.))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .px(px(5.5))
-                                                        .py(px(1.))
-                                                        .rounded(px(4.))
-                                                        .bg(rgb(if selected {
-                                                            GOLD
-                                                        } else {
-                                                            0xf0eee8
-                                                        }))
-                                                        .child(
-                                                            mono_bold(
-                                                                format!("XRAY·{:02}", item_idx + 1),
-                                                                9.5,
-                                                                if selected { WHITE } else { MUTED },
-                                                            )
-                                                            .whitespace_nowrap(),
-                                                        ),
-                                                )
-                                                .child(
-                                                    bold(item.name, 14.5)
-                                                        .whitespace_nowrap()
-                                                        .truncate(),
-                                                ),
-                                        )
-                                        .child(
-                                            mono(item.dir, 10.2, MUTED)
-                                                .whitespace_nowrap()
-                                                .truncate(),
-                                        ),
-                                )
-                                .child(
-                                    col()
-                                        .items_end()
-                                        .child(
-                                            mono_bold(
-                                                item.size_text,
-                                                19.5,
-                                                if selected { GOLD } else { INK },
-                                            )
-                                            .whitespace_nowrap(),
-                                        )
-                                        .child(
-                                            mono(item.modified, 10., MUTED).whitespace_nowrap(),
-                                        ),
-                                ),
-                        )
-                        // Precision X-Ray Content Composition segmented bar + Mono legend
-                        .child(
-                            col()
-                                .gap(px(5.))
-                                .p(px(8.))
-                                .rounded(px(8.))
-                                .bg(rgb(0xf7f5f0))
-                                .border_1()
-                                .border_color(rgb(0xebe8e0))
-                                .child(
-                                    row()
-                                        .w_full()
-                                        .h(px(9.))
-                                        .rounded(px(3.))
-                                        .overflow_hidden()
-                                        .bg(rgb(0xe8e5dd))
-                                        .gap(px(2.))
-                                        .children(item.composition.iter().map(|slice| {
-                                            div()
-                                                .h_full()
-                                                .w(relative(slice.percent as f32 / 100.0))
-                                                .bg(rgb(slice.color))
-                                        })),
-                                )
-                                .child(
-                                    row().gap(px(10.)).flex_wrap().children(
-                                        item.composition.iter().map(|slice| {
-                                            row()
-                                                .gap(px(4.))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .size(px(7.))
-                                                        .rounded(px(2.))
-                                                        .bg(rgb(slice.color)),
-                                                )
-                                                .child(
-                                                    mono(
-                                                        format!("{} {}%", slice.label, slice.percent),
-                                                        10.2,
-                                                        0x454440,
-                                                    )
-                                                    .whitespace_nowrap(),
-                                                )
-                                        }),
-                                    ),
-                                ),
-                        )
-                        // AI analysis basis
-                        .child(
-                            label(item.reason, 11.6, 0x454440)
-                                .line_height(px(16.5))
-                                .flex_1(),
-                        )
-                        // Bottom explicit decision bar (defaults to untouched!)
-                        .child(
-                            row()
-                                .pt(px(5.))
-                                .justify_between()
-                                .items_center()
-                                .border_t_1()
-                                .border_color(rgb(0xf0ede6))
-                                .child(
-                                    semibold(
-                                        if in_plan {
-                                            "已纳入待确认计划"
-                                        } else if selected {
-                                            "已选中 · 点下方按钮加入计划"
-                                        } else {
-                                            item.badge
-                                        },
-                                        11.,
-                                        if selected || in_plan {
-                                            GOLD_TEXT
-                                        } else {
-                                            MUTED
-                                        },
-                                    )
-                                    .whitespace_nowrap(),
-                                )
-                                .child(
-                                    row()
-                                        .id(format!("folder-select-{slot}-{item_idx}"))
-                                        .cursor_pointer()
-                                        .gap(px(5.))
-                                        .px(px(11.))
-                                        .h(px(27.))
-                                        .rounded(px(7.))
-                                        .bg(rgb(if selected { GOLD } else { 0xf3f1eb }))
-                                        .border_1()
-                                        .border_color(rgb(if selected { GOLD } else { 0xdcd9d1 }))
-                                        .hover(|s| s.border_color(rgb(GOLD)))
-                                        .when(selected, |r| {
-                                            r.child(icon(IconName::Check, 12., WHITE))
-                                        })
-                                        .child(
-                                            semibold(
-                                                if selected {
-                                                    "改回不动"
-                                                } else {
-                                                    "选入待确认"
-                                                },
-                                                11.2,
-                                                if selected { WHITE } else { INK },
-                                            )
-                                            .whitespace_nowrap(),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.toggle_explicit_select(item_idx);
-                                            this.sync_plan_counter_anim();
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-        };
-
-        col()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.))
-            .gap(px(10.))
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        row()
-                            .gap(px(7.))
-                            .child(icon(IconName::Folder, 14., INK))
-                            .child(semibold(
-                                "大文件夹构成摘要 · 全部使用真实名称与通用图标，默认不动",
-                                13.,
-                                INK,
-                            )),
-                    )
-                    .child(label(
-                        "仅当你手动点「选入待确认」并确认后才会加入计划",
-                        11.5,
-                        MUTED,
-                    )),
-            )
-            .child(
-                col()
-                    .flex_1()
-                    .gap(px(12.))
-                    .child(
-                        row()
-                            .flex_1()
-                            .w_full()
-                            .items_stretch()
-                            .gap(px(12.))
-                            .child(render_card(0, 0, cx))
-                            .child(render_card(1, 1, cx)),
-                    )
-                    .child(
-                        row()
-                            .flex_1()
-                            .w_full()
-                            .items_stretch()
-                            .gap(px(12.))
-                            .child(render_card(2, 2, cx))
-                            .child(render_card(3, 3, cx)),
-                    ),
-            )
-    }
-
-    /// Anodized Precision Telemetry Inspector Strip (fixed 50px height so controls never jump).
-    fn focused_item_detail_bar(
-        &self,
-        slot: usize,
-        item_idx: usize,
-        item: &BatchItemSpec,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let is_user_kept = self.state.is_user_kept(slot, item_idx);
-        let is_explicit_sel = self.state.is_explicit_selected(slot, item_idx);
-
-        row()
-            .w_full()
-            .h(px(50.))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(11.))
-            .bg(rgb(WHITE).opacity(0.96))
-            .border_1()
-            .border_color(rgb(0xdcd9d0))
-            .child(div().w(px(4.)).h_full().flex_shrink_0().bg(rgb(INK)))
-            .child(
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(14.))
-                    .gap(px(11.))
-                    .items_center()
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(rgb(0xf0eee8))
-                            .child(mono_bold("INSPECT", 9.5, INK).whitespace_nowrap()),
-                    )
-                    .child(self.item_visual(item.visual, 22.))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
-                            .child(
-                                row()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .child(
-                                        semibold(item.name, 12.2, INK)
-                                            .whitespace_nowrap()
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        mono(item.dir, 10.5, MUTED)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_nowrap()
-                                            .truncate(),
-                                    ),
-                            )
-                            .child(
-                                label(
-                                    format!("{} · 修改于 {}", item.evidence_detail, item.modified),
-                                    11.,
-                                    0x52514c,
-                                )
-                                .whitespace_nowrap()
-                                .truncate(),
-                            ),
-                    ),
-            )
-            .child(
-                div().pr(px(12.)).child(match item.role {
-                    ItemRole::Recommended => row()
-                        .id(format!("detail-toggle-keep-{slot}-{item_idx}"))
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .gap(px(5.))
-                        .px(px(11.))
-                        .h(px(28.))
-                        .rounded(px(7.))
-                        .bg(rgb(if is_user_kept { GOLD_SOFT } else { 0xf3f1eb }))
-                        .border_1()
-                        .border_color(rgb(if is_user_kept { GOLD_BORDER } else { 0xdcd9d1 }))
-                        .hover(|s| s.border_color(rgb(GOLD)))
-                        .child(icon(
-                            if is_user_kept {
-                                IconName::RotateCcw
-                            } else {
-                                IconName::ShieldCheck
-                            },
-                            12.5,
-                            if is_user_kept { GOLD_TEXT } else { INK },
-                        ))
-                        .child(
-                            semibold(
-                                if is_user_kept {
-                                    "恢复建议"
-                                } else {
-                                    "保留此项"
-                                },
-                                11.5,
-                                if is_user_kept { GOLD_TEXT } else { INK },
-                            )
-                            .whitespace_nowrap(),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.toggle_item_keep(item_idx);
-                            this.sync_plan_counter_anim();
-                            cx.notify();
-                        })),
-                    ItemRole::DuplicateCandidate | ItemRole::ManualFolder => row()
-                        .id(format!("detail-toggle-exp-{slot}-{item_idx}"))
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .gap(px(5.))
-                        .px(px(11.))
-                        .h(px(28.))
-                        .rounded(px(7.))
-                        .bg(rgb(if is_explicit_sel { GOLD } else { 0xf3f1eb }))
-                        .border_1()
-                        .border_color(rgb(if is_explicit_sel { GOLD } else { 0xdcd9d1 }))
-                        .child(
-                            semibold(
-                                if is_explicit_sel {
-                                    "取消选入"
-                                } else {
-                                    "选入计划"
-                                },
-                                11.5,
-                                if is_explicit_sel { WHITE } else { INK },
-                            )
-                            .whitespace_nowrap(),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.toggle_explicit_select(item_idx);
-                            this.sync_plan_counter_anim();
-                            cx.notify();
-                        })),
-                    ItemRole::SafetyException | ItemRole::DuplicateProtected => row()
-                        .id(format!("detail-locked-{slot}-{item_idx}"))
-                        .flex_shrink_0()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .h(px(26.))
-                        .rounded(px(6.))
-                        .bg(rgb(SOFT_GREEN))
-                        .child(icon(IconName::ShieldCheck, 12.5, GREEN))
-                        .child(
-                            semibold("安全保留 · 不可随批采纳", 11., GREEN).whitespace_nowrap(),
-                        ),
-                }),
-            )
-    }
-
-    /// Teenage-Engineering 5-Step Hardware Sequencer Navigation Rail.
+    /// Clean, spacious 5-step bottom batch sequencer matching the approved industrial dial aesthetic.
     fn bottom_batch_nav(&self, cx: &mut Context<Self>) -> Div {
         let cur_slot = self.state.current_slot;
         row()
             .w_full()
-            .h(px(50.))
+            .h(px(46.))
             .flex_shrink_0()
-            .p(px(6.))
-            .gap(px(6.))
-            .rounded(px(12.))
-            .bg(rgb(0xefede7).opacity(0.96))
-            .border_1()
-            .border_color(rgb(0xdcd9d0))
+            .gap(px(12.))
             .children((0..self.state.batch_count()).map(|slot| {
                 let spec = self.state.batch_at(slot);
                 let active = slot == cur_slot;
                 let decision = self.state.batch_decision[slot];
+                let remaining = self.state.ring_remaining_indices(slot).len();
+                let total = self.state.ring_item_indices(slot).len();
                 let (_, planned_mb) = self.state.plan_in_slot(slot);
-                let (_, actionable_mb) = self.state.actionable_in_slot(slot);
 
-                let status_text = match decision {
-                    BatchDecision::Adopted => {
-                        format!("+{}", DemoState::format_mb(planned_mb))
+                let suffix: String = if active {
+                    if remaining == 0 {
+                        "（已清空）".into()
+                    } else if planned_mb > 0 {
+                        format!("（进行中） +{}", DemoState::format_mb(planned_mb))
+                    } else {
+                        "（进行中）".into()
                     }
-                    BatchDecision::Executed => "DONE".into(),
-                    BatchDecision::Kept => "KEPT".into(),
-                    BatchDecision::Deferred => "LATER".into(),
-                    BatchDecision::Pending => {
-                        if spec.requires_explicit_selection() {
-                            if spec.mode == BatchMode::DuplicateCompare {
-                                "COMPARE".into()
-                            } else {
-                                "MANUAL".into()
-                            }
-                        } else {
-                            DemoState::format_mb(actionable_mb)
-                        }
-                    }
+                } else if decision == BatchDecision::Executed {
+                    " · 已模拟清理".into()
+                } else if planned_mb > 0 {
+                    format!(" +{}", DemoState::format_mb(planned_mb))
+                } else if remaining == 0 && total > 0 {
+                    " · 已保留".into()
+                } else {
+                    String::new()
                 };
 
                 let key_bg = if active {
                     CHARCOAL_PILL
-                } else if decision == BatchDecision::Adopted {
-                    0xfff4ee
-                } else if matches!(decision, BatchDecision::Kept | BatchDecision::Executed) {
+                } else if planned_mb > 0 {
+                    0xfff6f1
+                } else if remaining == 0 {
                     SOFT_GREEN
                 } else {
                     WHITE
-                };
-
-                let led_col = if active {
-                    GOLD
-                } else if decision == BatchDecision::Adopted {
-                    GOLD
-                } else if matches!(decision, BatchDecision::Kept | BatchDecision::Executed) {
-                    GREEN
-                } else {
-                    0xdad7cf
                 };
 
                 col()
@@ -2935,16 +1473,21 @@ impl ReviewDemo {
                     .h_full()
                     .cursor_pointer()
                     .overflow_hidden()
-                    .rounded(px(8.))
-                    .bg(rgb(key_bg))
+                    .rounded(px(10.))
+                    .bg(rgb(key_bg).opacity(if active { 0.98 } else { 0.95 }))
                     .border_1()
                     .border_color(rgb(if active {
                         INK
-                    } else if decision == BatchDecision::Adopted {
+                    } else if planned_mb > 0 {
                         GOLD_BORDER
                     } else {
-                        0xe0ddd4
+                        0xe6e3dc
                     }))
+                    .shadow(if active {
+                        hero_card_shadow()
+                    } else {
+                        instrument_shadow()
+                    })
                     .hover(|s| {
                         if active {
                             s
@@ -2953,34 +1496,30 @@ impl ReviewDemo {
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let from = this.state.current_slot;
-                        if let Some(anim) = &mut this.adopt_anim {
-                            anim.auto_advance = false;
+                        if this.state.current_slot != slot {
+                            this.state.select_slot(slot);
+                            this.trigger_ring_recharge();
+                            cx.notify();
                         }
-                        this.state.select_slot(slot);
-                        this.record_batch_switch(from, slot);
-                        cx.notify();
                     }))
-                    // Top LED step indicator bar (glowing #FF4D00 on active step!)
-                    .child(div().w_full().h(px(2.5)).bg(rgb(led_col)))
+                    // Signature vivid orange top accent LED bar on active step!
+                    .child(div().w_full().h(px(if active { 3.0 } else { 0.0 })).bg(rgb(GOLD)))
                     .child(
                         row()
                             .flex_1()
-                            .px(px(10.))
+                            .px(px(14.))
                             .gap(px(7.))
                             .items_center()
+                            .justify_center()
                             .child(
                                 mono_bold(
                                     format!("{:02}", slot + 1),
-                                    11.,
+                                    11.5,
                                     if active {
                                         GOLD_BRIGHT
-                                    } else if decision == BatchDecision::Adopted {
+                                    } else if planned_mb > 0 {
                                         GOLD_TEXT
-                                    } else if matches!(
-                                        decision,
-                                        BatchDecision::Kept | BatchDecision::Executed
-                                    ) {
+                                    } else if remaining == 0 {
                                         GREEN
                                     } else {
                                         MUTED
@@ -2991,599 +1530,948 @@ impl ReviewDemo {
                             .child(
                                 semibold(
                                     spec.short_name,
-                                    12.2,
+                                    13.,
                                     if active { WHITE } else { INK },
                                 )
                                 .whitespace_nowrap()
                                 .truncate(),
                             )
-                            .child(div().flex_1())
-                            .child(
-                                mono_bold(
-                                    status_text,
-                                    10.5,
-                                    if active {
-                                        GOLD_BRIGHT
-                                    } else if decision == BatchDecision::Adopted {
-                                        GOLD_TEXT
-                                    } else if matches!(
-                                        decision,
-                                        BatchDecision::Kept | BatchDecision::Executed
-                                    ) {
-                                        GREEN
-                                    } else {
-                                        MUTED
-                                    },
+                            .when(!suffix.is_empty(), |r| {
+                                r.child(
+                                    mono(
+                                        suffix,
+                                        11.,
+                                        if active {
+                                            if planned_mb > 0 { GOLD_BRIGHT } else { 0xd0cec6 }
+                                        } else if planned_mb > 0 {
+                                            GOLD_TEXT
+                                        } else {
+                                            GREEN
+                                        },
+                                    )
+                                    .whitespace_nowrap()
+                                    .truncate(),
                                 )
-                                .whitespace_nowrap(),
-                            ),
+                            }),
                     )
             }))
     }
 
+    /// Right-side Precision Decision Card anchored to the protruding brand-orange ring sector.
+    fn render_dial_decision_card(
+        &self,
+        slot: usize,
+        spec: &BatchSpec,
+        item_idx: usize,
+        item_pos: usize,
+        total_items: usize,
+        batch_total_mb: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let item = &spec.items[item_idx];
+        let is_protected = item.role.is_protected();
+        let (dot_col, badge_text) = Self::dial_status_badge(spec, item);
+        let share = (item.size_mb as f32 / batch_total_mb.max(1.0)).clamp(0.08, 1.0);
+        let lit_leds = ((share * 12.0).round() as usize).clamp(2, 12);
+        let swap_t = (self.card_swap_at.elapsed().as_secs_f32() / CARD_SWAP_SECS).clamp(0., 1.);
+        let swap_alpha = smoothstep(swap_t);
+        let swap_dy = (1. - ease_out_quint(swap_t)) * 10.;
+
+        let top_bar_col = if is_protected { GREEN } else { GOLD };
+
+        let mut card = col()
+            .w_full()
+            .mt(px(swap_dy))
+            .opacity(swap_alpha)
+            .overflow_hidden()
+            .rounded(px(18.))
+            .bg(rgb(WHITE).opacity(0.99))
+            .border_1()
+            .border_color(rgb(0xe3e0d8))
+            .shadow(hero_card_shadow())
+            // Crisp 3.5px brand-orange (or emerald-protected) top accent rail
+            .child(div().w_full().h(px(3.5)).bg(rgb(top_bar_col)));
+
+        let mut body = col()
+            .w_full()
+            .px(px(26.))
+            .pt(px(20.))
+            .pb(px(24.))
+            .gap(px(12.))
+            // Row 1: ITEM 01 / 05  •  ● 低风险 · 可安全重建
+            .child(
+                row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        mono_bold(
+                            format!("ITEM {:02} / {:02}", item_pos + 1, total_items),
+                            12.,
+                            MUTED,
+                        )
+                        .whitespace_nowrap(),
+                    )
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(dot_col)))
+                            .child(semibold(badge_text, 12.2, dot_col).whitespace_nowrap()),
+                    ),
+            )
+            // Row 2: Icon + Bold Item Name
+            .child(
+                row()
+                    .gap(px(13.))
+                    .items_center()
+                    .child(self.item_visual(item.visual, 36.))
+                    .child(
+                        bold(item.name, 20.)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate(),
+                    ),
+            )
+            // Row 3: Crisp Cascadia Mono real path
+            .child(
+                mono(item.dir, 12.2, 0x4b4a45)
+                    .w_full()
+                    .whitespace_nowrap()
+                    .truncate(),
+            )
+            // Row 4: MASSIVE Bold Mono Capacity + 12-Segment Orange LED Scale Bar
+            .child(
+                col()
+                    .gap(px(9.))
+                    .child(mono_bold(item.size_text, 32., INK).whitespace_nowrap())
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(px(5.))
+                            .children((0..12).map(|seg| {
+                                let lit = seg < lit_leds;
+                                div()
+                                    .flex_1()
+                                    .h(px(8.5))
+                                    .rounded(px(2.5))
+                                    .bg(rgb(if lit {
+                                        if is_protected {
+                                            GREEN
+                                        } else if seg + 2 >= lit_leds {
+                                            0xff8f3d
+                                        } else {
+                                            GOLD
+                                        }
+                                    } else {
+                                        0xebe9e3
+                                    }))
+                            })),
+                    ),
+            );
+
+        // Optional Row 4b: Bespoke mode-specific precision instrument module
+        match spec.mode {
+            BatchMode::InstallerMatch if !is_protected => {
+                let mut parts = item.subtitle.split('→');
+                let left_ver = parts.next().unwrap_or(item.subtitle).trim();
+                let right_ver = parts.next().unwrap_or("已匹配本机").trim();
+                body = body.child(
+                    row()
+                        .w_full()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(7.))
+                        .rounded(px(9.))
+                        .bg(rgb(0xf7f5f0))
+                        .border_1()
+                        .border_color(rgb(0xe8e5dd))
+                        .items_center()
+                        .child(mono(left_ver, 11.5, MUTED).whitespace_nowrap())
+                        .child(div().flex_1().h(px(1.5)).bg(rgb(GOLD).opacity(0.75)))
+                        .child(icon(IconName::ArrowRight, 12., GOLD))
+                        .child(
+                            row()
+                                .gap(px(5.))
+                                .px(px(9.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .bg(rgb(INK))
+                                .child(div().size(px(6.)).rounded_full().bg(rgb(GREEN)))
+                                .child(mono_bold(right_ver, 11., WHITE).whitespace_nowrap()),
+                        ),
+                );
+            }
+            BatchMode::DuplicateCompare => {
+                if let Some(orig) = self.state.duplicate_original_for(slot, item_idx) {
+                    body = body.child(
+                        col()
+                            .w_full()
+                            .p(px(11.))
+                            .gap(px(6.))
+                            .rounded(px(10.))
+                            .bg(rgb(0xf3faf7))
+                            .border_1()
+                            .border_color(rgb(0xd2ebe0))
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        row()
+                                            .gap(px(6.))
+                                            .child(icon(IconName::ShieldCheck, 13., GREEN))
+                                            .child(
+                                                semibold("已锁定保留原件", 11.5, GREEN)
+                                                    .whitespace_nowrap(),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(7.))
+                                            .py(px(2.))
+                                            .rounded(px(4.))
+                                            .bg(rgb(INK))
+                                            .child(
+                                                mono_bold("SHA-256 · 100%", 9.5, WHITE)
+                                                    .whitespace_nowrap(),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                mono(
+                                    format!("{} ({})", orig.dir, orig.modified),
+                                    11.,
+                                    0x355c4d,
+                                )
+                                .whitespace_nowrap()
+                                .truncate(),
+                            ),
+                    );
+                }
+            }
+            BatchMode::LargeFolderSummary if !item.composition.is_empty() => {
+                body = body.child(
+                    col()
+                        .w_full()
+                        .p(px(10.))
+                        .gap(px(6.))
+                        .rounded(px(10.))
+                        .bg(rgb(0xf7f5f0))
+                        .border_1()
+                        .border_color(rgb(0xe8e5dd))
+                        .child(
+                            row()
+                                .w_full()
+                                .h(px(8.))
+                                .rounded(px(3.))
+                                .overflow_hidden()
+                                .gap(px(2.))
+                                .children(item.composition.iter().map(|s| {
+                                    div()
+                                        .h_full()
+                                        .w(relative(s.percent as f32 / 100.0))
+                                        .bg(rgb(s.color))
+                                })),
+                        )
+                        .child(row().gap(px(10.)).flex_wrap().children(
+                            item.composition.iter().map(|s| {
+                                row()
+                                    .gap(px(4.))
+                                    .items_center()
+                                    .child(div().size(px(7.)).rounded(px(2.)).bg(rgb(s.color)))
+                                    .child(
+                                        mono(format!("{} {}%", s.label, s.percent), 10.5, 0x454440)
+                                            .whitespace_nowrap(),
+                                    )
+                            }),
+                        )),
+                );
+            }
+            BatchMode::VerifiedResidue if !is_protected => {
+                body = body.child(
+                    row()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(
+                            row()
+                                .gap(px(5.))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(5.))
+                                .bg(rgb(INK))
+                                .child(div().size(px(5.5)).rounded_full().bg(rgb(GOLD)))
+                                .child(mono_bold("UNLINKED", 10., WHITE).whitespace_nowrap()),
+                        )
+                        .children(item.evidence_tags.iter().map(|tag| {
+                            row()
+                                .gap(px(4.))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(5.))
+                                .bg(rgb(SOFT_GREEN))
+                                .child(icon(IconName::ShieldCheck, 11.5, GREEN))
+                                .child(semibold(*tag, 11., GREEN).whitespace_nowrap())
+                        })),
+                );
+            }
+            _ => {}
+        }
+
+        // Row 5: Clean Warm-Gray AI Evidence Box
+        body = body.child(
+            col()
+                .w_full()
+                .px(px(14.))
+                .py(px(12.))
+                .gap(px(4.))
+                .rounded(px(11.))
+                .bg(rgb(if is_protected { 0xf2faf6 } else { 0xf3f2ee }))
+                .child(
+                    label(item.reason, 13., 0x2f2e2b).line_height(px(20.)),
+                )
+                .child(
+                    label(
+                        format!("{} · 修改于 {}", item.evidence_detail, item.modified),
+                        11.2,
+                        MUTED,
+                    )
+                    .whitespace_nowrap()
+                    .truncate(),
+                ),
+        );
+
+        // Row 6: Tactile Hardware Decision Keys (ZERO checkboxes!)
+        let actions = if is_protected {
+            row()
+                .w_full()
+                .pt(px(4.))
+                .child(
+                    row()
+                        .id("dial-btn-keep")
+                        .flex_1()
+                        .h(px(46.))
+                        .cursor_pointer()
+                        .justify_center()
+                        .gap(px(7.))
+                        .rounded(px(11.))
+                        .bg(rgb(GREEN))
+                        .hover(|s| s.bg(rgb(0x1c7d60)))
+                        .child(icon(IconName::ShieldCheck, 16., WHITE))
+                        .child(
+                            semibold("确认保留此项（AI 已保护） →", 14.5, WHITE)
+                                .font_weight(FontWeight::BOLD)
+                                .whitespace_nowrap(),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let span = this.sector_span_for(slot, item_idx);
+                            if let Some(batch_done) = this.state.decide_ring_item_keep(item_idx) {
+                                let now = Clock::now();
+                                if let Some((a0, a1)) = span {
+                                    this.departing_sector = Some((a0, a1, false, now));
+                                }
+                                this.blade_pop_at = now;
+                                this.card_swap_at = now;
+                                if batch_done {
+                                    this.auto_recharge_pending = Some((slot, now));
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+        } else {
+            row()
+                .w_full()
+                .pt(px(4.))
+                .gap(px(12.))
+                .child(
+                    row()
+                        .id("dial-btn-keep")
+                        .w(px(142.))
+                        .h(px(46.))
+                        .cursor_pointer()
+                        .justify_center()
+                        .rounded(px(11.))
+                        .bg(rgb(0xf4f3ef))
+                        .border_1()
+                        .border_color(rgb(0xdfdcd4))
+                        .hover(|s| s.bg(rgb(SOFT_GREEN)).border_color(rgb(GREEN)))
+                        .child(semibold("保留此项", 14.5, INK).whitespace_nowrap())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let span = this.sector_span_for(slot, item_idx);
+                            if let Some(batch_done) = this.state.decide_ring_item_keep(item_idx) {
+                                let now = Clock::now();
+                                if let Some((a0, a1)) = span {
+                                    this.departing_sector = Some((a0, a1, false, now));
+                                }
+                                this.blade_pop_at = now;
+                                this.card_swap_at = now;
+                                if batch_done {
+                                    this.auto_recharge_pending = Some((slot, now));
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    row()
+                        .id("dial-btn-clean")
+                        .flex_1()
+                        .h(px(46.))
+                        .cursor_pointer()
+                        .justify_center()
+                        .gap(px(6.))
+                        .rounded(px(11.))
+                        .bg(rgb(GOLD))
+                        .border_1()
+                        .border_color(rgb(0xff6b2b))
+                        .shadow(keycap_shadow())
+                        .hover(|s| s.bg(rgb(GOLD_HOVER)))
+                        .child(
+                            semibold(
+                                format!("加入清理 · {} →", item.size_text),
+                                14.5,
+                                WHITE,
+                            )
+                            .font_weight(FontWeight::BOLD)
+                            .whitespace_nowrap(),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let span = this.sector_span_for(slot, item_idx);
+                            if let Some((_mb, batch_done)) =
+                                this.state.decide_ring_item_clean(item_idx)
+                            {
+                                let now = Clock::now();
+                                this.sync_plan_counter_anim();
+                                if let Some((a0, a1)) = span {
+                                    this.departing_sector = Some((a0, a1, true, now));
+                                }
+                                this.adopt_anim = Some(AdoptAnim {
+                                    started_at: now,
+                                    card_count: 1,
+                                });
+                                this.blade_pop_at = now;
+                                this.card_swap_at = now;
+                                if batch_done {
+                                    this.auto_recharge_pending = Some((slot, now));
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+        };
+
+        card = card.child(body.child(actions));
+        card
+    }
+
+    /// Scene 2: Living Mechanical Batch Dial Ring (left) + Precision Decision Card (right)
+    /// + 5-Step Bottom Sequencer Bar.
     fn ai_batches_workspace(
         &self,
-        _w: f32,
-        _h: f32,
+        w: f32,
+        h: f32,
         morph_t: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Div {
         let slot = self.state.current_slot;
         let spec = self.state.batch();
-        let focus = self.state.focus_idx();
-        let focus_item = &spec.items[focus];
-        let decision = self.state.batch_decision[slot];
-        let (act_count, act_mb) = self.state.actionable_in_slot(slot);
-        let (slot_plan_count, slot_plan_mb) = self.state.plan_in_slot(slot);
-        let (total_plan_count, _) = self.state.plan_totals();
-        let shown_plan_mb = self.displayed_plan_mb();
-        let exc_count = self.state.exception_indices(slot).len();
-        let kept_count = self.state.user_kept_indices(slot).len();
+        let ring_items = self.state.ring_item_indices(slot);
+        let remaining = self.state.ring_remaining_indices(slot);
+        let total_items = ring_items.len().max(1);
+        let consumed_count = total_items.saturating_sub(remaining.len());
 
-        let is_morphing = morph_t.is_some();
-        let enter_raw = morph_t
-            .map(|mt| ((mt - 0.22) / 0.78).clamp(0., 1.))
+        // Ensure focused item points to a remaining unresolved sector when any remain
+        let raw_focus = self.state.focus_idx();
+        let active_item_idx = if remaining.contains(&raw_focus) {
+            Some(raw_focus)
+        } else {
+            remaining.first().copied()
+        };
+        let active_pos = active_item_idx
+            .and_then(|idx| ring_items.iter().position(|&r| r == idx))
+            .unwrap_or(0);
+
+        let sizes: Vec<u32> = ring_items
+            .iter()
+            .map(|&idx| spec.items[idx].size_mb)
+            .collect();
+        let batch_total_mb: f32 = sizes.iter().map(|&m| m as f32).sum::<f32>().max(1.0);
+        let spans = canvas_art::compute_dial_sectors(&sizes);
+
+        // Morph handoff from MFT Ring (exit_t 0.45..1.00) -> full settled dial
+        let ring_alpha = morph_t
+            .map(|mt| smoothstep(((mt - 0.50) / 0.28).clamp(0., 1.)))
             .unwrap_or(1.0);
-        let switch_anim = if is_morphing {
-            None
+        let card_enter = morph_t
+            .map(|mt| ((mt - 0.56) / 0.44).clamp(0., 1.))
+            .unwrap_or(1.0);
+        let card_alpha = smoothstep(card_enter);
+        let card_slide_x = (1. - ease_out_quint(card_enter)) * 38.;
+        let conn_draw = morph_t
+            .map(|mt| ((mt - 0.62) / 0.36).clamp(0., 1.))
+            .unwrap_or(1.0);
+        let nav_alpha = morph_t
+            .map(|mt| smoothstep(((mt - 0.54) / 0.38).clamp(0., 1.)))
+            .unwrap_or(1.0);
+
+        let blade_pop_t = if let Some(mt) = morph_t {
+            ((mt - 0.58) / 0.40).clamp(0., 1.)
         } else {
-            self.batch_switch_progress()
+            (self.blade_pop_at.elapsed().as_secs_f32() / BLADE_POP_SECS).clamp(0., 1.)
         };
-        let (content_enter_t, slide_dir) = if let Some((a, t)) = switch_anim {
-            (t, a.dir)
+        let recharge_t = if morph_t.is_some() {
+            1.0
         } else {
-            (enter_raw, 1.0)
+            (self.ring_recharge_at.elapsed().as_secs_f32() / RECHARGE_SECS).clamp(0., 1.)
         };
 
+        let sectors_draw: Vec<DialSectorDraw> = ring_items
+            .iter()
+            .enumerate()
+            .map(|(pos, &item_idx)| DialSectorDraw {
+                a0: spans[pos].0,
+                a1: spans[pos].1,
+                resolved: self.state.is_ring_item_resolved(slot, item_idx),
+                focused: active_item_idx == Some(item_idx),
+                protected: spec.items[item_idx].role.is_protected(),
+                shade_idx: pos,
+            })
+            .collect();
+
+        let departing = self.departing_sector.map(|(a0, a1, cleaned, started)| {
+            DepartingSector {
+                a0,
+                a1,
+                t: (started.elapsed().as_secs_f32() / DEPART_SLICE_SECS).clamp(0., 1.),
+                cleaned,
+            }
+        });
         let adopt_flight = self.adopt_anim.map(|a| {
             (
                 (a.started_at.elapsed().as_secs_f32() / ADOPT_FLIGHT_SECS).clamp(0., 1.),
                 a.card_count,
             )
         });
-        let chrome_alpha = smoothstep(enter_raw);
-        let (badge_bg, badge_fg) = Self::risk_badge_colors(spec.risk_tier, spec.confidence);
 
-        let batch_summary_right = match spec.mode {
-            BatchMode::DuplicateCompare => "每组锁定 1 份原件".into(),
-            BatchMode::LargeFolderSummary => {
-                format!("默认不动 {} 项", spec.items.len().saturating_sub(act_count))
-            }
-            _ => format!("不动 {} 项", exc_count + kept_count),
-        };
+        let geom = AiDialGeometry::for_bounds(Bounds::new(Point::default(), size(px(w), px(h))));
+        let cx_f = f32::from(geom.center.x);
+        let cy_f = f32::from(geom.center.y);
+        let (rem_adopt_count, rem_adopt_mb) = self.state.ring_remaining_adoptable(slot);
+        let (total_plan_count, _) = self.state.plan_totals();
+        let shown_plan_mb = self.displayed_plan_mb();
+        let (slot_plan_count, slot_plan_mb) = self.state.plan_in_slot(slot);
 
-        // Primary CTA text & enabled state
-        let is_already_adopted = decision == BatchDecision::Adopted && slot_plan_count > 0;
-        let can_adopt = act_count > 0;
-        let primary_label = if is_already_adopted {
-            format!(
-                "已加入计划 · {}",
-                DemoState::format_mb(slot_plan_mb)
+        let mut root = div().relative().flex_1().w_full().min_h(px(0.));
+
+        // 1. Living Mechanical Dial Ring Canvas (60-tick dial, sectors, protruding orange blade, dashed curve, flights)
+        let sectors_for_paint = sectors_draw.clone();
+        root = root.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    canvas_art::paint_ai_dial_stage(
+                        window,
+                        bounds,
+                        &sectors_for_paint,
+                        blade_pop_t,
+                        recharge_t,
+                        ring_alpha,
+                        conn_draw,
+                        departing,
+                        adopt_flight.map(|(t, _)| t),
+                        adopt_flight.map(|(_, c)| c).unwrap_or(0),
+                    );
+                },
             )
-        } else if spec.requires_explicit_selection() {
-            if can_adopt {
-                format!("加入待确认计划 · {}", DemoState::format_mb(act_mb))
-            } else if spec.mode == BatchMode::DuplicateCompare {
-                "请先逐组选择副本".into()
-            } else {
-                "请先手动选择文件夹".into()
-            }
-        } else if can_adopt {
-            format!("采纳建议 · {}", DemoState::format_mb(act_mb))
-        } else {
-            "本批已全部保留".into()
-        };
+            .absolute()
+            .size_full(),
+        );
 
-        let scan_beam = if content_enter_t < 0.99 {
-            Some(content_enter_t)
-        } else {
-            None
-        };
-        let slot_total_mb: f32 = spec
-            .items
-            .iter()
-            .map(|it| it.size_mb as f32)
-            .sum::<f32>()
-            .max(1.0);
-        let reclaim_led_count = ((act_mb as f32 / slot_total_mb) * 14.0).round() as usize;
+        // 2. Clickable Sector Number Badges (01..05) placed cleanly on each remaining solid sector!
+        if morph_t.is_none() && recharge_t > 0.65 {
+            let label_alpha = smoothstep(((recharge_t - 0.65) / 0.35).clamp(0., 1.));
+            for (pos, &item_idx) in ring_items.iter().enumerate() {
+                if self.state.is_ring_item_resolved(slot, item_idx) {
+                    continue;
+                }
+                let is_foc = active_item_idx == Some(item_idx);
+                let (a0, a1) = spans[pos];
+                let mid_deg = (a0 + a1) * 0.5;
+                let r_mid = (geom.inner_r + geom.outer_r) * 0.5
+                    + if is_foc { geom.protrude_extra * 0.45 } else { 0.0 };
+                let (s, c) = mid_deg.to_radians().sin_cos();
+                let lx = cx_f + r_mid * c;
+                let ly = cy_f + r_mid * s;
 
-        div()
-            .relative()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.))
-            // Precision architectural horizon, vernier ruler, optical X-ray scan beam & adopt flight
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        canvas_art::paint_ai_stage_overlay(
-                            window,
-                            bounds,
-                            scan_beam,
-                            adopt_flight.map(|(t, _)| t),
-                            adopt_flight.map(|(_, c)| c).unwrap_or(0),
-                        );
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            // Main non-overlapping flex stage
-            .child(
-                col()
-                    .relative()
-                    .size_full()
-                    .px(px(28.))
-                    .pt(px(14.))
-                    .pb(px(14.))
-                    .gap(px(11.))
-                    .opacity(chrome_alpha)
-                    // ROW A: Braun Precision Instrument Telemetry Header
-                    .child(
-                        row()
-                            .w_full()
-                            .flex_shrink_0()
-                            .justify_between()
-                            .items_center()
-                            .gap(px(16.))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .gap(px(5.))
-                                    .child(
-                                        row()
-                                            .gap(px(9.))
-                                            .items_center()
-                                            .child(
-                                                row()
-                                                    .gap(px(5.))
-                                                    .px(px(8.))
-                                                    .py(px(3.))
-                                                    .rounded(px(6.))
-                                                    .bg(rgb(INK))
-                                                    .child(
-                                                        div()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(rgb(GOLD)),
-                                                    )
-                                                    .child(
-                                                        mono_bold(
-                                                            format!(
-                                                                "{:02} / {:02}",
-                                                                slot + 1,
-                                                                self.state.batch_count()
-                                                            ),
-                                                            10.5,
-                                                            WHITE,
-                                                        )
-                                                        .whitespace_nowrap(),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px(px(8.))
-                                                    .py(px(2.5))
-                                                    .rounded(px(5.))
-                                                    .bg(rgb(badge_bg))
-                                                    .child(
-                                                        semibold(
-                                                            match spec.mode {
-                                                                BatchMode::CacheByApp => {
-                                                                    "低风险 · 可再生 · 较高把握"
-                                                                }
-                                                                BatchMode::VerifiedResidue => {
-                                                                    "双证据核实 · 较高把握"
-                                                                }
-                                                                BatchMode::InstallerMatch => {
-                                                                    "版本比对 · 建议核实"
-                                                                }
-                                                                BatchMode::DuplicateCompare => {
-                                                                    "逐组比对 · 手动选择"
-                                                                }
-                                                                BatchMode::LargeFolderSummary => {
-                                                                    "人工判断 · 默认不动"
-                                                                }
-                                                            },
-                                                            11.,
-                                                            badge_fg,
-                                                        )
-                                                        .whitespace_nowrap(),
-                                                    ),
-                                            )
-                                            .child(
-                                                bold(spec.headline, 18.5)
-                                                    .whitespace_nowrap()
-                                                    .truncate(),
-                                            ),
-                                    )
-                                    .child(
-                                        row()
-                                            .gap(px(8.))
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .w(px(2.5))
-                                                    .h(px(14.))
-                                                    .rounded(px(1.))
-                                                    .bg(rgb(GOLD)),
-                                            )
-                                            .child(
-                                                label(spec.basis, 12., MUTED)
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .whitespace_nowrap()
-                                                    .truncate(),
-                                            ),
-                                    ),
+                root = root.child(
+                    row()
+                        .id(format!("dial-sector-{slot}-{item_idx}"))
+                        .absolute()
+                        .left(px(lx - 22.))
+                        .top(px(ly - 16.))
+                        .w(px(44.))
+                        .h(px(32.))
+                        .cursor_pointer()
+                        .justify_center()
+                        .items_center()
+                        .opacity(label_alpha)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.state.focus_idx() != item_idx {
+                                let now = Clock::now();
+                                this.state.set_focus(item_idx);
+                                this.blade_pop_at = now;
+                                this.card_swap_at = now;
+                                cx.notify();
+                            }
+                        }))
+                        .when(!is_foc || consumed_count > 0, |d| {
+                            d.child(
+                                mono_bold(
+                                    format!("{:02}", pos + 1),
+                                    13.,
+                                    if is_foc { WHITE } else { 0xfaf9f7 },
+                                )
+                                .opacity(if is_foc { 0.92 } else { 0.85 })
+                                .whitespace_nowrap(),
                             )
-                            // Right: Oversized Hero Mono Telemetry Gauge + 14-Segment Physical LED Bar
+                        }),
+                );
+            }
+        }
+
+        // 3. Sculpted Pure-White Center Dial Face Readout (matches approved Images 1 & 2!)
+        let center_box = geom.inner_r * 1.82;
+        let center_content: Div = if let Some(item_idx) = active_item_idx {
+            let item = &spec.items[item_idx];
+            let top_caption = if consumed_count == 0 {
+                format!("BATCH {:02} / {:02} · {}", slot + 1, self.state.batch_count(), spec.short_name)
+            } else {
+                format!(
+                    "BATCH {:02} / {:02} · 剩余 {} / {} 项",
+                    slot + 1,
+                    self.state.batch_count(),
+                    remaining.len(),
+                    total_items
+                )
+            };
+            let done_ratio = consumed_count as f32 / total_items as f32;
+
+            col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .child(
+                    mono(top_caption, 11.5, MUTED)
+                        .whitespace_nowrap(),
+                )
+                .child(
+                    mono_bold(item.size_text, 34., INK)
+                        .whitespace_nowrap(),
+                )
+                .when(consumed_count == 0, |c| {
+                    c.child(
+                        label(
+                            format!("当前聚焦 · 第 {} / {} 项", active_pos + 1, total_items),
+                            13.,
+                            MUTED,
+                        )
+                        .whitespace_nowrap(),
+                    )
+                })
+                .when(consumed_count > 0, |c| {
+                    c.child(
+                        div()
+                            .mt(px(2.))
+                            .w(px(118.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(rgb(0xebe9e3))
+                            .overflow_hidden()
                             .child(
-                                row()
-                                    .flex_shrink_0()
-                                    .px(px(14.))
-                                    .py(px(7.))
-                                    .gap(px(14.))
-                                    .items_center()
-                                    .rounded(px(11.))
-                                    .bg(rgb(WHITE).opacity(0.96))
-                                    .border_1()
-                                    .border_color(rgb(0xdcd9d0))
-                                    .shadow(instrument_shadow())
-                                    .child(
-                                        col()
-                                            .gap(px(3.))
-                                            .child(
-                                                row()
-                                                    .gap(px(8.))
-                                                    .items_baseline()
-                                                    .child(
-                                                        mono_bold(
-                                                            if act_mb > 0 {
-                                                                DemoState::format_mb(act_mb)
-                                                            } else {
-                                                                "0 B".into()
-                                                            },
-                                                            21.,
-                                                            if act_count > 0 { GOLD } else { MUTED },
-                                                        )
-                                                        .whitespace_nowrap(),
-                                                    )
-                                                    .child(
-                                                        mono(
-                                                            format!("{act_count} ITEMS"),
-                                                            10.,
-                                                            MUTED,
-                                                        )
-                                                        .whitespace_nowrap(),
-                                                    ),
-                                            )
-                                            // 14-segment Braun physical capacity LED bar
-                                            .child(
-                                                row().gap(px(2.5)).children((0..14).map(|seg| {
-                                                    div()
-                                                        .w(px(7.5))
-                                                        .h(px(4.))
-                                                        .rounded(px(1.))
-                                                        .bg(rgb(if seg < reclaim_led_count {
-                                                            GOLD
-                                                        } else {
-                                                            0xeae8e1
-                                                        }))
-                                                })),
-                                            ),
-                                    )
-                                    .child(div().w(px(1.)).h(px(30.)).bg(rgb(LINE)))
-                                    .child(
-                                        col()
-                                            .gap(px(2.))
-                                            .child(
-                                                mono_bold("PROTECTED", 9.5, GREEN)
-                                                    .whitespace_nowrap(),
-                                            )
-                                            .child(
-                                                semibold(batch_summary_right, 11.5, INK)
-                                                    .whitespace_nowrap(),
-                                            ),
-                                    ),
+                                div()
+                                    .h_full()
+                                    .w(relative(done_ratio.clamp(0.08, 1.0)))
+                                    .rounded_full()
+                                    .bg(rgb(GOLD)),
                             ),
                     )
-                    // ROW B: Tailored Content Stage (flex_1)
-                    .child(match spec.mode {
-                        BatchMode::CacheByApp
-                        | BatchMode::VerifiedResidue
-                        | BatchMode::InstallerMatch => self.render_recommended_batch_body(
-                            slot,
-                            spec,
-                            focus,
-                            content_enter_t,
-                            slide_dir,
-                            cx,
-                        ),
-                        BatchMode::DuplicateCompare => self.render_duplicate_compare_body(
-                            slot,
-                            spec,
-                            focus,
-                            content_enter_t,
-                            cx,
-                        ),
-                        BatchMode::LargeFolderSummary => self.render_large_folders_body(
-                            slot,
-                            spec,
-                            focus,
-                            content_enter_t,
-                            cx,
-                        ),
-                    })
-                    // ROW C: Inline Focused-Item Detail Strip (fixed 52px height)
-                    .child(self.focused_item_detail_bar(slot, focus, focus_item, cx))
-                    // ROW D: Rock-Solid Fixed Action Bar (center 3 primary buttons NEVER shift!)
                     .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(48.))
-                            .flex_shrink_0()
-                            .child(
-                                row()
-                                    .size_full()
-                                    .justify_center()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .child(
-                                        row()
-                                            .id("btn-keep-batch")
-                                            .cursor_pointer()
-                                            .gap(px(6.))
-                                            .px(px(18.))
-                                            .h(px(42.))
-                                            .rounded_full()
-                                            .bg(rgb(WHITE).opacity(0.96))
-                                            .border_1()
-                                            .border_color(rgb(if decision == BatchDecision::Kept {
-                                                GREEN
-                                            } else {
-                                                LINE
-                                            }))
-                                            .shadow(pill_shadow())
-                                            .hover(|s| s.border_color(rgb(GREEN)))
-                                            .child(icon(
-                                                IconName::ShieldCheck,
-                                                15.,
-                                                if decision == BatchDecision::Kept {
-                                                    GREEN
-                                                } else {
-                                                    INK
-                                                },
-                                            ))
-                                            .child(
-                                                semibold(
-                                                    if decision == BatchDecision::Kept {
-                                                        "已保留本批"
-                                                    } else {
-                                                        "保留本批"
-                                                    },
-                                                    13.5,
-                                                    if decision == BatchDecision::Kept {
-                                                        GREEN
-                                                    } else {
-                                                        INK
-                                                    },
-                                                )
-                                                .whitespace_nowrap(),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let from = this.state.current_slot;
-                                                if let Some(anim) = &mut this.adopt_anim {
-                                                    anim.auto_advance = false;
-                                                }
-                                                let next = this.state.keep_current_batch();
-                                                this.sync_plan_counter_anim();
-                                                if let Some(to) = next {
-                                                    this.record_batch_switch(from, to);
-                                                }
-                                                cx.notify();
-                                            })),
-                                    )
-                                    // Primary CTA: Tactile Teenage-Engineering Hardware Keycap (never deletes immediately)
-                                    .child(
-                                        row()
-                                            .id("btn-adopt-batch")
-                                            .when(can_adopt && !is_already_adopted, |d| {
-                                                d.cursor_pointer()
-                                            })
-                                            .gap(px(8.))
-                                            .px(px(26.))
-                                            .h(px(44.))
-                                            .rounded(px(11.))
-                                            .bg(rgb(if is_already_adopted {
-                                                SOFT_GREEN
-                                            } else if can_adopt {
-                                                GOLD
-                                            } else {
-                                                0xebe9e3
-                                            }))
-                                            .border_1()
-                                            .border_color(rgb(if is_already_adopted {
-                                                GREEN
-                                            } else if can_adopt {
-                                                0xff6b2b
-                                            } else {
-                                                0xdcd9d0
-                                            }))
-                                            .when(can_adopt && !is_already_adopted, |d| {
-                                                d.shadow(keycap_shadow())
-                                                    .hover(|s| s.bg(rgb(GOLD_HOVER)))
-                                            })
-                                            .child(icon(
-                                                if is_already_adopted {
-                                                    IconName::CircleCheckBig
-                                                } else if can_adopt {
-                                                    IconName::Check
-                                                } else {
-                                                    IconName::Info
-                                                },
-                                                16.,
-                                                if is_already_adopted {
-                                                    GREEN
-                                                } else if can_adopt {
-                                                    WHITE
-                                                } else {
-                                                    MUTED
-                                                },
-                                            ))
-                                            .child(
-                                                semibold(
-                                                    primary_label,
-                                                    14.5,
-                                                    if is_already_adopted {
-                                                        GREEN
-                                                    } else if can_adopt {
-                                                        WHITE
-                                                    } else {
-                                                        MUTED
-                                                    },
-                                                )
-                                                .font_weight(FontWeight::BOLD)
-                                                .whitespace_nowrap(),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let from = this.state.current_slot;
-                                                if let Some((count, _mb)) =
-                                                    this.state.adopt_current_batch()
-                                                {
-                                                    this.sync_plan_counter_anim();
-                                                    this.adopt_anim = Some(AdoptAnim {
-                                                        started_at: Clock::now(),
-                                                        card_count: count,
-                                                        from_slot: from,
-                                                        auto_advance: true,
-                                                        advanced: false,
-                                                    });
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                    .child(
-                                        row()
-                                            .id("btn-defer-batch")
-                                            .cursor_pointer()
-                                            .gap(px(6.))
-                                            .px(px(18.))
-                                            .h(px(42.))
-                                            .rounded_full()
-                                            .bg(rgb(WHITE).opacity(0.95))
-                                            .border_1()
-                                            .border_color(rgb(LINE))
-                                            .shadow(pill_shadow())
-                                            .hover(|s| s.border_color(rgb(GOLD)))
-                                            .child(
-                                                semibold("稍后再看", 13.5, INK)
-                                                    .whitespace_nowrap(),
-                                            )
-                                            .child(icon(IconName::ArrowRight, 14., MUTED))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let from = this.state.current_slot;
-                                                if let Some(anim) = &mut this.adopt_anim {
-                                                    anim.auto_advance = false;
-                                                }
-                                                if let Some(to) = this.state.defer_current_batch()
-                                                {
-                                                    this.record_batch_switch(from, to);
-                                                }
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            // Left-anchored undo pill when current batch is already Adopted (never shifts center buttons!)
-                            .when(is_already_adopted, |bar| {
-                                bar.child(
-                                    row()
-                                        .id("btn-undo-batch")
-                                        .absolute()
-                                        .left_0()
-                                        .top(px(3.))
-                                        .cursor_pointer()
-                                        .gap(px(5.))
-                                        .px(px(14.))
-                                        .h(px(42.))
-                                        .rounded_full()
-                                        .bg(rgb(WHITE))
-                                        .border_1()
-                                        .border_color(rgb(GOLD_BORDER))
-                                        .hover(|s| s.bg(rgb(GOLD_SOFT)))
-                                        .child(icon(IconName::Undo2, 14., GOLD_TEXT))
-                                        .child(
-                                            semibold("撤销本批计划", 12.5, GOLD_TEXT)
-                                                .whitespace_nowrap(),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.undo_batch_decision(slot);
-                                            this.sync_plan_counter_anim();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            // Right-anchored Plan Review pill when plan_count > 0 (never shifts center buttons!)
-                            .when(total_plan_count > 0, |bar| {
-                                bar.child(
-                                    row()
-                                        .id("btn-open-plan")
-                                        .absolute()
-                                        .right_0()
-                                        .top(px(3.))
-                                        .cursor_pointer()
-                                        .gap(px(6.))
-                                        .px(px(16.))
-                                        .h(px(42.))
-                                        .rounded_full()
-                                        .bg(rgb(CHARCOAL_PILL))
-                                        .shadow(pill_shadow())
-                                        .hover(|s| s.bg(rgb(0x2d2c2a)))
-                                        .child(icon(IconName::FileCheck, 14., GOLD_BRIGHT))
-                                        .child(
-                                            semibold(
-                                                format!(
-                                                    "待确认计划 ({total_plan_count} 项 · {})",
-                                                    DemoState::format_mb(shown_plan_mb)
-                                                ),
-                                                12.5,
-                                                WHITE,
-                                            )
-                                            .whitespace_nowrap(),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.open_plan_review();
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
+                        label(
+                            if remaining.len() == 1 {
+                                format!("已处理 {consumed_count} 项 · 最后 1 项清空本批")
+                            } else {
+                                format!("已处理 {consumed_count} 项 · 即将清空本批")
+                            },
+                            11.8,
+                            MUTED,
+                        )
+                        .whitespace_nowrap(),
                     )
-                    // ROW E: Compact Persistent Bottom Batch Navigation (1..5)
-                    .child(self.bottom_batch_nav(cx)),
-            )
+                })
+        } else {
+            // Ring completely emptied! Celebratory cleared dial state
+            col()
+                .items_center()
+                .justify_center()
+                .gap(px(7.))
+                .child(icon(IconName::CircleCheckBig, 30., GREEN))
+                .child(bold("本批圆环已清空", 18.))
+                .child(
+                    label(
+                        if slot_plan_count > 0 {
+                            format!(
+                                "已加入计划 {slot_plan_count} 项 · {}",
+                                DemoState::format_mb(slot_plan_mb)
+                            )
+                        } else {
+                            "本批已全部由你保留".into()
+                        },
+                        12.,
+                        MUTED,
+                    )
+                    .whitespace_nowrap(),
+                )
+        };
+
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(cx_f - center_box * 0.5))
+                .top(px(cy_f - center_box * 0.5))
+                .w(px(center_box))
+                .h(px(center_box))
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(ring_alpha)
+                .child(center_content),
+        );
+
+        // 4. Right Precision Decision Panel + Subtle One-Click Whole-Ring Link Below
+        let card_top = (geom.card_anchor_y - 196.).clamp(34., (h - 460.).max(34.));
+        let right_panel = if let Some(item_idx) = active_item_idx {
+            col()
+                .w(px(geom.card_w))
+                .gap(px(16.))
+                .child(self.render_dial_decision_card(
+                    slot,
+                    spec,
+                    item_idx,
+                    active_pos,
+                    total_items,
+                    batch_total_mb,
+                    cx,
+                ))
+                // Subtle centered divider action for one-click adopting the whole ring (non-explicit batches)
+                .when(rem_adopt_count >= 2, |c| {
+                    c.child(
+                        row()
+                            .id("dial-btn-adopt-all")
+                            .w_full()
+                            .cursor_pointer()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(12.))
+                            .py(px(4.))
+                            .hover(|s| s.opacity(0.72))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some((cnt, _mb)) = this.state.adopt_remaining_ring_batch() {
+                                    let now = Clock::now();
+                                    this.sync_plan_counter_anim();
+                                    this.adopt_anim = Some(AdoptAnim {
+                                        started_at: now,
+                                        card_count: cnt,
+                                    });
+                                    this.auto_recharge_pending = Some((slot, now));
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0xd8d5cd)))
+                            .child(
+                                label(
+                                    format!(
+                                        "或者直接整批采纳本圈剩余 {rem_adopt_count} 项（{}）",
+                                        DemoState::format_mb(rem_adopt_mb)
+                                    ),
+                                    12.5,
+                                    0x5c5b56,
+                                )
+                                .whitespace_nowrap(),
+                            )
+                            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0xd8d5cd))),
+                    )
+                })
+                // For explicit batches (Duplicates / Large Folders), give a clean quiet skip/next-batch link
+                .when(spec.requires_explicit_selection(), |c| {
+                    c.child(
+                        row()
+                            .id("dial-btn-skip-batch")
+                            .w_full()
+                            .cursor_pointer()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.))
+                            .py(px(4.))
+                            .hover(|s| s.opacity(0.72))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(next) = this.state.defer_current_batch() {
+                                    let _ = next;
+                                    this.trigger_ring_recharge();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().w(px(24.)).h(px(1.)).bg(rgb(0xd8d5cd)))
+                            .child(
+                                label("此批由你逐项决定 · 或跳过先看下一批 →", 12., MUTED)
+                                    .whitespace_nowrap(),
+                            )
+                            .child(div().w(px(24.)).h(px(1.)).bg(rgb(0xd8d5cd))),
+                    )
+                })
+        } else {
+            // Empty-ring summary card (shown during hold or when returning to an already-cleared batch)
+            let next_slot = self.state.next_undecided_slot(slot);
+            col()
+                .w(px(geom.card_w))
+                .p(px(28.))
+                .gap(px(14.))
+                .rounded(px(18.))
+                .bg(rgb(WHITE).opacity(0.98))
+                .border_1()
+                .border_color(rgb(0xe3e0d8))
+                .shadow(hero_card_shadow())
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .items_center()
+                        .child(icon(IconName::CircleCheckBig, 24., GREEN))
+                        .child(bold(format!("{} · 本圈已完成", spec.short_name), 19.)),
+                )
+                .child(label(
+                    if slot_plan_count > 0 {
+                        format!(
+                            "本批共 {} 项已加入待清理计划（{}），其余已安全保留。",
+                            slot_plan_count,
+                            DemoState::format_mb(slot_plan_mb)
+                        )
+                    } else {
+                        "本批所有文件均已保留，未加入待清理计划。".into()
+                    },
+                    13.2,
+                    MUTED,
+                ))
+                .child(
+                    row()
+                        .pt(px(6.))
+                        .gap(px(10.))
+                        .child(
+                            row()
+                                .id("dial-btn-reset-ring")
+                                .cursor_pointer()
+                                .px(px(16.))
+                                .h(px(42.))
+                                .gap(px(6.))
+                                .rounded(px(10.))
+                                .bg(rgb(0xf4f3ef))
+                                .border_1()
+                                .border_color(rgb(0xdfdcd4))
+                                .hover(|s| s.border_color(rgb(GOLD)))
+                                .child(icon(IconName::RotateCcw, 14., INK))
+                                .child(semibold("重新展开本圈", 13.5, INK).whitespace_nowrap())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.state.reset_ring_batch(slot);
+                                    this.sync_plan_counter_anim();
+                                    this.trigger_ring_recharge();
+                                    cx.notify();
+                                })),
+                        )
+                        .when_some(next_slot, |r, ns| {
+                            r.child(
+                                row()
+                                    .id("dial-btn-load-next")
+                                    .flex_1()
+                                    .cursor_pointer()
+                                    .justify_center()
+                                    .h(px(42.))
+                                    .gap(px(6.))
+                                    .rounded(px(10.))
+                                    .bg(rgb(GOLD))
+                                    .shadow(keycap_shadow())
+                                    .hover(|s| s.bg(rgb(GOLD_HOVER)))
+                                    .child(
+                                        semibold(
+                                            format!(
+                                                "载入下一批 · {} →",
+                                                self.state.batch_at(ns).short_name
+                                            ),
+                                            13.5,
+                                            WHITE,
+                                        )
+                                        .font_weight(FontWeight::BOLD)
+                                        .whitespace_nowrap(),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.select_slot(ns);
+                                        this.trigger_ring_recharge();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(next_slot.is_none() && total_plan_count > 0, |r| {
+                            r.child(
+                                row()
+                                    .id("dial-btn-open-plan")
+                                    .flex_1()
+                                    .cursor_pointer()
+                                    .justify_center()
+                                    .h(px(42.))
+                                    .gap(px(6.))
+                                    .rounded(px(10.))
+                                    .bg(rgb(CHARCOAL_PILL))
+                                    .hover(|s| s.bg(rgb(0x2c2b29)))
+                                    .child(icon(IconName::FileCheck, 15., GOLD_BRIGHT))
+                                    .child(
+                                        semibold(
+                                            format!(
+                                                "核对待清理计划 ({total_plan_count} 项 · {})",
+                                                DemoState::format_mb(shown_plan_mb)
+                                            ),
+                                            13.5,
+                                            WHITE,
+                                        )
+                                        .whitespace_nowrap(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.open_plan_review();
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+        };
+
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(geom.card_left + card_slide_x))
+                .top(px(card_top))
+                .opacity(card_alpha)
+                .child(right_panel),
+        );
+
+        // 5. Bottom 5-Step Hardware Sequencer Navigation (pinned cleanly along bottom)
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(36.))
+                .right(px(36.))
+                .bottom(px(22.))
+                .opacity(nav_alpha)
+                .child(self.bottom_batch_nav(cx)),
+        );
+
+        root
     }
 
     // -------------------------------------------------------------------------
@@ -4074,32 +2962,39 @@ impl Render for ReviewDemo {
                 window.request_animation_frame();
             }
         }
-        if let Some(anim) = self.batch_switch {
-            if anim.started_at.elapsed().as_secs_f32() >= BATCH_SWITCH_SECS {
-                self.batch_switch = None;
+        if let Some((_, _, _, started)) = self.departing_sector {
+            if started.elapsed().as_secs_f32() >= DEPART_SLICE_SECS {
+                self.departing_sector = None;
             } else {
                 window.request_animation_frame();
             }
         }
-        if let Some(mut anim) = self.adopt_anim {
-            let elapsed = anim.started_at.elapsed().as_secs_f32();
-            if !anim.advanced && anim.auto_advance && elapsed >= ADOPT_ADVANCE_AT {
-                anim.advanced = true;
-                if let Some(next) = self.state.advance_to_next_undecided(anim.from_slot) {
-                    self.record_batch_switch(anim.from_slot, next);
+        if let Some((from_slot, started)) = self.auto_recharge_pending {
+            if started.elapsed().as_secs_f32() >= EMPTY_HOLD_SECS {
+                self.auto_recharge_pending = None;
+                if let Some(next_slot) = self.state.advance_to_next_undecided(from_slot) {
+                    let _ = next_slot;
+                    self.trigger_ring_recharge();
                 }
+                cx.notify();
+            } else {
+                window.request_animation_frame();
             }
-            if elapsed >= ADOPT_FLIGHT_SECS {
+        }
+        if let Some(anim) = self.adopt_anim {
+            if anim.started_at.elapsed().as_secs_f32() >= ADOPT_FLIGHT_SECS {
                 self.adopt_anim = None;
             } else {
-                self.adopt_anim = Some(anim);
                 window.request_animation_frame();
             }
         }
-        if self.plan_mb_changed_at.elapsed().as_secs_f32() < 0.68 {
-            window.request_animation_frame();
-        }
-        if self.mft_intro() < 1. || self.tab_intro() < 1. {
+        if self.blade_pop_at.elapsed().as_secs_f32() < BLADE_POP_SECS
+            || self.card_swap_at.elapsed().as_secs_f32() < CARD_SWAP_SECS
+            || self.ring_recharge_at.elapsed().as_secs_f32() < RECHARGE_SECS
+            || self.plan_mb_changed_at.elapsed().as_secs_f32() < 0.68
+            || self.mft_intro() < 1.
+            || self.tab_intro() < 1.
+        {
             window.request_animation_frame();
         }
         if self.state.modal == ModalView::Cleaning {
@@ -4160,7 +3055,7 @@ impl Render for ReviewDemo {
                                         .flex()
                                         .child(self.mft_ring_workspace(vw, body_h, cx)),
                                 )
-                                .when(morph_t > 0.22, |stack| {
+                                .when(morph_t > 0.45, |stack| {
                                     stack.child(
                                         div()
                                             .absolute()
