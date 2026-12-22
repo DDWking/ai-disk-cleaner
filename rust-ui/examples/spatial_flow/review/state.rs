@@ -21,8 +21,10 @@ pub enum OverviewStage {
     MftRing,
     /// Animated 2-phase transition: directory highlight & extraction -> ring-to-stage handoff.
     Analyzing,
-    /// After AI analysis: Proactive AI suggestion stage (still inside `空间概览`).
+    /// After AI analysis: Living Mechanical Batch Dial Ring (still inside `空间概览`).
     AiBatches,
+    /// Grand finale: Centered Master Energy Ring sweeps 360° to reclaim space & complete the story loop!
+    MasterRelease,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1160,6 +1162,14 @@ pub fn ordered_batch_indices() -> Vec<usize> {
     indices
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingUndoEntry {
+    pub slot: usize,
+    pub raw_batch: usize,
+    pub item_idx: usize,
+    pub was_clean: bool,
+}
+
 pub struct HistoryEntry {
     pub summary: String,
     pub item_names: Vec<&'static str>,
@@ -1199,8 +1209,14 @@ pub struct DemoState {
     pub ring_resolved: Vec<Vec<bool>>,
     /// Decision status per display slot.
     pub batch_decision: Vec<BatchDecision>,
+    /// Undo history for Z-key Time-Rewind animation on the mechanical dial ring.
+    pub undo_stack: Vec<RingUndoEntry>,
     pub modal: ModalView,
     pub clean_started: Option<Instant>,
+    pub master_release_sizes: Vec<u32>,
+    pub master_release_count: usize,
+    pub master_release_total_mb: u32,
+    pub master_release_done: bool,
     pub last_cleaned_count: usize,
     pub last_cleaned_mb: u32,
     pub history: Vec<HistoryEntry>,
@@ -1260,8 +1276,13 @@ impl DemoState {
             in_plan,
             ring_resolved,
             batch_decision: vec![BatchDecision::Pending; n],
+            undo_stack: Vec::new(),
             modal: ModalView::None,
             clean_started: None,
+            master_release_sizes: Vec::new(),
+            master_release_count: 0,
+            master_release_total_mb: 0,
+            master_release_done: false,
             last_cleaned_count: 0,
             last_cleaned_mb: 0,
             history: Vec::new(),
@@ -1643,6 +1664,38 @@ impl DemoState {
             .unwrap_or(false)
     }
 
+    pub fn is_ring_item_in_plan(&self, slot: usize, item_idx: usize) -> bool {
+        let raw_b = self.raw_batch_at(slot);
+        self.in_plan
+            .get(raw_b)
+            .and_then(|v| v.get(item_idx))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Rotate focus clockwise (+1) or counter-clockwise (-1) among remaining unresolved sectors.
+    pub fn step_ring_focus(&mut self, delta: isize) -> Option<usize> {
+        let slot = self.current_slot;
+        let remaining = self.ring_remaining_indices(slot);
+        if remaining.len() <= 1 {
+            return None;
+        }
+        let cur_idx = self.focus_idx();
+        let cur_pos = remaining
+            .iter()
+            .position(|&i| i == cur_idx)
+            .unwrap_or(0) as isize;
+        let len = remaining.len() as isize;
+        let next_pos = (cur_pos + delta).rem_euclid(len) as usize;
+        let next_item = remaining[next_pos];
+        if next_item != cur_idx {
+            self.focused_item[slot] = next_item;
+            Some(next_item)
+        } else {
+            None
+        }
+    }
+
     pub fn ring_remaining_indices(&self, slot: usize) -> Vec<usize> {
         self.ring_item_indices(slot)
             .into_iter()
@@ -1695,6 +1748,12 @@ impl DemoState {
         }
         self.in_plan[raw_b][item_idx] = true;
         self.ring_resolved[raw_b][item_idx] = true;
+        self.undo_stack.push(RingUndoEntry {
+            slot,
+            raw_batch: raw_b,
+            item_idx,
+            was_clean: true,
+        });
 
         let remaining = self.ring_remaining_indices(slot);
         if let Some(&next_idx) = remaining.first() {
@@ -1725,6 +1784,12 @@ impl DemoState {
             self.explicit_selected[raw_b][item_idx] = false;
         }
         self.ring_resolved[raw_b][item_idx] = true;
+        self.undo_stack.push(RingUndoEntry {
+            slot,
+            raw_batch: raw_b,
+            item_idx,
+            was_clean: false,
+        });
 
         let remaining = self.ring_remaining_indices(slot);
         if let Some(&next_idx) = remaining.first() {
@@ -1775,6 +1840,50 @@ impl DemoState {
             BatchDecision::Kept
         };
         (added_count > 0).then_some((added_count, added_mb))
+    }
+
+    /// Live AI On-Stage Guarding: automatically spots & safely parks unresolved SafetyException items
+    /// into the protected chamber (strictly out of `in_plan`) so the user watches AI actively protect
+    /// personal data live instead of making the user dismiss it manually.
+    pub fn auto_protect_batch_exceptions(&mut self, slot: usize) -> Vec<(usize, &'static str)> {
+        if slot >= self.batch_count() {
+            return Vec::new();
+        }
+        let raw_b = self.raw_batch_at(slot);
+        let spec = &BATCHES_RAW[raw_b];
+        let mut parked = Vec::new();
+        for (idx, item) in spec.items.iter().enumerate() {
+            if item.role == ItemRole::SafetyException && !self.ring_resolved[raw_b][idx] {
+                self.in_plan[raw_b][idx] = false;
+                self.ring_resolved[raw_b][idx] = true;
+                parked.push((idx, item.name));
+            }
+        }
+        if !parked.is_empty() {
+            let remaining = self.ring_remaining_indices(slot);
+            if !remaining.contains(&self.focused_item[slot]) {
+                if let Some(&first) = remaining.first() {
+                    self.focused_item[slot] = first;
+                }
+            }
+        }
+        parked
+    }
+
+    /// Time-Rewind Undo (Z / Ctrl+Z): restores the most recently decided ring sector back
+    /// into its recessed chamber and focuses it so the UI can play a reverse-fly-in animation!
+    pub fn undo_last_ring_action(&mut self) -> Option<RingUndoEntry> {
+        let entry = self.undo_stack.pop()?;
+        let raw_b = entry.raw_batch;
+        let idx = entry.item_idx;
+        self.ring_resolved[raw_b][idx] = false;
+        self.in_plan[raw_b][idx] = false;
+        self.user_kept[raw_b][idx] = false;
+        self.explicit_selected[raw_b][idx] = false;
+        self.batch_decision[entry.slot] = BatchDecision::Pending;
+        self.current_slot = entry.slot;
+        self.focused_item[entry.slot] = idx;
+        Some(entry)
     }
 
     /// Refill a batch's ring so the user can re-review every item from scratch.
@@ -1875,6 +1984,70 @@ impl DemoState {
         self.modal = ModalView::Cleaning;
         self.clean_started = Some(Instant::now());
         true
+    }
+
+    /// Launch the Grand Finale centered Master Release Ring ceremony directly on the main stage!
+    pub fn start_master_release(&mut self) -> bool {
+        let items = self.planned_items();
+        if items.is_empty() {
+            return false;
+        }
+        self.master_release_sizes = items.iter().map(|p| p.item.size_mb).collect();
+        self.master_release_count = items.len();
+        self.master_release_total_mb = items.iter().map(|p| p.item.size_mb).sum();
+        self.master_release_done = false;
+        self.modal = ModalView::None;
+        self.tab = TopTab::Overview;
+        self.stage = OverviewStage::MasterRelease;
+        self.clean_started = Some(Instant::now());
+        true
+    }
+
+    pub fn master_release_progress(&self) -> f32 {
+        if self.master_release_done {
+            return 1.0;
+        }
+        self.clean_started
+            .map(|t| (t.elapsed().as_secs_f32() / 2.15).clamp(0., 1.))
+            .unwrap_or(0.)
+    }
+
+    pub fn finish_master_release(&mut self) {
+        if self.stage != OverviewStage::MasterRelease || self.master_release_done {
+            return;
+        }
+        let items = self.planned_items();
+        let names: Vec<&'static str> = items.iter().map(|p| p.item.name).collect();
+        let total_mb: u32 = items.iter().map(|p| p.item.size_mb).sum();
+        self.last_cleaned_count = names.len().max(self.master_release_count);
+        self.last_cleaned_mb = total_mb.max(self.master_release_total_mb);
+        if !names.is_empty() {
+            for (slot, &raw_b) in self.batch_order.iter().enumerate() {
+                if self.in_plan[raw_b].iter().any(|&v| v) {
+                    self.batch_decision[slot] = BatchDecision::Executed;
+                }
+            }
+            self.history.push(HistoryEntry {
+                summary: format!("中央能量环模拟释放 · {} 项", names.len()),
+                item_names: names,
+                total_mb,
+                action_label: "模拟清理完成",
+            });
+            for row in &mut self.in_plan {
+                row.fill(false);
+            }
+            for row in &mut self.explicit_selected {
+                row.fill(false);
+            }
+            self.undo_stack.clear();
+        }
+        self.clean_started = None;
+        self.master_release_done = true;
+    }
+
+    pub fn exit_master_release(&mut self) {
+        self.stage = OverviewStage::AiBatches;
+        self.master_release_done = false;
     }
 
     pub fn clean_progress(&self) -> f32 {
@@ -2175,6 +2348,21 @@ mod tests {
         assert_eq!(state.decide_ring_item_keep(1), Some(false));
         assert_eq!(state.ring_remaining_indices(0), vec![2, 3, 4]);
         assert_eq!(state.plan_totals(), (1, 1820));
+        assert!(state.is_ring_item_in_plan(0, 0));
+        assert!(!state.is_ring_item_in_plan(0, 1));
+
+        // Watch-crown scroll wheel steps cleanly through remaining sectors
+        assert_eq!(state.step_ring_focus(1), Some(3));
+        assert_eq!(state.step_ring_focus(-1), Some(2));
+
+        // Time-Rewind Undo (Z) restores the previous item (item 1) back into the ring
+        let undone = state.undo_last_ring_action().expect("undo entry exists");
+        assert_eq!(undone.item_idx, 1);
+        assert!(!undone.was_clean);
+        assert_eq!(state.ring_remaining_indices(0), vec![1, 2, 3, 4]);
+        assert_eq!(state.focus_idx(), 1);
+        // Re-keep item 1 so subsequent assertions keep exact totals
+        assert_eq!(state.decide_ring_item_keep(1), Some(false));
 
         // Protected exception item 4 (Chrome profile) MUST reject clean, accept keep!
         assert_eq!(state.decide_ring_item_clean(4), None);
@@ -2192,5 +2380,13 @@ mod tests {
         state.reset_ring_batch(0);
         assert_eq!(state.ring_remaining_indices(0).len(), 5);
         assert_eq!(state.plan_totals(), (0, 0));
+
+        // Live AI Guard auto-protects SafetyException without ever adding it to plan
+        let parked = state.auto_protect_batch_exceptions(0);
+        assert_eq!(parked.len(), 1);
+        assert_eq!(parked[0].0, 4);
+        assert!(state.is_ring_item_resolved(0, 4));
+        assert!(!state.is_in_plan(0, 4));
+        assert_eq!(state.ring_remaining_indices(0).len(), 4);
     }
 }

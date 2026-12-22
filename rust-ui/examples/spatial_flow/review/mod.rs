@@ -180,12 +180,13 @@ pub(super) fn launch_main_direct(cx: &mut App, mode: u8) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, move |_, cx| {
-        cx.new(|_| {
-            let mut demo = ReviewDemo::new(stage, false);
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            let mut demo = ReviewDemo::new(stage, false, cx);
             if open_list {
                 demo.open_list_tab();
             }
+            window.focus(&demo.focus_handle(cx), cx);
             demo
         })
     })
@@ -271,10 +272,16 @@ fn open_main_with(
     };
     options.show = !hidden;
     options.focus = !hidden;
-    gpui_kit::open_window(options, cx, move |_, cx| {
+    gpui_kit::open_window(options, cx, move |window, cx| {
         if hidden {
             startup::disable_main_open_transition();
         }
-        cx.new(|_| ReviewDemo::new(stage, from_splash))
+        cx.new(|cx| {
+            let demo = ReviewDemo::new(stage, from_splash, cx);
+            if !hidden {
+                window.focus(&demo.focus_handle(cx), cx);
+            }
+            demo
+        })
     })
 }

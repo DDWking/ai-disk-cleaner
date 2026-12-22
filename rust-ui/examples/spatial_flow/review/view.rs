@@ -10,7 +10,7 @@
 //!   the unified plan before offline simulated cleanup.
 //! - `列表视图`: preserves DashaoHuo's existing category rail (including 大文件) + fine-grained list.
 use super::{
-    canvas_art::{self, AiDialGeometry, DepartingSector, DialSectorDraw, RingGeometry},
+    canvas_art::{self, AiDialGeometry, DepartingSector, DialSectorDraw, HoverIntent, RingGeometry},
     state::{
         BatchDecision, BatchItemSpec, BatchMode, BatchSpec,
         DRIVE_FREE_GB, DRIVE_TOTAL_GB, DRIVE_USED_GB, DemoState, ItemVisual,
@@ -25,8 +25,59 @@ const PLAN_COUNT_SECS: f32 = 0.46;
 const BLADE_POP_SECS: f32 = 0.36;
 const CARD_SWAP_SECS: f32 = 0.28;
 const DEPART_SLICE_SECS: f32 = 0.36;
+const REWIND_SLICE_SECS: f32 = 0.34;
 const RECHARGE_SECS: f32 = 0.58;
-const EMPTY_HOLD_SECS: f32 = 0.48;
+const EMPTY_HOLD_SECS: f32 = 0.62;
+const DIAL_ROT_SECS: f32 = 0.44;
+const RADAR_SLICE_SECS: f32 = 0.50;
+const CLEARED_PULSE_SECS: f32 = 0.58;
+const MASTER_DONE_PULSE_SECS: f32 = 0.85;
+const CARD_MB_SECS: f32 = 0.30;
+const WHEEL_DEBOUNCE_SECS: f32 = 0.14;
+const SHEEN_SECS: f32 = 0.56;
+const GUARD_AUTO_PROTECT_SECS: f32 = 0.54;
+const HESITATION_SECS: f32 = 3.2;
+const TAB_SLIDE_SECS: f32 = 0.34;
+
+#[derive(Clone, Copy)]
+struct UiTheme {
+    dark: bool,
+    surface: u32,
+    surface_muted: u32,
+    surface_sub: u32,
+    ink: u32,
+    muted: u32,
+    line: u32,
+    pill_bg: u32,
+}
+
+impl UiTheme {
+    fn for_mode(dark: bool) -> Self {
+        if dark {
+            Self {
+                dark: true,
+                surface: 0x191b20,
+                surface_muted: 0x23262e,
+                surface_sub: 0x1e2128,
+                ink: 0xf5f4f0,
+                muted: 0x9b9a94,
+                line: 0x2e323c,
+                pill_bg: 0x22252d,
+            }
+        } else {
+            Self {
+                dark: false,
+                surface: WHITE,
+                surface_muted: 0xf4f3ef,
+                surface_sub: 0xf3f2ee,
+                ink: INK,
+                muted: MUTED,
+                line: 0xe3e0d8,
+                pill_bg: 0xf4f2ec,
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct AdoptAnim {
@@ -34,8 +85,16 @@ struct AdoptAnim {
     card_count: usize,
 }
 
+#[derive(Clone, Copy)]
+struct DragSpin {
+    last_angle_deg: f32,
+    last_at: Clock,
+    total_moved_deg: f32,
+}
+
 pub(super) struct ReviewDemo {
     state: DemoState,
+    focus_handle: FocusHandle,
     logo: Arc<Image>,
     icons: Vec<Arc<Image>>,
     opened_at: Clock,
@@ -45,12 +104,52 @@ pub(super) struct ReviewDemo {
     plan_mb_from: f32,
     plan_mb_to: f32,
     plan_mb_changed_at: Clock,
-    // Living Mechanical Dial Ring animations
+    // v10 + v11 Living Mechanical Dial Ring animations & interactive controls
+    dark_mode: bool,
+    dial_rot_from: f32,
+    dial_rot_to: f32,
+    dial_rot_at: Clock,
+    drag_spin: Option<DragSpin>,
+    coast_vel: f32,
+    coast_last_at: Clock,
+    hover_intent: HoverIntent,
+    hovered_sector: Option<usize>,
+    hovered_sector_since: Clock,
+    mouse_light_deg: f32,
+    last_viewport: (f32, f32),
+    // v12 Living AI Partner + AIMRAN Hover Micro-Interactions
+    tab_pill_from: f32,
+    tab_pill_at: Clock,
+    hovered_mft_card: Option<usize>,
+    hovered_seq_slot: Option<usize>,
+    mft_cta_sheen_at: Option<Clock>,
+    clean_btn_sheen_at: Option<Clock>,
+    adopt_all_sheen_at: Option<Clock>,
+    master_cta_sheen_at: Option<Clock>,
+    card_cursor_local: Option<(f32, f32)>,
+    guard_scan_pending: Option<(usize, Clock)>,
+    consecutive_cleans_in_slot: usize,
+    last_user_action_at: Clock,
+    ai_whisper_note: Option<(String, bool, Clock)>,
     blade_pop_at: Clock,
     card_swap_at: Clock,
+    card_mb_from: f32,
+    card_mb_to: f32,
+    card_mb_at: Clock,
     departing_sector: Option<(f32, f32, bool, Clock)>,
+    rewinding_sector: Option<(f32, f32, bool, Clock)>,
     ring_recharge_at: Clock,
+    radar_slice_at: Clock,
+    cleared_pulse_at: Option<Clock>,
+    master_done_pulse_at: Option<Clock>,
     auto_recharge_pending: Option<(usize, Clock)>,
+    last_wheel_at: Clock,
+}
+
+impl Focusable for ReviewDemo {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 fn ease_out_quint(t: f32) -> f32 {
@@ -69,11 +168,21 @@ fn smoothstep(t: f32) -> f32 {
 }
 
 impl ReviewDemo {
-    pub(super) fn new(initial: OverviewStage, from_splash: bool) -> Self {
+    pub(super) fn new(initial: OverviewStage, from_splash: bool, cx: &mut Context<Self>) -> Self {
         let now = Clock::now();
         let settled = now - std::time::Duration::from_secs(5);
-        Self {
-            state: DemoState::new(initial),
+        let state = DemoState::new(initial);
+        let init_slot = state.current_slot;
+        let init_item = state.focus_idx();
+        let init_mb = state
+            .batch_at(init_slot)
+            .items
+            .get(init_item)
+            .map(|it| it.size_mb as f32)
+            .unwrap_or(0.);
+        let mut demo = Self {
+            state,
+            focus_handle: cx.focus_handle(),
             logo: image(LOGO),
             icons: FILES.iter().map(|f| image(f.icon)).collect(),
             opened_at: now,
@@ -83,12 +192,53 @@ impl ReviewDemo {
             plan_mb_from: 0.,
             plan_mb_to: 0.,
             plan_mb_changed_at: now,
+            dark_mode: false,
+            dial_rot_from: 0.,
+            dial_rot_to: 0.,
+            dial_rot_at: settled,
+            drag_spin: None,
+            coast_vel: 0.0,
+            coast_last_at: settled,
+            hover_intent: HoverIntent::None,
+            hovered_sector: None,
+            hovered_sector_since: settled,
+            mouse_light_deg: -45.0,
+            last_viewport: (1448., 790.),
+            tab_pill_from: 0.0,
+            tab_pill_at: settled,
+            hovered_mft_card: None,
+            hovered_seq_slot: None,
+            mft_cta_sheen_at: None,
+            clean_btn_sheen_at: None,
+            adopt_all_sheen_at: None,
+            master_cta_sheen_at: None,
+            card_cursor_local: None,
+            guard_scan_pending: (initial == OverviewStage::AiBatches).then_some((init_slot, now)),
+            consecutive_cleans_in_slot: 0,
+            last_user_action_at: now,
+            ai_whisper_note: None,
             blade_pop_at: settled,
             card_swap_at: settled,
+            card_mb_from: init_mb,
+            card_mb_to: init_mb,
+            card_mb_at: settled,
             departing_sector: None,
+            rewinding_sector: None,
             ring_recharge_at: settled,
+            radar_slice_at: settled,
+            cleared_pulse_at: None,
+            master_done_pulse_at: None,
             auto_recharge_pending: None,
-        }
+            last_wheel_at: settled,
+        };
+        let rot = demo.target_dial_rotation_for(init_slot, init_item);
+        demo.dial_rot_from = rot;
+        demo.dial_rot_to = rot;
+        demo
+    }
+
+    fn theme(&self) -> UiTheme {
+        UiTheme::for_mode(self.dark_mode)
     }
 
     pub(super) fn open_list_tab(&mut self) {
@@ -125,13 +275,289 @@ impl ReviewDemo {
         (1. - elapsed / 0.65).clamp(0., 1.)
     }
 
+    fn current_dial_rotation(&self) -> f32 {
+        let t = (self.dial_rot_at.elapsed().as_secs_f32() / DIAL_ROT_SECS).clamp(0., 1.);
+        self.dial_rot_from + (self.dial_rot_to - self.dial_rot_from) * ease_out_quint(t)
+    }
+
+    fn target_dial_rotation_for(&self, slot: usize, item_idx: usize) -> f32 {
+        if let Some((a0, a1)) = self.sector_span_for(slot, item_idx) {
+            -((a0 + a1) * 0.5)
+        } else {
+            0.0
+        }
+    }
+
+    fn spin_dial_to(&mut self, slot: usize, item_idx: usize, snap: bool) {
+        let target = self.target_dial_rotation_for(slot, item_idx);
+        let now = Clock::now();
+        if snap {
+            self.dial_rot_from = target - 30.0;
+            self.dial_rot_to = target;
+        } else {
+            let cur = self.current_dial_rotation();
+            let mut delta = ((target - cur + 540.0).rem_euclid(360.0)) - 180.0;
+            // Subtle mechanical bias so consecutive items cleanly advance into 3 o'clock
+            if delta.abs() < 0.01 {
+                delta = 0.0;
+            }
+            self.dial_rot_from = cur;
+            self.dial_rot_to = cur + delta;
+        }
+        self.dial_rot_at = now;
+    }
+
+    fn displayed_card_mb(&self, actual_mb: u32) -> u32 {
+        let t = (self.card_mb_at.elapsed().as_secs_f32() / CARD_MB_SECS).clamp(0., 1.);
+        if t >= 0.999 {
+            return actual_mb;
+        }
+        let cur = self.card_mb_from + (self.card_mb_to - self.card_mb_from) * ease_out_cubic(t);
+        cur.round().max(1.) as u32
+    }
+
+    fn sync_card_mb_anim(&mut self, next_mb: u32) {
+        let cur_shown = self.displayed_card_mb(self.card_mb_to.round().max(1.) as u32) as f32;
+        self.card_mb_from = cur_shown;
+        self.card_mb_to = next_mb as f32;
+        self.card_mb_at = Clock::now();
+    }
+
     fn trigger_ring_recharge(&mut self) {
         let now = Clock::now();
+        let slot = self.state.current_slot;
+        let rem = self.state.ring_remaining_indices(slot);
+        let next_focus = if rem.contains(&self.state.focus_idx()) {
+            Some(self.state.focus_idx())
+        } else {
+            rem.first().copied()
+        };
+        if let Some(item_idx) = next_focus {
+            self.spin_dial_to(slot, item_idx, true);
+            let mb = self.state.batch_at(slot).items[item_idx].size_mb;
+            self.sync_card_mb_anim(mb);
+        }
+        self.drag_spin = None;
+        self.coast_vel = 0.0;
+        self.hover_intent = HoverIntent::None;
+        self.hovered_sector = None;
         self.ring_recharge_at = now;
+        self.radar_slice_at = now;
         self.blade_pop_at = now;
         self.card_swap_at = now;
         self.departing_sector = None;
+        self.rewinding_sector = None;
+        self.cleared_pulse_at = None;
         self.auto_recharge_pending = None;
+        self.consecutive_cleans_in_slot = 0;
+        self.last_user_action_at = now;
+        self.ai_whisper_note = None;
+        self.guard_scan_pending = Some((slot, now));
+    }
+
+    fn sheen_progress(started: Option<Clock>) -> f32 {
+        started
+            .map(|t0| (t0.elapsed().as_secs_f32() / SHEEN_SECS).clamp(0., 1.))
+            .unwrap_or(0.)
+    }
+
+    /// Context-aware Living AI Partner voice: reads live guarding, fast clean streaks,
+    /// keep choices, undo rewinds, and hesitation pauses to speak up proactively!
+    fn current_ai_whisper(&self, slot: usize, active_item_idx: Option<usize>) -> (String, bool, bool) {
+        let spec = self.state.batch_at(slot);
+        let (rem_adopt_count, rem_adopt_mb) = self.state.ring_remaining_adoptable(slot);
+
+        // 1. Fresh reactive note (auto-protected shield, keep acknowledgement, undo confirm)
+        if let Some((ref msg, is_green, started)) = self.ai_whisper_note {
+            if started.elapsed().as_secs_f32() < 5.5 {
+                return (msg.clone(), is_green, false);
+            }
+        }
+
+        // 2. Fast Clean Streak -> proactively offer one-click whole-ring pack!
+        if self.consecutive_cleans_in_slot >= 2
+            && rem_adopt_count >= 2
+            && !spec.requires_explicit_selection()
+        {
+            return (
+                format!(
+                    "看你这批同类项都很认可，剩下 {rem_adopt_count} 项也是同类（{}），点下方即可一并打包",
+                    DemoState::format_mb(rem_adopt_mb)
+                ),
+                false,
+                true,
+            );
+        }
+
+        // 3. Hesitation Sensing (>= 3.2s pause on an item -> offer tailored tie-breaker tip!)
+        if let Some(idx) = active_item_idx
+            && self.last_user_action_at.elapsed().as_secs_f32() >= HESITATION_SECS
+        {
+            let tip = match spec.mode {
+                BatchMode::LargeFolderSummary => {
+                    "拿不准的话，这个目录长期未改动；可以先按 ← 保留，随时还能回头看"
+                }
+                BatchMode::DuplicateCompare => {
+                    "原件已绿锁保护，这份副本在下载目录里，清理不会影响原件使用"
+                }
+                BatchMode::InstallerMatch => {
+                    "本机已有更新版本在运行，旧安装包删掉后随时可从官网重下"
+                }
+                _ => "可以直接拖拽/滚轮先看其他扇区，或者随时按 Z 时光倒流撤销",
+            };
+            let _ = idx;
+            return (tip.into(), false, false);
+        }
+
+        // 4. Default proactive opening brief for each batch
+        let brief = match spec.mode {
+            BatchMode::CacheByApp => {
+                "这批缓存均可由软件自动重建，已按体积从大到小排好，你点头我再收进计划"
+            }
+            BatchMode::VerifiedResidue => {
+                "已双证据核实原程序卸载状态，只留下可安全清理的无主缓存目录"
+            }
+            BatchMode::InstallerMatch => {
+                "已比对本机已装软件版本，旧版安装引导包已为你标出版本落差"
+            }
+            BatchMode::DuplicateCompare => {
+                "已用 SHA-256 锁定每组原件并排除出清理范围，你只需决定副本去留"
+            }
+            BatchMode::LargeFolderSummary => {
+                "大体积个人目录我绝不替你预选，已做完内容结构透视供你亲自拍板"
+            }
+        };
+        (brief.into(), false, false)
+    }
+
+    /// Find which remaining unresolved sector is currently closest to 3 o'clock (`0°`)
+    /// for a given bezel rotation angle `rot_deg`.
+    fn nearest_remaining_at_3_oclock(&self, slot: usize, rot_deg: f32) -> Option<usize> {
+        let spec = self.state.batch_at(slot);
+        let ring_items = self.state.ring_item_indices(slot);
+        let sizes: Vec<u32> = ring_items.iter().map(|&idx| spec.items[idx].size_mb).collect();
+        let spans = canvas_art::compute_dial_sectors(&sizes);
+        let mut best: Option<(f32, usize)> = None;
+        for (pos, &item_idx) in ring_items.iter().enumerate() {
+            if self.state.is_ring_item_resolved(slot, item_idx) {
+                continue;
+            }
+            let mid = (spans[pos].0 + spans[pos].1) * 0.5 + rot_deg;
+            let dist = ((mid + 180.0).rem_euclid(360.0) - 180.0).abs();
+            if best.map(|(bd, _)| dist < bd).unwrap_or(true) {
+                best = Some((dist, item_idx));
+            }
+        }
+        best.map(|(_, idx)| idx)
+    }
+
+    /// Sync focus while hand-spinning or coasting; plays a crisp ratchet tick on detent change!
+    fn sync_focus_during_spin(&mut self, rot_deg: f32) {
+        let slot = self.state.current_slot;
+        if let Some(nearest) = self.nearest_remaining_at_3_oclock(slot, rot_deg)
+            && nearest != self.state.focus_idx()
+        {
+            self.state.set_focus(nearest);
+            let mb = self.state.batch_at(slot).items[nearest].size_mb;
+            self.sync_card_mb_anim(mb);
+            self.card_swap_at = Clock::now();
+        }
+    }
+
+    /// Shared Clean action (used by button click AND keyboard `→`/`Enter`/`Space`).
+    fn action_clean_item(&mut self, slot: usize, item_idx: usize) {
+        let cur_rot = self.current_dial_rotation();
+        let span = self.sector_span_for(slot, item_idx);
+        if let Some((_mb, batch_done)) = self.state.decide_ring_item_clean(item_idx) {
+            let now = Clock::now();
+            self.drag_spin = None;
+            self.coast_vel = 0.0;
+            self.hover_intent = HoverIntent::None;
+            self.sync_plan_counter_anim();
+            if let Some((a0, a1)) = span {
+                self.departing_sector = Some((a0 + cur_rot, a1 + cur_rot, true, now));
+            }
+            self.adopt_anim = Some(AdoptAnim {
+                started_at: now,
+                card_count: 1,
+            });
+            self.blade_pop_at = now;
+            self.card_swap_at = now;
+            self.consecutive_cleans_in_slot += 1;
+            self.last_user_action_at = now;
+            if batch_done {
+                self.cleared_pulse_at = Some(now);
+                self.auto_recharge_pending = Some((slot, now));
+            } else {
+                let next_idx = self.state.focus_idx();
+                self.spin_dial_to(slot, next_idx, false);
+                let next_mb = self.state.batch_at(slot).items[next_idx].size_mb;
+                self.sync_card_mb_anim(next_mb);
+            }
+        }
+    }
+
+    /// Shared Keep action (used by button click AND keyboard `←`/`Backspace`).
+    fn action_keep_item(&mut self, slot: usize, item_idx: usize) {
+        let cur_rot = self.current_dial_rotation();
+        let span = self.sector_span_for(slot, item_idx);
+        let item_name = self.state.batch_at(slot).items[item_idx].name;
+        if let Some(batch_done) = self.state.decide_ring_item_keep(item_idx) {
+            let now = Clock::now();
+            self.drag_spin = None;
+            self.coast_vel = 0.0;
+            self.hover_intent = HoverIntent::None;
+            if let Some((a0, a1)) = span {
+                self.departing_sector = Some((a0 + cur_rot, a1 + cur_rot, false, now));
+            }
+            self.blade_pop_at = now;
+            self.card_swap_at = now;
+            self.consecutive_cleans_in_slot = 0;
+            self.last_user_action_at = now;
+            self.ai_whisper_note = Some((
+                format!("收到，已为你留好「{item_name}」——同类目录后续优先保守处理"),
+                true,
+                now,
+            ));
+            if batch_done {
+                self.cleared_pulse_at = Some(now);
+                self.auto_recharge_pending = Some((slot, now));
+            } else {
+                let next_idx = self.state.focus_idx();
+                self.spin_dial_to(slot, next_idx, false);
+                let next_mb = self.state.batch_at(slot).items[next_idx].size_mb;
+                self.sync_card_mb_anim(next_mb);
+            }
+        }
+    }
+
+    /// Shared Time-Rewind Undo (`Z` / button): flies the last decided sector back into its chamber!
+    fn action_undo_last(&mut self) {
+        if let Some(entry) = self.state.undo_last_ring_action() {
+            let now = Clock::now();
+            let item_name = self.state.batch_at(entry.slot).items[entry.item_idx].name;
+            self.drag_spin = None;
+            self.coast_vel = 0.0;
+            self.auto_recharge_pending = None;
+            self.cleared_pulse_at = None;
+            self.consecutive_cleans_in_slot = 0;
+            self.last_user_action_at = now;
+            self.ai_whisper_note = Some((
+                format!("已把「{item_name}」时光倒流放回表盘，你可以重新决定"),
+                false,
+                now,
+            ));
+            self.sync_plan_counter_anim();
+            self.spin_dial_to(entry.slot, entry.item_idx, false);
+            let target_rot = self.target_dial_rotation_for(entry.slot, entry.item_idx);
+            if let Some((a0, a1)) = self.sector_span_for(entry.slot, entry.item_idx) {
+                self.rewinding_sector = Some((a0 + target_rot, a1 + target_rot, entry.was_clean, now));
+            }
+            let mb = self.state.batch_at(entry.slot).items[entry.item_idx].size_mb;
+            self.sync_card_mb_anim(mb);
+            self.blade_pop_at = now;
+            self.card_swap_at = now;
+        }
     }
 
     fn sector_span_for(&self, slot: usize, item_idx: usize) -> Option<(f32, f32)> {
@@ -198,6 +624,7 @@ impl ReviewDemo {
     // -------------------------------------------------------------------------
 
     fn topbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = self.theme();
         let is_overview = self.state.tab == TopTab::Overview;
         let is_ai_ready = self.state.ai_ready;
         let is_analyzing = self.state.stage == OverviewStage::Analyzing;
@@ -216,6 +643,7 @@ impl ReviewDemo {
         let bar_slide_y = (1. - ease_out_quint(bar_t)) * -5.;
         let is_maximized = window.is_maximized();
         let show_ai_sparkle = is_ai_ready || morph_t > 0.28;
+        let active_tab_bg = if th.dark { GOLD } else { CHARCOAL_PILL };
 
         row()
             .id("custom-titlebar")
@@ -223,9 +651,9 @@ impl ReviewDemo {
             .w_full()
             .h(px(54.))
             .flex_shrink_0()
-            .bg(rgb(WHITE).opacity(0.94))
+            .bg(rgb(th.surface).opacity(0.95))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(th.line))
             .child(
                 row()
                     .h_full()
@@ -248,72 +676,95 @@ impl ReviewDemo {
                                     .gap(px(9.))
                                     .flex_shrink_0()
                                     .child(picture(&self.logo, 26.))
-                                    .child(bold("大扫货", 16.5).whitespace_nowrap()),
+                                    .child(
+                                        label("大扫货", 16.5, th.ink)
+                                            .font_weight(FontWeight::BOLD)
+                                            .whitespace_nowrap(),
+                                    ),
                             )
-                            .child(div().w(px(1.)).h(px(18.)).bg(rgb(LINE)).flex_shrink_0())
+                            .child(div().w(px(1.)).h(px(18.)).bg(rgb(th.line)).flex_shrink_0())
                             .child(
                                 row()
                                     .gap(px(6.))
                                     .flex_shrink_0()
-                                    .child(icon(IconName::HardDrive, 15., MUTED))
+                                    .child(icon(IconName::HardDrive, 15., th.muted))
                                     .child(
                                         semibold(
                                             format!("本地磁盘 (C:) · {:.0} GB", DRIVE_TOTAL_GB),
                                             12.5,
-                                            INK,
+                                            th.ink,
                                         )
                                         .whitespace_nowrap(),
                                     ),
                             ),
                     )
-                    // Interactive segment 1 (HTCLIENT): STRICTLY 2-VIEW SWITCHER
-                    .child(
+                    // Interactive segment 1 (HTCLIENT): STRICTLY 2-VIEW SWITCHER with AIMRAN Spring-Sliding Pill!
+                    .child({
+                        let tab_target = if is_overview { 0.0_f32 } else { 1.0_f32 };
+                        let slide_t =
+                            (self.tab_pill_at.elapsed().as_secs_f32() / TAB_SLIDE_SECS).clamp(0., 1.);
+                        // Soft spring-overshoot ease for tactile hop!
+                        let u = slide_t - 1.0;
+                        let spring = 1.0 + 2.15 * u * u * u + 1.15 * u * u;
+                        let pill_pos = (self.tab_pill_from + (tab_target - self.tab_pill_from) * spring)
+                            .clamp(-0.04, 1.04);
+                        let seg_w = 96.0_f32;
+                        let pill_left = 3.0 + pill_pos * (seg_w + 2.0);
                         row()
+                            .relative()
                             .ml(px(4.))
-                            .gap(px(3.))
+                            .gap(px(2.))
                             .p(px(3.))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(rgb(0xf4f2ec))
+                            .bg(rgb(th.pill_bg))
                             .border_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(th.line))
+                            // Sliding spring pill behind the two tabs
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(pill_left))
+                                    .top(px(3.))
+                                    .w(px(seg_w))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .bg(rgb(active_tab_bg))
+                                    .shadow(pill_shadow()),
+                            )
                             .child(
                                 row()
                                     .id("top-tab-overview")
+                                    .relative()
                                     .cursor_pointer()
-                                    .gap(px(6.))
-                                    .px(px(14.))
+                                    .w(px(seg_w))
+                                    .justify_center()
+                                    .gap(px(5.))
                                     .h(px(28.))
                                     .rounded_full()
-                                    .bg(rgb(if is_overview {
-                                        CHARCOAL_PILL
-                                    } else {
-                                        0xf4f2ec
-                                    }))
-                                    .hover(|s| {
-                                        if is_overview {
-                                            s
-                                        } else {
-                                            s.bg(rgb(WHITE).opacity(0.75))
-                                        }
-                                    })
                                     .when(show_ai_sparkle, |r| {
                                         r.child(icon(
                                             IconName::Sparkles,
-                                            13.,
-                                            if is_overview { GOLD_BRIGHT } else { GOLD_TEXT },
+                                            12.5,
+                                            if is_overview {
+                                                if th.dark { WHITE } else { GOLD_BRIGHT }
+                                            } else {
+                                                GOLD_TEXT
+                                            },
                                         ))
                                     })
                                     .child(
                                         semibold(
                                             "空间概览",
                                             12.5,
-                                            if is_overview { WHITE } else { MUTED },
+                                            if is_overview { WHITE } else { th.muted },
                                         )
                                         .whitespace_nowrap(),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.state.tab != TopTab::Overview {
+                                            this.tab_pill_from = 1.0;
+                                            this.tab_pill_at = Clock::now();
                                             this.state.tab = TopTab::Overview;
                                             this.tab_switched_at = Clock::now();
                                             cx.notify();
@@ -323,45 +774,39 @@ impl ReviewDemo {
                             .child(
                                 row()
                                     .id("top-tab-list")
+                                    .relative()
                                     .cursor_pointer()
+                                    .w(px(seg_w))
+                                    .justify_center()
                                     .gap(px(5.))
-                                    .px(px(14.))
                                     .h(px(28.))
                                     .rounded_full()
-                                    .bg(rgb(if !is_overview {
-                                        CHARCOAL_PILL
-                                    } else {
-                                        0xf4f2ec
-                                    }))
-                                    .hover(|s| {
-                                        if !is_overview {
-                                            s
-                                        } else {
-                                            s.bg(rgb(WHITE).opacity(0.75))
-                                        }
-                                    })
                                     .child(
                                         semibold(
                                             "列表视图",
                                             12.5,
-                                            if !is_overview { WHITE } else { MUTED },
+                                            if !is_overview { WHITE } else { th.muted },
                                         )
                                         .whitespace_nowrap(),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.state.tab != TopTab::ListView {
+                                            this.tab_pill_from = 0.0;
+                                            this.tab_pill_at = Clock::now();
                                             this.state.tab = TopTab::ListView;
                                             this.state.modal = ModalView::None;
                                             this.tab_switched_at = Clock::now();
                                             cx.notify();
                                         }
                                     })),
-                            ),
-                    )
+                            )
+                    })
                     // Interactive segment 1b (HTCLIENT): Live Plan Capacity Pill once AI is ready
                     .when(show_plan_pill, |bar| {
                         let has_plan = plan_count > 0;
-                        let pill_bg = if pulse_glow > 0.05 {
+                        let pill_bg = if th.dark {
+                            if has_plan || pulse_glow > 0.05 { 0x2b1912 } else { th.pill_bg }
+                        } else if pulse_glow > 0.05 {
                             GOLD_TINT
                         } else if has_plan {
                             GOLD_SOFT
@@ -371,7 +816,7 @@ impl ReviewDemo {
                         let pill_border = if has_plan || pulse_glow > 0.05 {
                             GOLD
                         } else {
-                            LINE
+                            th.line
                         };
                         let alpha = if is_ai_ready {
                             1.0
@@ -396,11 +841,11 @@ impl ReviewDemo {
                                     d.shadow(vec![BoxShadow::new(
                                         px(0.),
                                         px(2.),
-                                        rgb(GOLD).opacity(0.28 * pulse_glow).into(),
+                                        rgb(GOLD).opacity(0.32 * pulse_glow).into(),
                                     )
                                     .blur_radius(px(14.))])
                                 })
-                                .hover(|s| s.border_color(rgb(GOLD)).bg(rgb(GOLD_TINT)))
+                                .hover(|s| s.border_color(rgb(GOLD)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.state.open_plan_review();
                                     cx.notify();
@@ -408,7 +853,7 @@ impl ReviewDemo {
                                 .child(icon(
                                     IconName::FileCheck,
                                     14.,
-                                    if has_plan { GOLD } else { MUTED },
+                                    if has_plan { GOLD_BRIGHT } else { th.muted },
                                 ))
                                 .child(
                                     semibold(
@@ -421,7 +866,7 @@ impl ReviewDemo {
                                             "待确认计划 · 0 项 (空)".into()
                                         },
                                         12.5,
-                                        if has_plan { INK } else { MUTED },
+                                        if has_plan { th.ink } else { th.muted },
                                     )
                                     .whitespace_nowrap(),
                                 )
@@ -440,7 +885,7 @@ impl ReviewDemo {
                                 }),
                         )
                     })
-                    // Drag segment 2: contextual MFT / Analyzing status + flexible drag spacer
+                    // Drag segment 2: contextual status + flexible drag spacer
                     .child(
                         row()
                             .h_full()
@@ -457,15 +902,15 @@ impl ReviewDemo {
                                         .px(px(11.))
                                         .h(px(29.))
                                         .rounded_full()
-                                        .bg(rgb(GOLD_SOFT).opacity(0.92))
+                                        .bg(rgb(if th.dark { 0x2a1a13 } else { GOLD_SOFT }).opacity(0.92))
                                         .border_1()
-                                        .border_color(rgb(GOLD_BORDER))
+                                        .border_color(rgb(if th.dark { GOLD } else { GOLD_BORDER }))
                                         .child(icon(IconName::CircleCheckBig, 15., GOLD))
                                         .child(
                                             semibold(
                                                 "MFT 扫描完成 · 1.2 秒 · 128.4 万项",
                                                 12.5,
-                                                INK,
+                                                th.ink,
                                             )
                                             .whitespace_nowrap(),
                                         ),
@@ -495,7 +940,7 @@ impl ReviewDemo {
                                         ),
                                 )
                             })
-                            .when(is_ai_ready && is_overview, |bar| {
+                            .when(is_ai_ready && is_overview && self.state.stage == OverviewStage::AiBatches, |bar| {
                                 bar.child(
                                     label(
                                         format!(
@@ -504,19 +949,72 @@ impl ReviewDemo {
                                             self.state.batch_count()
                                         ),
                                         12.,
-                                        MUTED,
+                                        th.muted,
                                     )
                                     .whitespace_nowrap(),
                                 )
                             })
                             .child(div().flex_1()),
                     )
-                    // Interactive segment 2 (HTCLIENT): Right utility icons (History + Settings)
+                    // Interactive segment 2 (HTCLIENT): Undo (Z) + Theme Toggle + Sound Toggle + History + Settings
                     .child(
                         row()
                             .gap(px(4.))
                             .pr(px(10.))
                             .flex_shrink_0()
+                            .when(!self.state.undo_stack.is_empty() && self.state.stage == OverviewStage::AiBatches, |r| {
+                                r.child(
+                                    row()
+                                        .id("top-undo-btn")
+                                        .cursor_pointer()
+                                        .gap(px(5.))
+                                        .px(px(10.))
+                                        .h(px(28.))
+                                        .mr(px(4.))
+                                        .rounded_full()
+                                        .bg(rgb(th.pill_bg))
+                                        .border_1()
+                                        .border_color(rgb(th.line))
+                                        .hover(|s| s.border_color(rgb(GOLD)))
+                                        .child(icon(IconName::Undo2, 13., GOLD_BRIGHT))
+                                        .child(mono_bold("Z 撤销", 11., th.ink).whitespace_nowrap())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.action_undo_last();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            // Ceramic Pearl <-> Obsidian Titanium Lava one-click switch!
+                            .child(
+                                row()
+                                    .id("top-theme-btn")
+                                    .cursor_pointer()
+                                    .gap(px(5.))
+                                    .px(px(10.))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .bg(rgb(if th.dark { 0x262932 } else { 0xf4f2ec }))
+                                    .border_1()
+                                    .border_color(rgb(if th.dark { GOLD } else { th.line }))
+                                    .hover(|s| s.border_color(rgb(GOLD)))
+                                    .child(icon(
+                                        if th.dark { IconName::Sun } else { IconName::Moon },
+                                        13.5,
+                                        if th.dark { GOLD_BRIGHT } else { th.ink },
+                                    ))
+                                    .child(
+                                        mono_bold(
+                                            if th.dark { "暗夜钛黑" } else { "陶瓷暖白" },
+                                            10.8,
+                                            if th.dark { GOLD_BRIGHT } else { th.muted },
+                                        )
+                                        .whitespace_nowrap(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dark_mode = !this.dark_mode;
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 row()
                                     .id("top-history-btn")
@@ -524,8 +1022,8 @@ impl ReviewDemo {
                                     .justify_center()
                                     .size(px(32.))
                                     .rounded(px(8.))
-                                    .hover(|s| s.bg(rgb(0xf4f2ec)))
-                                    .child(icon(IconName::Clock, 17., INK))
+                                    .hover(|s| s.bg(rgb(th.pill_bg)))
+                                    .child(icon(IconName::Clock, 17., th.ink))
                                     .when(!self.state.history.is_empty(), |d| {
                                         d.child(
                                             div()
@@ -554,8 +1052,8 @@ impl ReviewDemo {
                                     .justify_center()
                                     .size(px(32.))
                                     .rounded(px(8.))
-                                    .hover(|s| s.bg(rgb(0xf4f2ec)))
-                                    .child(icon(IconName::Settings, 17., INK))
+                                    .hover(|s| s.bg(rgb(th.pill_bg)))
+                                    .child(icon(IconName::Settings, 17., th.ink))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.modal =
                                             if this.state.modal == ModalView::Settings {
@@ -582,9 +1080,9 @@ impl ReviewDemo {
                             .h_full()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(INK))
-                            .hover(|s| s.bg(rgb(0xf4f2ec)))
-                            .active(|s| s.bg(rgb(0xe8e4da)))
+                            .text_color(rgb(th.ink))
+                            .hover(|s| s.bg(rgb(th.pill_bg)))
+                            .active(|s| s.bg(rgb(th.line)))
                             .window_control_area(WindowControlArea::Min)
                             .child(
                                 Icon::new(gpui_kit::component::IconName::WindowMinimize)
@@ -599,9 +1097,9 @@ impl ReviewDemo {
                             .h_full()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(INK))
-                            .hover(|s| s.bg(rgb(0xf4f2ec)))
-                            .active(|s| s.bg(rgb(0xe8e4da)))
+                            .text_color(rgb(th.ink))
+                            .hover(|s| s.bg(rgb(th.pill_bg)))
+                            .active(|s| s.bg(rgb(th.line)))
                             .window_control_area(WindowControlArea::Max)
                             .child(
                                 Icon::new(if is_maximized {
@@ -620,7 +1118,7 @@ impl ReviewDemo {
                             .h_full()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(INK))
+                            .text_color(rgb(th.ink))
                             .hover(|s| s.bg(rgb(0xe81123)).text_color(rgb(WHITE)))
                             .active(|s| s.bg(rgb(0xc50f1f)).text_color(rgb(WHITE)))
                             .window_control_area(WindowControlArea::Close)
@@ -637,41 +1135,60 @@ impl ReviewDemo {
     // -------------------------------------------------------------------------
 
     fn mft_dir_card(&self, idx: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let th = self.theme();
         let dir = &MFT_DIRS[idx];
         let inspected = self.state.analyze_inspect_dir() == Some(idx);
+        let hovered = self.hovered_mft_card == Some(idx);
         let selected = self.state.selected_mft_dir == idx || inspected;
         let fill_ratio = (dir.percent / 45.0).clamp(0.08, 1.0);
         let id = format!("mft-card-{idx}");
+        let lift_y = if hovered || inspected { -4.0_f32 } else { 0.0 };
 
         col()
             .id(id)
             .w(px(width))
+            .mt(px(lift_y))
             .cursor_pointer()
-            .px(px(18.))
-            .py(px(15.))
-            .gap(px(9.))
+            .overflow_hidden()
             .rounded(px(16.))
-            .bg(rgb(if inspected { 0xfff6f1 } else { WHITE }).opacity(0.97))
+            .bg(rgb(if inspected {
+                if th.dark { 0x2b1b14 } else { 0xfff6f1 }
+            } else {
+                th.surface
+            })
+            .opacity(0.97))
             .border_1()
-            .border_color(rgb(if inspected {
+            .border_color(rgb(if inspected || hovered {
                 GOLD_BRIGHT
             } else if selected {
                 GOLD
             } else {
-                LINE
+                th.line
             }))
-            .shadow(if inspected {
+            .shadow(if inspected || hovered {
                 hero_card_shadow()
             } else {
                 card_shadow()
             })
-            .hover(|s| s.border_color(rgb(GOLD)))
+            .on_hover(cx.listener(move |this, is_hov, _, cx| {
+                if *is_hov {
+                    this.hovered_mft_card = Some(idx);
+                    if this.state.stage == OverviewStage::MftRing {
+                        this.state.selected_mft_dir = idx;
+                    }
+                } else if this.hovered_mft_card == Some(idx) {
+                    this.hovered_mft_card = None;
+                }
+                cx.notify();
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.state.stage == OverviewStage::Analyzing {
                     return;
                 }
                 if this.state.selected_mft_dir == idx {
                     this.state.list_category = MFT_DIRS[idx].list_category;
+                    this.tab_pill_from = 0.0;
+                    this.tab_pill_at = Clock::now();
                     this.state.tab = TopTab::ListView;
                     this.tab_switched_at = Clock::now();
                 } else {
@@ -679,69 +1196,100 @@ impl ReviewDemo {
                 }
                 cx.notify();
             }))
+            // AIMRAN hover top illuminated light beam
             .child(
-                row()
-                    .gap(px(12.))
-                    .items_start()
-                    .child(div().pt(px(2.)).child(self.folder_glyph(34., selected)))
+                div()
+                    .w_full()
+                    .h(px(if hovered || inspected { 3.0 } else { 0.0 }))
+                    .bg(rgb(GOLD)),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .gap(px(9.))
                     .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
+                        row()
+                            .gap(px(12.))
+                            .items_start()
+                            .child(div().pt(px(2.)).child(self.folder_glyph(34., selected || hovered)))
                             .child(
-                                row()
-                                    .gap(px(8.))
-                                    .child(bold(dir.title, 15.5).whitespace_nowrap().truncate())
-                                    .when(inspected, |r| {
-                                        r.child(
-                                            div()
-                                                .px(px(7.))
-                                                .py(px(1.5))
-                                                .rounded_full()
-                                                .bg(rgb(GOLD_SOFT))
-                                                .child(
-                                                    semibold("抽取中", 10., GOLD_TEXT)
-                                                        .whitespace_nowrap(),
-                                                ),
-                                        )
-                                    }),
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        row()
+                                            .gap(px(8.))
+                                            .child(
+                                                label(dir.title, 15.5, th.ink)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .whitespace_nowrap()
+                                                    .truncate(),
+                                            )
+                                            .when(inspected, |r| {
+                                                r.child(
+                                                    div()
+                                                        .px(px(7.))
+                                                        .py(px(1.5))
+                                                        .rounded_full()
+                                                        .bg(rgb(GOLD_SOFT))
+                                                        .child(
+                                                            semibold("抽取中", 10., GOLD_TEXT)
+                                                                .whitespace_nowrap(),
+                                                        ),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        label(dir.path, 12., th.muted)
+                                            .whitespace_nowrap()
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(4.))
+                                            .child(
+                                                mono_bold(dir.size_text, 19., th.ink)
+                                                    .whitespace_nowrap(),
+                                            ),
+                                    ),
                             )
-                            .child(label(dir.path, 12., MUTED).whitespace_nowrap().truncate())
                             .child(
                                 div()
-                                    .mt(px(4.))
-                                    .child(mono_bold(dir.size_text, 19., INK).whitespace_nowrap()),
+                                    .pt(px(22.))
+                                    .pl(px(if hovered { 4. } else { 0. }))
+                                    .child(icon(
+                                        IconName::ChevronRight,
+                                        16.,
+                                        if hovered { GOLD_BRIGHT } else { 0x9ca3af },
+                                    )),
                             ),
                     )
                     .child(
                         div()
-                            .pt(px(22.))
-                            .child(icon(IconName::ChevronRight, 16., 0x9ca3af)),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(5.5))
-                    .rounded_full()
-                    .bg(rgb(0xf0eee8))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(fill_ratio))
+                            .w_full()
+                            .h(px(5.5))
                             .rounded_full()
-                            .bg(rgb(if selected { GOLD } else { dir.bar_color })),
-                    ),
+                            .bg(rgb(if th.dark { 0x262a33 } else { 0xf0eee8 }))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fill_ratio))
+                                    .rounded_full()
+                                    .bg(rgb(if selected || hovered { GOLD } else { dir.bar_color })),
+                            ),
+                    )
+                    .when_some(dir.summary_line, |card, summary| {
+                        card.child(
+                            label(summary, 11.5, th.muted)
+                                .whitespace_nowrap()
+                                .truncate(),
+                        )
+                    }),
             )
-            .when_some(dir.summary_line, |card, summary| {
-                card.child(
-                    label(summary, 11.5, MUTED)
-                        .whitespace_nowrap()
-                        .truncate(),
-                )
-            })
     }
 
     fn mft_ring_workspace(&self, w: f32, h: f32, cx: &mut Context<Self>) -> Div {
@@ -896,40 +1444,110 @@ impl ReviewDemo {
                 }),
         );
 
+        let th = self.theme();
         let cta_label = if is_analyzing {
             "AI 正在整理建议..."
         } else {
-            "开始 AI 分析"
+            "让 AI 分批递给我审"
         };
+        let beam_phase = (self.opened_at.elapsed().as_secs_f32() * 0.28).fract();
+        let sheen_t = Self::sheen_progress(self.mft_cta_sheen_at);
+        let cta_hovered = self.mft_cta_sheen_at.is_some();
 
         stage.child(
             col()
                 .absolute()
-                .left(px(ring_cx - 210.))
-                .top(px(cta_top + (1. - cta_pos) * 22. + exit_slide * 0.45))
-                .w(px(420.))
+                .left(px(ring_cx - 268.))
+                .top(px((cta_top - 10.) + (1. - cta_pos) * 22. + exit_slide * 0.45))
+                .w(px(536.))
                 .items_center()
-                .gap(px(14.))
+                .gap(px(12.))
                 .opacity(cta_alpha)
+                // Proactive First-Sight AI Partner Whisper Banner with AIMRAN Orbiting Border Beam!
+                .child(
+                    row()
+                        .relative()
+                        .overflow_hidden()
+                        .px(px(16.))
+                        .py(px(8.))
+                        .gap(px(8.))
+                        .rounded_full()
+                        .bg(rgb(th.surface).opacity(0.95))
+                        .border_1()
+                        .border_color(rgb(if th.dark { 0x452b20 } else { GOLD_BORDER }))
+                        .shadow(pill_shadow())
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    canvas_art::paint_border_beam(
+                                        window,
+                                        bounds,
+                                        beam_phase,
+                                        18.0,
+                                        GOLD,
+                                        0.85,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(icon(IconName::Sparkles, 14., GOLD_BRIGHT))
+                        .child(
+                            semibold(
+                                if is_analyzing {
+                                    "正在优先归拢高置信度可重建缓存，并自动分离个人数据例外..."
+                                } else {
+                                    "刚帮你看了一圈 C 盘：AppData 与下载里堆了约 9.8 GB 可安全释放内容"
+                                },
+                                12.2,
+                                th.ink,
+                            )
+                            .whitespace_nowrap(),
+                        ),
+                )
                 .child(
                     row()
                         .id("start-ai-analysis-btn")
+                        .relative()
+                        .overflow_hidden()
+                        .mt(px(if cta_hovered { -2. } else { 0. }))
                         .cursor_pointer()
                         .justify_center()
                         .gap(px(9.))
-                        .w(px(248.))
-                        .h(px(56.))
+                        .px(px(28.))
+                        .h(px(54.))
                         .rounded(px(14.))
                         .bg(rgb(GOLD))
                         .border_1()
                         .border_color(rgb(0xff6b2b))
                         .shadow(keycap_shadow())
                         .hover(|s| s.bg(rgb(GOLD_HOVER)))
-                        .child(icon(IconName::Sparkles, 19., WHITE))
+                        .on_hover(cx.listener(|this, is_hov, _, cx| {
+                            this.mft_cta_sheen_at = if *is_hov { Some(Clock::now()) } else { None };
+                            cx.notify();
+                        }))
                         .child(
-                            semibold(cta_label, 18., WHITE)
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    canvas_art::paint_button_sheen(window, bounds, sheen_t);
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(icon(IconName::Sparkles, 18., WHITE))
+                        .child(
+                            semibold(cta_label, 17., WHITE)
                                 .font_weight(FontWeight::BOLD)
                                 .whitespace_nowrap(),
+                        )
+                        .child(
+                            div()
+                                .pl(px(if cta_hovered { 4. } else { 0. }))
+                                .child(icon(IconName::ArrowRight, 16., WHITE)),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.state.stage == OverviewStage::MftRing {
@@ -937,18 +1555,6 @@ impl ReviewDemo {
                                 cx.notify();
                             }
                         })),
-                )
-                .child(
-                    label(
-                        if is_analyzing {
-                            "正在从高置信度可重建缓存开始归拢，并自动分离安全例外..."
-                        } else {
-                            "MFT 已就绪 · 点击后由 AI 按清理置信度从高到低主动递交建议"
-                        },
-                        13.,
-                        MUTED,
-                    )
-                    .whitespace_nowrap(),
                 ),
         )
     }
@@ -1456,14 +2062,16 @@ impl ReviewDemo {
                     String::new()
                 };
 
+                let th = self.theme();
+                let seq_hovered = self.hovered_seq_slot == Some(slot);
                 let key_bg = if active {
-                    CHARCOAL_PILL
+                    if th.dark { 0x262a34 } else { CHARCOAL_PILL }
                 } else if planned_mb > 0 {
-                    0xfff6f1
+                    if th.dark { 0x281b15 } else { 0xfff6f1 }
                 } else if remaining == 0 {
-                    SOFT_GREEN
+                    if th.dark { 0x152721 } else { SOFT_GREEN }
                 } else {
-                    WHITE
+                    th.surface
                 };
 
                 col()
@@ -1471,30 +2079,34 @@ impl ReviewDemo {
                     .flex_1()
                     .min_w(px(0.))
                     .h_full()
+                    .mt(px(if seq_hovered && !active { -4. } else { 0. }))
                     .cursor_pointer()
                     .overflow_hidden()
                     .rounded(px(10.))
-                    .bg(rgb(key_bg).opacity(if active { 0.98 } else { 0.95 }))
+                    .bg(rgb(key_bg).opacity(if active { 0.99 } else { 0.95 }))
                     .border_1()
                     .border_color(rgb(if active {
-                        INK
+                        if th.dark { GOLD } else { INK }
+                    } else if seq_hovered {
+                        GOLD_BRIGHT
                     } else if planned_mb > 0 {
-                        GOLD_BORDER
+                        if th.dark { 0x6b2f16 } else { GOLD_BORDER }
                     } else {
-                        0xe6e3dc
+                        th.line
                     }))
-                    .shadow(if active {
+                    .shadow(if active || seq_hovered {
                         hero_card_shadow()
                     } else {
                         instrument_shadow()
                     })
-                    .hover(|s| {
-                        if active {
-                            s
-                        } else {
-                            s.border_color(rgb(GOLD))
+                    .on_hover(cx.listener(move |this, is_hov, _, cx| {
+                        if *is_hov {
+                            this.hovered_seq_slot = Some(slot);
+                        } else if this.hovered_seq_slot == Some(slot) {
+                            this.hovered_seq_slot = None;
                         }
-                    })
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.state.current_slot != slot {
                             this.state.select_slot(slot);
@@ -1502,8 +2114,19 @@ impl ReviewDemo {
                             cx.notify();
                         }
                     }))
-                    // Signature vivid orange top accent LED bar on active step!
-                    .child(div().w_full().h(px(if active { 3.0 } else { 0.0 })).bg(rgb(GOLD)))
+                    // Signature vivid orange top accent LED bar on active or hovered step!
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(if active {
+                                3.0
+                            } else if seq_hovered {
+                                2.2
+                            } else {
+                                0.0
+                            }))
+                            .bg(rgb(GOLD)),
+                    )
                     .child(
                         row()
                             .flex_1()
@@ -1511,6 +2134,32 @@ impl ReviewDemo {
                             .gap(px(7.))
                             .items_center()
                             .justify_center()
+                            // Braun / Teenage Engineering precision status LED pip
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(if active {
+                                        GOLD_BRIGHT
+                                    } else if planned_mb > 0 {
+                                        GOLD
+                                    } else if remaining == 0 && total > 0 {
+                                        GREEN
+                                    } else if th.dark {
+                                        0x4b505d
+                                    } else {
+                                        0xc9c6be
+                                    }))
+                                    .when(active, |d| {
+                                        d.shadow(vec![BoxShadow::new(
+                                            px(0.),
+                                            px(0.),
+                                            rgb(GOLD_BRIGHT).opacity(0.65).into(),
+                                        )
+                                        .blur_radius(px(6.))])
+                                    }),
+                            )
                             .child(
                                 mono_bold(
                                     format!("{:02}", slot + 1),
@@ -1518,11 +2167,11 @@ impl ReviewDemo {
                                     if active {
                                         GOLD_BRIGHT
                                     } else if planned_mb > 0 {
-                                        GOLD_TEXT
+                                        if th.dark { GOLD_BRIGHT } else { GOLD_TEXT }
                                     } else if remaining == 0 {
                                         GREEN
                                     } else {
-                                        MUTED
+                                        th.muted
                                     },
                                 )
                                 .whitespace_nowrap(),
@@ -1531,7 +2180,7 @@ impl ReviewDemo {
                                 semibold(
                                     spec.short_name,
                                     13.,
-                                    if active { WHITE } else { INK },
+                                    if active { WHITE } else { th.ink },
                                 )
                                 .whitespace_nowrap()
                                 .truncate(),
@@ -1544,7 +2193,7 @@ impl ReviewDemo {
                                         if active {
                                             if planned_mb > 0 { GOLD_BRIGHT } else { 0xd0cec6 }
                                         } else if planned_mb > 0 {
-                                            GOLD_TEXT
+                                            if th.dark { GOLD_BRIGHT } else { GOLD_TEXT }
                                         } else {
                                             GREEN
                                         },
@@ -1557,7 +2206,7 @@ impl ReviewDemo {
             }))
     }
 
-    /// Right-side Precision Decision Card anchored to the protruding brand-orange ring sector.
+    /// Right-side Precision Decision Card anchored to the 3 o'clock mechanical lock.
     fn render_dial_decision_card(
         &self,
         slot: usize,
@@ -1568,6 +2217,7 @@ impl ReviewDemo {
         batch_total_mb: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let th = self.theme();
         let item = &spec.items[item_idx];
         let is_protected = item.role.is_protected();
         let (dot_col, badge_text) = Self::dial_status_badge(spec, item);
@@ -1578,19 +2228,46 @@ impl ReviewDemo {
         let swap_dy = (1. - ease_out_quint(swap_t)) * 10.;
 
         let top_bar_col = if is_protected { GREEN } else { GOLD };
+        let spotlight_cursor = self.card_cursor_local;
+        let spot_col = if is_protected { GREEN } else { GOLD_BRIGHT };
+        let dark_mode = th.dark;
+        let clean_sheen_t = Self::sheen_progress(self.clean_btn_sheen_at);
+        let clean_hovered = self.hover_intent == HoverIntent::Clean;
 
         let mut card = col()
+            .relative()
             .w_full()
             .mt(px(swap_dy))
             .opacity(swap_alpha)
             .overflow_hidden()
             .rounded(px(18.))
-            .bg(rgb(WHITE).opacity(0.99))
+            .bg(rgb(th.surface).opacity(0.99))
             .border_1()
-            .border_color(rgb(0xe3e0d8))
+            .border_color(rgb(if spotlight_cursor.is_some() {
+                if is_protected { GREEN } else { GOLD_BORDER }
+            } else {
+                th.line
+            }))
             .shadow(hero_card_shadow())
+            // AIMRAN Cursor-Following Radial Spotlight across the card surface!
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        canvas_art::paint_card_spotlight(
+                            window,
+                            bounds,
+                            spotlight_cursor,
+                            spot_col,
+                            dark_mode,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             // Crisp 3.5px brand-orange (or emerald-protected) top accent rail
-            .child(div().w_full().h(px(3.5)).bg(rgb(top_bar_col)));
+            .child(div().relative().w_full().h(px(3.5)).bg(rgb(top_bar_col)));
 
         let mut body = col()
             .w_full()
@@ -1607,7 +2284,7 @@ impl ReviewDemo {
                         mono_bold(
                             format!("ITEM {:02} / {:02}", item_pos + 1, total_items),
                             12.,
-                            MUTED,
+                            th.muted,
                         )
                         .whitespace_nowrap(),
                     )
@@ -1626,7 +2303,8 @@ impl ReviewDemo {
                     .items_center()
                     .child(self.item_visual(item.visual, 36.))
                     .child(
-                        bold(item.name, 20.)
+                        label(item.name, 20., th.ink)
+                            .font_weight(FontWeight::BOLD)
                             .flex_1()
                             .min_w_0()
                             .whitespace_nowrap()
@@ -1635,16 +2313,23 @@ impl ReviewDemo {
             )
             // Row 3: Crisp Cascadia Mono real path
             .child(
-                mono(item.dir, 12.2, 0x4b4a45)
+                mono(item.dir, 12.2, if th.dark { 0x9b9ca6 } else { 0x4b4a45 })
                     .w_full()
                     .whitespace_nowrap()
                     .truncate(),
             )
-            // Row 4: MASSIVE Bold Mono Capacity + 12-Segment Orange LED Scale Bar
+            // Row 4: MASSIVE Rolling Mechanical Capacity Readout + 12-Segment Orange LED Scale Bar
             .child(
                 col()
                     .gap(px(9.))
-                    .child(mono_bold(item.size_text, 32., INK).whitespace_nowrap())
+                    .child(
+                        mono_bold(
+                            DemoState::format_mb(self.displayed_card_mb(item.size_mb)),
+                            32.,
+                            th.ink,
+                        )
+                        .whitespace_nowrap(),
+                    )
                     .child(
                         row()
                             .w_full()
@@ -1663,6 +2348,8 @@ impl ReviewDemo {
                                         } else {
                                             GOLD
                                         }
+                                    } else if th.dark {
+                                        0x262a33
                                     } else {
                                         0xebe9e3
                                     }))
@@ -1683,11 +2370,11 @@ impl ReviewDemo {
                         .px(px(12.))
                         .py(px(7.))
                         .rounded(px(9.))
-                        .bg(rgb(0xf7f5f0))
+                        .bg(rgb(th.surface_sub))
                         .border_1()
-                        .border_color(rgb(0xe8e5dd))
+                        .border_color(rgb(th.line))
                         .items_center()
-                        .child(mono(left_ver, 11.5, MUTED).whitespace_nowrap())
+                        .child(mono(left_ver, 11.5, th.muted).whitespace_nowrap())
                         .child(div().flex_1().h(px(1.5)).bg(rgb(GOLD).opacity(0.75)))
                         .child(icon(IconName::ArrowRight, 12., GOLD))
                         .child(
@@ -1696,7 +2383,7 @@ impl ReviewDemo {
                                 .px(px(9.))
                                 .py(px(3.))
                                 .rounded(px(6.))
-                                .bg(rgb(INK))
+                                .bg(rgb(if th.dark { 0x0d0e11 } else { INK }))
                                 .child(div().size(px(6.)).rounded_full().bg(rgb(GREEN)))
                                 .child(mono_bold(right_ver, 11., WHITE).whitespace_nowrap()),
                         ),
@@ -1710,9 +2397,9 @@ impl ReviewDemo {
                             .p(px(11.))
                             .gap(px(6.))
                             .rounded(px(10.))
-                            .bg(rgb(0xf3faf7))
+                            .bg(rgb(if th.dark { 0x152721 } else { 0xf3faf7 }))
                             .border_1()
-                            .border_color(rgb(0xd2ebe0))
+                            .border_color(rgb(if th.dark { 0x225c49 } else { 0xd2ebe0 }))
                             .child(
                                 row()
                                     .justify_between()
@@ -1731,7 +2418,7 @@ impl ReviewDemo {
                                             .px(px(7.))
                                             .py(px(2.))
                                             .rounded(px(4.))
-                                            .bg(rgb(INK))
+                                            .bg(rgb(if th.dark { 0x0d0e11 } else { INK }))
                                             .child(
                                                 mono_bold("SHA-256 · 100%", 9.5, WHITE)
                                                     .whitespace_nowrap(),
@@ -1742,7 +2429,7 @@ impl ReviewDemo {
                                 mono(
                                     format!("{} ({})", orig.dir, orig.modified),
                                     11.,
-                                    0x355c4d,
+                                    if th.dark { 0x89d6bc } else { 0x355c4d },
                                 )
                                 .whitespace_nowrap()
                                 .truncate(),
@@ -1757,9 +2444,9 @@ impl ReviewDemo {
                         .p(px(10.))
                         .gap(px(6.))
                         .rounded(px(10.))
-                        .bg(rgb(0xf7f5f0))
+                        .bg(rgb(th.surface_sub))
                         .border_1()
-                        .border_color(rgb(0xe8e5dd))
+                        .border_color(rgb(th.line))
                         .child(
                             row()
                                 .w_full()
@@ -1781,8 +2468,12 @@ impl ReviewDemo {
                                     .items_center()
                                     .child(div().size(px(7.)).rounded(px(2.)).bg(rgb(s.color)))
                                     .child(
-                                        mono(format!("{} {}%", s.label, s.percent), 10.5, 0x454440)
-                                            .whitespace_nowrap(),
+                                        mono(
+                                            format!("{} {}%", s.label, s.percent),
+                                            10.5,
+                                            if th.dark { 0xbdbcb6 } else { 0x454440 },
+                                        )
+                                        .whitespace_nowrap(),
                                     )
                             }),
                         )),
@@ -1799,7 +2490,7 @@ impl ReviewDemo {
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(5.))
-                                .bg(rgb(INK))
+                                .bg(rgb(if th.dark { 0x0d0e11 } else { INK }))
                                 .child(div().size(px(5.5)).rounded_full().bg(rgb(GOLD)))
                                 .child(mono_bold("UNLINKED", 10., WHITE).whitespace_nowrap()),
                         )
@@ -1809,7 +2500,7 @@ impl ReviewDemo {
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(5.))
-                                .bg(rgb(SOFT_GREEN))
+                                .bg(rgb(if th.dark { 0x152721 } else { SOFT_GREEN }))
                                 .child(icon(IconName::ShieldCheck, 11.5, GREEN))
                                 .child(semibold(*tag, 11., GREEN).whitespace_nowrap())
                         })),
@@ -1818,7 +2509,7 @@ impl ReviewDemo {
             _ => {}
         }
 
-        // Row 5: Clean Warm-Gray AI Evidence Box
+        // Row 5: Clean Warm-Gray (or Dark Titanium) AI Evidence Box
         body = body.child(
             col()
                 .w_full()
@@ -1826,22 +2517,27 @@ impl ReviewDemo {
                 .py(px(12.))
                 .gap(px(4.))
                 .rounded(px(11.))
-                .bg(rgb(if is_protected { 0xf2faf6 } else { 0xf3f2ee }))
+                .bg(rgb(if is_protected {
+                    if th.dark { 0x152721 } else { 0xf2faf6 }
+                } else {
+                    th.surface_sub
+                }))
                 .child(
-                    label(item.reason, 13., 0x2f2e2b).line_height(px(20.)),
+                    label(item.reason, 13., if th.dark { 0xe5e4de } else { 0x2f2e2b })
+                        .line_height(px(20.)),
                 )
                 .child(
                     label(
                         format!("{} · 修改于 {}", item.evidence_detail, item.modified),
                         11.2,
-                        MUTED,
+                        th.muted,
                     )
                     .whitespace_nowrap()
                     .truncate(),
                 ),
         );
 
-        // Row 6: Tactile Hardware Decision Keys (ZERO checkboxes!)
+        // Row 6: Tactile Hardware Decision Keys (Hover Pre-Cock + Keycap Legends!)
         let actions = if is_protected {
             row()
                 .w_full()
@@ -1857,26 +2553,31 @@ impl ReviewDemo {
                         .rounded(px(11.))
                         .bg(rgb(GREEN))
                         .hover(|s| s.bg(rgb(0x1c7d60)))
+                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                            this.hover_intent = if *hovered {
+                                HoverIntent::Keep
+                            } else {
+                                HoverIntent::None
+                            };
+                            cx.notify();
+                        }))
                         .child(icon(IconName::ShieldCheck, 16., WHITE))
                         .child(
-                            semibold("确认保留此项（AI 已保护） →", 14.5, WHITE)
+                            semibold("确认保留此项（AI 已保护）", 14.2, WHITE)
                                 .font_weight(FontWeight::BOLD)
                                 .whitespace_nowrap(),
                         )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.5))
+                                .rounded(px(4.))
+                                .bg(rgb(0x000000).opacity(0.22))
+                                .child(mono_bold("← / Enter", 10., WHITE).whitespace_nowrap()),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let span = this.sector_span_for(slot, item_idx);
-                            if let Some(batch_done) = this.state.decide_ring_item_keep(item_idx) {
-                                let now = Clock::now();
-                                if let Some((a0, a1)) = span {
-                                    this.departing_sector = Some((a0, a1, false, now));
-                                }
-                                this.blade_pop_at = now;
-                                this.card_swap_at = now;
-                                if batch_done {
-                                    this.auto_recharge_pending = Some((slot, now));
-                                }
-                                cx.notify();
-                            }
+                            this.action_keep_item(slot, item_idx);
+                            cx.notify();
                         })),
                 )
         } else {
@@ -1887,76 +2588,95 @@ impl ReviewDemo {
                 .child(
                     row()
                         .id("dial-btn-keep")
-                        .w(px(142.))
+                        .w(px(148.))
                         .h(px(46.))
                         .cursor_pointer()
                         .justify_center()
+                        .gap(px(6.))
                         .rounded(px(11.))
-                        .bg(rgb(0xf4f3ef))
+                        .bg(rgb(th.surface_muted))
                         .border_1()
-                        .border_color(rgb(0xdfdcd4))
-                        .hover(|s| s.bg(rgb(SOFT_GREEN)).border_color(rgb(GREEN)))
-                        .child(semibold("保留此项", 14.5, INK).whitespace_nowrap())
+                        .border_color(rgb(th.line))
+                        .hover(|s| {
+                            s.bg(rgb(if th.dark { 0x152721 } else { SOFT_GREEN }))
+                                .border_color(rgb(GREEN))
+                        })
+                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                            this.hover_intent = if *hovered {
+                                HoverIntent::Keep
+                            } else {
+                                HoverIntent::None
+                            };
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(if th.dark { 0x2d313b } else { 0xe5e3dc }))
+                                .child(mono_bold("←", 10., th.muted)),
+                        )
+                        .child(semibold("保留此项", 14., th.ink).whitespace_nowrap())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let span = this.sector_span_for(slot, item_idx);
-                            if let Some(batch_done) = this.state.decide_ring_item_keep(item_idx) {
-                                let now = Clock::now();
-                                if let Some((a0, a1)) = span {
-                                    this.departing_sector = Some((a0, a1, false, now));
-                                }
-                                this.blade_pop_at = now;
-                                this.card_swap_at = now;
-                                if batch_done {
-                                    this.auto_recharge_pending = Some((slot, now));
-                                }
-                                cx.notify();
-                            }
+                            this.action_keep_item(slot, item_idx);
+                            cx.notify();
                         })),
                 )
                 .child(
                     row()
                         .id("dial-btn-clean")
+                        .relative()
+                        .overflow_hidden()
                         .flex_1()
                         .h(px(46.))
+                        .mt(px(if clean_hovered { -2. } else { 0. }))
                         .cursor_pointer()
                         .justify_center()
-                        .gap(px(6.))
+                        .gap(px(7.))
                         .rounded(px(11.))
                         .bg(rgb(GOLD))
                         .border_1()
                         .border_color(rgb(0xff6b2b))
                         .shadow(keycap_shadow())
                         .hover(|s| s.bg(rgb(GOLD_HOVER)))
+                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                            this.hover_intent = if *hovered {
+                                HoverIntent::Clean
+                            } else {
+                                HoverIntent::None
+                            };
+                            this.clean_btn_sheen_at = if *hovered { Some(Clock::now()) } else { None };
+                            cx.notify();
+                        }))
+                        // AIMRAN Diagonal Metallic Sheen Sweep on hover!
                         .child(
-                            semibold(
-                                format!("加入清理 · {} →", item.size_text),
-                                14.5,
-                                WHITE,
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    canvas_art::paint_button_sheen(window, bounds, clean_sheen_t);
+                                },
                             )
-                            .font_weight(FontWeight::BOLD)
-                            .whitespace_nowrap(),
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(
+                            semibold(format!("加入清理 · {}", item.size_text), 14.2, WHITE)
+                                .font_weight(FontWeight::BOLD)
+                                .whitespace_nowrap(),
+                        )
+                        .child(
+                            div()
+                                .ml(px(if clean_hovered { 4. } else { 0. }))
+                                .px(px(5.5))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(0x000000).opacity(0.22))
+                                .child(mono_bold("→", 10., WHITE)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let span = this.sector_span_for(slot, item_idx);
-                            if let Some((_mb, batch_done)) =
-                                this.state.decide_ring_item_clean(item_idx)
-                            {
-                                let now = Clock::now();
-                                this.sync_plan_counter_anim();
-                                if let Some((a0, a1)) = span {
-                                    this.departing_sector = Some((a0, a1, true, now));
-                                }
-                                this.adopt_anim = Some(AdoptAnim {
-                                    started_at: now,
-                                    card_count: 1,
-                                });
-                                this.blade_pop_at = now;
-                                this.card_swap_at = now;
-                                if batch_done {
-                                    this.auto_recharge_pending = Some((slot, now));
-                                }
-                                cx.notify();
-                            }
+                            this.action_clean_item(slot, item_idx);
+                            cx.notify();
                         })),
                 )
         };
@@ -1965,8 +2685,8 @@ impl ReviewDemo {
         card
     }
 
-    /// Scene 2: Living Mechanical Batch Dial Ring (left) + Precision Decision Card (right)
-    /// + 5-Step Bottom Sequencer Bar.
+    /// Scene 2 (v10): Rotating Mechanical Batch Dial Ring (fixed 3 o'clock lock, recessed empty chambers,
+    /// 0.48s radar slice, wheel scroll) + Optical Inspection Deck (right) + Hardware LED Sequencer.
     fn ai_batches_workspace(
         &self,
         w: f32,
@@ -1980,6 +2700,7 @@ impl ReviewDemo {
         let remaining = self.state.ring_remaining_indices(slot);
         let total_items = ring_items.len().max(1);
         let consumed_count = total_items.saturating_sub(remaining.len());
+        let done_ratio = consumed_count as f32 / total_items as f32;
 
         // Ensure focused item points to a remaining unresolved sector when any remain
         let raw_focus = self.state.focus_idx();
@@ -2015,6 +2736,15 @@ impl ReviewDemo {
             .map(|mt| smoothstep(((mt - 0.54) / 0.38).clamp(0., 1.)))
             .unwrap_or(1.0);
 
+        let dial_rot = if let Some(mt) = morph_t {
+            let target = active_item_idx
+                .map(|idx| self.target_dial_rotation_for(slot, idx))
+                .unwrap_or(0.0);
+            target - (1.0 - smoothstep(((mt - 0.48) / 0.52).clamp(0., 1.))) * 38.0
+        } else {
+            self.current_dial_rotation()
+        };
+
         let blade_pop_t = if let Some(mt) = morph_t {
             ((mt - 0.58) / 0.40).clamp(0., 1.)
         } else {
@@ -2025,7 +2755,21 @@ impl ReviewDemo {
         } else {
             (self.ring_recharge_at.elapsed().as_secs_f32() / RECHARGE_SECS).clamp(0., 1.)
         };
+        let radar_t = if let Some(mt) = morph_t {
+            (mt > 0.52).then_some(((mt - 0.52) / 0.48).clamp(0., 1.))
+        } else {
+            let e = self.radar_slice_at.elapsed().as_secs_f32();
+            (e < RADAR_SLICE_SECS).then_some((e / RADAR_SLICE_SECS).clamp(0., 1.))
+        };
+        let cleared_pulse_t = self.cleared_pulse_at.and_then(|t0| {
+            let e = t0.elapsed().as_secs_f32();
+            (e < CLEARED_PULSE_SECS).then_some((e / CLEARED_PULSE_SECS).clamp(0., 1.))
+        });
+        let signal_phase = (self.opened_at.elapsed().as_secs_f32() * 0.62).fract();
 
+        let hov_lift_t = ease_out_cubic(
+            (self.hovered_sector_since.elapsed().as_secs_f32() / 0.18).clamp(0., 1.),
+        );
         let sectors_draw: Vec<DialSectorDraw> = ring_items
             .iter()
             .enumerate()
@@ -2033,7 +2777,15 @@ impl ReviewDemo {
                 a0: spans[pos].0,
                 a1: spans[pos].1,
                 resolved: self.state.is_ring_item_resolved(slot, item_idx),
+                cleaned: self.state.is_ring_item_in_plan(slot, item_idx),
                 focused: active_item_idx == Some(item_idx),
+                hover_lift: if self.hovered_sector == Some(item_idx)
+                    && active_item_idx != Some(item_idx)
+                {
+                    hov_lift_t
+                } else {
+                    0.0
+                },
                 protected: spec.items[item_idx].role.is_protected(),
                 shade_idx: pos,
             })
@@ -2047,6 +2799,14 @@ impl ReviewDemo {
                 cleaned,
             }
         });
+        let rewinding = self.rewinding_sector.map(|(a0, a1, cleaned, started)| {
+            DepartingSector {
+                a0,
+                a1,
+                t: (started.elapsed().as_secs_f32() / REWIND_SLICE_SECS).clamp(0., 1.),
+                cleaned,
+            }
+        });
         let adopt_flight = self.adopt_anim.map(|a| {
             (
                 (a.started_at.elapsed().as_secs_f32() / ADOPT_FLIGHT_SECS).clamp(0., 1.),
@@ -2054,6 +2814,7 @@ impl ReviewDemo {
             )
         });
 
+        let th = self.theme();
         let geom = AiDialGeometry::for_bounds(Bounds::new(Point::default(), size(px(w), px(h))));
         let cx_f = f32::from(geom.center.x);
         let cy_f = f32::from(geom.center.y);
@@ -2061,10 +2822,175 @@ impl ReviewDemo {
         let (total_plan_count, _) = self.state.plan_totals();
         let shown_plan_mb = self.displayed_plan_mb();
         let (slot_plan_count, slot_plan_mb) = self.state.plan_in_slot(slot);
+        let dark_mode = self.dark_mode;
+        let hover_intent = self.hover_intent;
+        let light_deg = self.mouse_light_deg;
+        let breath_phase = (self.opened_at.elapsed().as_secs_f32() * 0.36).fract();
+        let beam_phase = (self.opened_at.elapsed().as_secs_f32() * 0.24).fract();
 
-        let mut root = div().relative().flex_1().w_full().min_h(px(0.));
+        let mut root = div()
+            .relative()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.))
+            // Hand-spin drag start inside the mechanical dial annulus!
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    if this.state.modal != ModalView::None {
+                        return;
+                    }
+                    let (vw, bh) = this.last_viewport;
+                    let g = AiDialGeometry::for_bounds(Bounds::new(
+                        Point::default(),
+                        size(px(vw), px(bh)),
+                    ));
+                    let dx = f32::from(ev.position.x) - f32::from(g.center.x);
+                    let dy = (f32::from(ev.position.y) - 54.0) - f32::from(g.center.y);
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist >= g.inner_r * 0.85 && dist <= g.outer_r + g.protrude_extra + 24.0 {
+                        let cur = this.current_dial_rotation();
+                        this.dial_rot_from = cur;
+                        this.dial_rot_to = cur;
+                        this.coast_vel = 0.0;
+                        this.drag_spin = Some(DragSpin {
+                            last_angle_deg: dy.atan2(dx).to_degrees(),
+                            last_at: Clock::now(),
+                            total_moved_deg: 0.0,
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            // 1:1 Hand-spin tracking + Hover sector pre-lift + Cursor metallic specular glint!
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.state.modal != ModalView::None {
+                    return;
+                }
+                let (vw, bh) = this.last_viewport;
+                let g =
+                    AiDialGeometry::for_bounds(Bounds::new(Point::default(), size(px(vw), px(bh))));
+                let dx = f32::from(ev.position.x) - f32::from(g.center.x);
+                let dy = (f32::from(ev.position.y) - 54.0) - f32::from(g.center.y);
+                let deg = dy.atan2(dx).to_degrees();
+                this.mouse_light_deg = deg;
 
-        // 1. Living Mechanical Dial Ring Canvas (60-tick dial, sectors, protruding orange blade, dashed curve, flights)
+                if let Some(mut drag) = this.drag_spin {
+                    let now = Clock::now();
+                    let dt = now.duration_since(drag.last_at).as_secs_f32().max(0.004);
+                    let delta = ((deg - drag.last_angle_deg + 540.0).rem_euclid(360.0)) - 180.0;
+                    let next_rot = this.dial_rot_to + delta;
+                    this.dial_rot_from = next_rot;
+                    this.dial_rot_to = next_rot;
+                    drag.last_angle_deg = deg;
+                    drag.last_at = now;
+                    drag.total_moved_deg += delta.abs();
+                    this.drag_spin = Some(drag);
+                    let inst_vel = (delta / dt).clamp(-560.0, 560.0);
+                    this.coast_vel = this.coast_vel * 0.45 + inst_vel * 0.55;
+                    this.coast_last_at = now;
+                    this.sync_focus_during_spin(next_rot);
+                    cx.notify();
+                } else {
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let prev_hov = this.hovered_sector;
+                    let mut next_hov = None;
+                    if dist >= g.inner_r && dist <= g.outer_r + 14.0 {
+                        let slot = this.state.current_slot;
+                        let rot = this.current_dial_rotation();
+                        let local_deg = ((deg - rot + 90.0).rem_euclid(360.0)) - 90.0;
+                        let spec = this.state.batch_at(slot);
+                        let ring_items = this.state.ring_item_indices(slot);
+                        let sizes: Vec<u32> =
+                            ring_items.iter().map(|&idx| spec.items[idx].size_mb).collect();
+                        let spans = canvas_art::compute_dial_sectors(&sizes);
+                        for (pos, &item_idx) in ring_items.iter().enumerate() {
+                            if !this.state.is_ring_item_resolved(slot, item_idx)
+                                && local_deg >= spans[pos].0
+                                && local_deg <= spans[pos].1
+                            {
+                                next_hov = Some(item_idx);
+                                break;
+                            }
+                        }
+                    }
+                    if next_hov != prev_hov {
+                        this.hovered_sector = next_hov;
+                        this.hovered_sector_since = Clock::now();
+                        cx.notify();
+                    }
+                    // Track cursor inside the Right Decision Card for AIMRAN Radial Spotlight!
+                    let card_top_ref = (f32::from(g.center.y) - 182.).clamp(52., (bh - 454.).max(52.));
+                    let mx = f32::from(ev.position.x);
+                    let my = f32::from(ev.position.y) - 54.0;
+                    let inside_card = mx >= g.card_left - 20.0
+                        && mx <= g.card_left + g.card_w + 20.0
+                        && my >= card_top_ref - 10.0
+                        && my <= card_top_ref + 430.0;
+                    let next_spot = inside_card.then_some((mx - g.card_left, my - card_top_ref));
+                    if next_spot != this.card_cursor_local {
+                        this.card_cursor_local = next_spot;
+                        cx.notify();
+                    }
+                }
+            }))
+            // Release hand-spin -> inertial momentum coast -> magnetic snap into 3 o'clock!
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(drag) = this.drag_spin.take() {
+                        if drag.total_moved_deg > 4.0 {
+                            if this.coast_vel.abs() < 32.0 {
+                                this.coast_vel = 0.0;
+                                let slot = this.state.current_slot;
+                                let rot = this.current_dial_rotation();
+                                if let Some(nearest) =
+                                    this.nearest_remaining_at_3_oclock(slot, rot)
+                                {
+                                    this.state.set_focus(nearest);
+                                    this.spin_dial_to(slot, nearest, false);
+                                    let mb = this.state.batch_at(slot).items[nearest].size_mb;
+                                    this.sync_card_mb_anim(mb);
+                                    this.blade_pop_at = Clock::now();
+                                }
+                            } else {
+                                this.coast_last_at = Clock::now();
+                            }
+                        } else {
+                            this.coast_vel = 0.0;
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                if this.state.modal != ModalView::None {
+                    return;
+                }
+                let dy = match ev.delta {
+                    ScrollDelta::Pixels(pt) => f32::from(pt.y),
+                    ScrollDelta::Lines(pt) => pt.y * 24.0,
+                };
+                if dy.abs() > 1.0 && this.last_wheel_at.elapsed().as_secs_f32() >= WHEEL_DEBOUNCE_SECS
+                {
+                    let step = if dy < 0.0 { 1 } else { -1 };
+                    if let Some(next_idx) = this.state.step_ring_focus(step) {
+                        let now = Clock::now();
+                        let slot = this.state.current_slot;
+                        let next_mb = this.state.batch_at(slot).items[next_idx].size_mb;
+                        this.last_wheel_at = now;
+                        this.coast_vel = 0.0;
+                        this.spin_dial_to(slot, next_idx, false);
+                        this.sync_card_mb_anim(next_mb);
+                        this.blade_pop_at = now;
+                        this.card_swap_at = now;
+                        cx.notify();
+                    }
+                }
+            }));
+
+        // 1. Living Mechanical Dial Ring Canvas (3 o'clock lock, recessed empty wells, radar slice, pulse, dark titanium)
         let sectors_for_paint = sectors_draw.clone();
         root = root.child(
             canvas(
@@ -2074,11 +3000,21 @@ impl ReviewDemo {
                         window,
                         bounds,
                         &sectors_for_paint,
+                        dial_rot,
                         blade_pop_t,
                         recharge_t,
                         ring_alpha,
                         conn_draw,
+                        radar_t,
+                        cleared_pulse_t,
+                        signal_phase,
+                        done_ratio,
+                        dark_mode,
+                        hover_intent,
+                        light_deg,
+                        breath_phase,
                         departing,
+                        rewinding,
                         adopt_flight.map(|(t, _)| t),
                         adopt_flight.map(|(_, c)| c).unwrap_or(0),
                     );
@@ -2088,7 +3024,7 @@ impl ReviewDemo {
             .size_full(),
         );
 
-        // 2. Clickable Sector Number Badges (01..05) placed cleanly on each remaining solid sector!
+        // 2. Clickable Rotating Sector Number Badges (01..05) orbiting with the dial bezel!
         if morph_t.is_none() && recharge_t > 0.65 {
             let label_alpha = smoothstep(((recharge_t - 0.65) / 0.35).clamp(0., 1.));
             for (pos, &item_idx) in ring_items.iter().enumerate() {
@@ -2097,7 +3033,7 @@ impl ReviewDemo {
                 }
                 let is_foc = active_item_idx == Some(item_idx);
                 let (a0, a1) = spans[pos];
-                let mid_deg = (a0 + a1) * 0.5;
+                let mid_deg = (a0 + a1) * 0.5 + dial_rot;
                 let r_mid = (geom.inner_r + geom.outer_r) * 0.5
                     + if is_foc { geom.protrude_extra * 0.45 } else { 0.0 };
                 let (s, c) = mid_deg.to_radians().sin_cos();
@@ -2119,33 +3055,141 @@ impl ReviewDemo {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.state.focus_idx() != item_idx {
                                 let now = Clock::now();
+                                this.coast_vel = 0.0;
                                 this.state.set_focus(item_idx);
+                                this.spin_dial_to(slot, item_idx, false);
+                                let mb = this.state.batch_at(slot).items[item_idx].size_mb;
+                                this.sync_card_mb_anim(mb);
                                 this.blade_pop_at = now;
                                 this.card_swap_at = now;
                                 cx.notify();
                             }
                         }))
-                        .when(!is_foc || consumed_count > 0, |d| {
-                            d.child(
-                                mono_bold(
-                                    format!("{:02}", pos + 1),
-                                    13.,
-                                    if is_foc { WHITE } else { 0xfaf9f7 },
-                                )
-                                .opacity(if is_foc { 0.92 } else { 0.85 })
-                                .whitespace_nowrap(),
+                        .child(
+                            mono_bold(
+                                format!("{:02}", pos + 1),
+                                13.,
+                                if is_foc { WHITE } else { 0xfaf9f7 },
                             )
-                        }),
+                            .opacity(if is_foc { 0.96 } else { 0.85 })
+                            .whitespace_nowrap(),
+                        ),
                 );
             }
         }
 
-        // 3. Sculpted Pure-White Center Dial Face Readout (matches approved Images 1 & 2!)
-        let center_box = geom.inner_r * 1.82;
+        // 2b. Live C: Drive Weight-Relief Pressure Bar + Tactile Control Legend right under the bezel!
+        if morph_t.is_none() {
+            let plan_gb = shown_plan_mb as f32 / 1000.0;
+            let new_free_gb = (DRIVE_FREE_GB + plan_gb).min(DRIVE_TOTAL_GB);
+            let used_after_ratio = ((DRIVE_USED_GB - plan_gb).max(0.0) / DRIVE_TOTAL_GB).clamp(0.05, 0.95);
+            let reclaim_ratio = (plan_gb / DRIVE_TOTAL_GB).clamp(0.0, 0.90);
+            let bar_w = 348.0_f32;
+            let bar_top = (cy_f + geom.outer_r + 36.).min(h - 144.);
+
+            root = root.child(
+                col()
+                    .absolute()
+                    .left(px(cx_f - bar_w * 0.5))
+                    .top(px(bar_top))
+                    .w(px(bar_w))
+                    .gap(px(6.))
+                    .child(
+                        col()
+                            .w_full()
+                            .px(px(14.))
+                            .py(px(10.))
+                            .gap(px(6.))
+                            .rounded(px(12.))
+                            .bg(rgb(th.surface).opacity(0.92))
+                            .border_1()
+                            .border_color(rgb(th.line))
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        row()
+                                            .gap(px(6.))
+                                            .child(icon(IconName::HardDrive, 12.5, GOLD_BRIGHT))
+                                            .child(
+                                                mono_bold("C: 实时减负", 11., th.ink)
+                                                    .whitespace_nowrap(),
+                                            ),
+                                    )
+                                    .child(
+                                        mono_bold(
+                                            if shown_plan_mb > 0 {
+                                                format!(
+                                                    "可用 {:.1} → {:.1} GB (+{})",
+                                                    DRIVE_FREE_GB,
+                                                    new_free_gb,
+                                                    DemoState::format_mb(shown_plan_mb)
+                                                )
+                                            } else {
+                                                format!(
+                                                    "已用 {:.1} GB · 可用 {:.1} GB",
+                                                    DRIVE_USED_GB, DRIVE_FREE_GB
+                                                )
+                                            },
+                                            10.8,
+                                            if shown_plan_mb > 0 { GOLD_BRIGHT } else { th.muted },
+                                        )
+                                        .whitespace_nowrap(),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .w_full()
+                                    .h(px(7.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgb(if th.dark { 0x262a33 } else { 0xebe9e3 }))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(used_after_ratio))
+                                            .bg(rgb(if th.dark { 0x565c6b } else { 0x3b3e44 })),
+                                    )
+                                    .when(reclaim_ratio > 0.001, |r| {
+                                        r.child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(reclaim_ratio.max(0.025)))
+                                                .bg(rgb(GOLD_BRIGHT)),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_center()
+                            .opacity(0.76)
+                            .child(
+                                mono(
+                                    "拖拽/滚轮转表盘 · ←保留  →清理  Z撤销",
+                                    10.4,
+                                    th.muted,
+                                )
+                                .whitespace_nowrap(),
+                            ),
+                    ),
+            );
+        }
+
+        // 3. Sculpted Center Dial Face Readout (with live rolling capacity!)
+        let center_box = geom.inner_r * 1.76;
         let center_content: Div = if let Some(item_idx) = active_item_idx {
             let item = &spec.items[item_idx];
+            let shown_mb = self.displayed_card_mb(item.size_mb);
             let top_caption = if consumed_count == 0 {
-                format!("BATCH {:02} / {:02} · {}", slot + 1, self.state.batch_count(), spec.short_name)
+                format!(
+                    "BATCH {:02} / {:02} · {}",
+                    slot + 1,
+                    self.state.batch_count(),
+                    spec.short_name
+                )
             } else {
                 format!(
                     "BATCH {:02} / {:02} · 剩余 {} / {} 项",
@@ -2155,56 +3199,36 @@ impl ReviewDemo {
                     total_items
                 )
             };
-            let done_ratio = consumed_count as f32 / total_items as f32;
 
             col()
                 .items_center()
                 .justify_center()
-                .gap(px(6.))
+                .gap(px(5.))
+                .child(mono(top_caption, 11.2, th.muted).whitespace_nowrap())
                 .child(
-                    mono(top_caption, 11.5, MUTED)
-                        .whitespace_nowrap(),
-                )
-                .child(
-                    mono_bold(item.size_text, 34., INK)
+                    mono_bold(DemoState::format_mb(shown_mb), 33., th.ink)
                         .whitespace_nowrap(),
                 )
                 .when(consumed_count == 0, |c| {
                     c.child(
                         label(
-                            format!("当前聚焦 · 第 {} / {} 项", active_pos + 1, total_items),
-                            13.,
-                            MUTED,
+                            format!("3 点钟卡位 · 第 {} / {} 项", active_pos + 1, total_items),
+                            12.5,
+                            th.muted,
                         )
                         .whitespace_nowrap(),
                     )
                 })
                 .when(consumed_count > 0, |c| {
                     c.child(
-                        div()
-                            .mt(px(2.))
-                            .w(px(118.))
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(rgb(0xebe9e3))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(done_ratio.clamp(0.08, 1.0)))
-                                    .rounded_full()
-                                    .bg(rgb(GOLD)),
-                            ),
-                    )
-                    .child(
                         label(
                             if remaining.len() == 1 {
-                                format!("已处理 {consumed_count} 项 · 最后 1 项清空本批")
+                                format!("已退膛 {consumed_count} 项 · 最后 1 项清零")
                             } else {
-                                format!("已处理 {consumed_count} 项 · 即将清空本批")
+                                format!("已退膛 {consumed_count} / {total_items} 项")
                             },
                             11.8,
-                            MUTED,
+                            th.muted,
                         )
                         .whitespace_nowrap(),
                     )
@@ -2214,21 +3238,18 @@ impl ReviewDemo {
             col()
                 .items_center()
                 .justify_center()
-                .gap(px(7.))
-                .child(icon(IconName::CircleCheckBig, 30., GREEN))
-                .child(bold("本批圆环已清空", 18.))
+                .gap(px(6.))
+                .child(icon(IconName::CircleCheckBig, 28., GREEN))
+                .child(label("本批已清零", 18.5, th.ink).font_weight(FontWeight::BOLD))
                 .child(
-                    label(
+                    mono_bold(
                         if slot_plan_count > 0 {
-                            format!(
-                                "已加入计划 {slot_plan_count} 项 · {}",
-                                DemoState::format_mb(slot_plan_mb)
-                            )
+                            format!("+{}", DemoState::format_mb(slot_plan_mb))
                         } else {
-                            "本批已全部由你保留".into()
+                            "全部安全保留".into()
                         },
-                        12.,
-                        MUTED,
+                        14.,
+                        if slot_plan_count > 0 { GOLD_BRIGHT } else { GREEN },
                     )
                     .whitespace_nowrap(),
                 )
@@ -2248,12 +3269,75 @@ impl ReviewDemo {
                 .child(center_content),
         );
 
-        // 4. Right Precision Decision Panel + Subtle One-Click Whole-Ring Link Below
-        let card_top = (geom.card_anchor_y - 196.).clamp(34., (h - 460.).max(34.));
+        // 4. Right Living AI Partner Whisper Bar + Precision Decision Card + Streak Quick-Pack / Master Release CTA
+        let (whisper_text, whisper_green, streak_hot) =
+            self.current_ai_whisper(slot, active_item_idx);
+        let whisper_col = if whisper_green { GREEN } else { GOLD };
+        let adopt_sheen_t = Self::sheen_progress(self.adopt_all_sheen_at);
+        let master_sheen_t = Self::sheen_progress(self.master_cta_sheen_at);
+        let card_top = (cy_f - 232.).clamp(24., (h - 512.).max(24.));
         let right_panel = if let Some(item_idx) = active_item_idx {
             col()
                 .w(px(geom.card_w))
-                .gap(px(16.))
+                .gap(px(12.))
+                // Proactive Living AI Partner Whisper Bar (with AIMRAN Orbiting Border Beam!)
+                .child(
+                    row()
+                        .relative()
+                        .w_full()
+                        .overflow_hidden()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .gap(px(9.))
+                        .rounded(px(13.))
+                        .bg(rgb(if whisper_green {
+                            if th.dark { 0x152721 } else { 0xf2faf6 }
+                        } else {
+                            th.surface
+                        })
+                        .opacity(0.96))
+                        .border_1()
+                        .border_color(rgb(if whisper_green {
+                            if th.dark { 0x225c49 } else { 0xc9e9db }
+                        } else if streak_hot {
+                            GOLD
+                        } else {
+                            th.line
+                        }))
+                        .shadow(pill_shadow())
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    canvas_art::paint_border_beam(
+                                        window,
+                                        bounds,
+                                        beam_phase,
+                                        13.0,
+                                        whisper_col,
+                                        if streak_hot || whisper_green { 0.95 } else { 0.62 },
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(icon(
+                            if whisper_green {
+                                IconName::ShieldCheck
+                            } else {
+                                IconName::Sparkles
+                            },
+                            15.,
+                            if whisper_green { GREEN } else { GOLD_BRIGHT },
+                        ))
+                        .child(
+                            semibold(whisper_text, 12.2, th.ink)
+                                .flex_1()
+                                .min_w_0()
+                                .line_height(px(17.5)),
+                        ),
+                )
                 .child(self.render_dial_decision_card(
                     slot,
                     spec,
@@ -2263,18 +3347,33 @@ impl ReviewDemo {
                     batch_total_mb,
                     cx,
                 ))
-                // Subtle centered divider action for one-click adopting the whole ring (non-explicit batches)
+                // Whole-Ring Pack action: upgrades into a glowing AIMRAN Sheen Quick-Pack button on Clean Streaks!
                 .when(rem_adopt_count >= 2, |c| {
                     c.child(
                         row()
                             .id("dial-btn-adopt-all")
+                            .relative()
+                            .overflow_hidden()
                             .w_full()
                             .cursor_pointer()
                             .items_center()
                             .justify_center()
-                            .gap(px(12.))
-                            .py(px(4.))
-                            .hover(|s| s.opacity(0.72))
+                            .gap(px(10.))
+                            .px(px(14.))
+                            .py(px(if streak_hot { 10. } else { 6. }))
+                            .rounded(px(11.))
+                            .when(streak_hot, |r| {
+                                r.bg(rgb(if th.dark { 0x2a1a13 } else { GOLD_SOFT }))
+                                    .border_1()
+                                    .border_color(rgb(GOLD))
+                                    .shadow(pill_shadow())
+                            })
+                            .hover(|s| s.opacity(0.86))
+                            .on_hover(cx.listener(|this, is_hov, _, cx| {
+                                this.adopt_all_sheen_at =
+                                    if *is_hov { Some(Clock::now()) } else { None };
+                                cx.notify();
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some((cnt, _mb)) = this.state.adopt_remaining_ring_batch() {
                                     let now = Clock::now();
@@ -2283,23 +3382,56 @@ impl ReviewDemo {
                                         started_at: now,
                                         card_count: cnt,
                                     });
+                                    this.cleared_pulse_at = Some(now);
                                     this.auto_recharge_pending = Some((slot, now));
                                     cx.notify();
                                 }
                             }))
-                            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0xd8d5cd)))
+                            .when(streak_hot, |r| {
+                                r.child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, window, _| {
+                                            canvas_art::paint_button_sheen(
+                                                window,
+                                                bounds,
+                                                adopt_sheen_t,
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .child(icon(IconName::Sparkles, 14., GOLD_BRIGHT))
+                            })
+                            .when(!streak_hot, |r| {
+                                r.child(div().w(px(28.)).h(px(1.)).bg(rgb(th.line)))
+                            })
                             .child(
-                                label(
-                                    format!(
-                                        "或者直接整批采纳本圈剩余 {rem_adopt_count} 项（{}）",
-                                        DemoState::format_mb(rem_adopt_mb)
-                                    ),
+                                semibold(
+                                    if streak_hot {
+                                        format!(
+                                            "一键打包本圈剩余 {rem_adopt_count} 项同类内容（{}） →",
+                                            DemoState::format_mb(rem_adopt_mb)
+                                        )
+                                    } else {
+                                        format!(
+                                            "或者直接整批采纳本圈剩余 {rem_adopt_count} 项（{}）",
+                                            DemoState::format_mb(rem_adopt_mb)
+                                        )
+                                    },
                                     12.5,
-                                    0x5c5b56,
+                                    if streak_hot {
+                                        if th.dark { GOLD_BRIGHT } else { GOLD_TEXT }
+                                    } else {
+                                        th.muted
+                                    },
                                 )
                                 .whitespace_nowrap(),
                             )
-                            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0xd8d5cd))),
+                            .when(!streak_hot, |r| {
+                                r.child(div().w(px(28.)).h(px(1.)).bg(rgb(th.line)))
+                            }),
                     )
                 })
                 // For explicit batches (Duplicates / Large Folders), give a clean quiet skip/next-batch link
@@ -2321,35 +3453,76 @@ impl ReviewDemo {
                                     cx.notify();
                                 }
                             }))
-                            .child(div().w(px(24.)).h(px(1.)).bg(rgb(0xd8d5cd)))
+                            .child(div().w(px(24.)).h(px(1.)).bg(rgb(th.line)))
                             .child(
-                                label("此批由你逐项决定 · 或跳过先看下一批 →", 12., MUTED)
+                                label("此批由你逐项决定 · 或跳过先看下一批 →", 12., th.muted)
                                     .whitespace_nowrap(),
                             )
-                            .child(div().w(px(24.)).h(px(1.)).bg(rgb(0xd8d5cd))),
+                            .child(div().w(px(24.)).h(px(1.)).bg(rgb(th.line))),
                     )
                 })
         } else {
-            // Empty-ring summary card (shown during hold or when returning to an already-cleared batch)
+            // Empty-ring summary card (with Proactive Master Release Invitation when plan is ready!)
             let next_slot = self.state.next_undecided_slot(slot);
             col()
+                .relative()
+                .overflow_hidden()
                 .w(px(geom.card_w))
                 .p(px(28.))
                 .gap(px(14.))
                 .rounded(px(18.))
-                .bg(rgb(WHITE).opacity(0.98))
+                .bg(rgb(th.surface).opacity(0.98))
                 .border_1()
-                .border_color(rgb(0xe3e0d8))
+                .border_color(rgb(if next_slot.is_none() && total_plan_count > 0 {
+                    GOLD
+                } else {
+                    th.line
+                }))
                 .shadow(hero_card_shadow())
+                .when(next_slot.is_none() && total_plan_count > 0, |c| {
+                    c.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                canvas_art::paint_border_beam(
+                                    window,
+                                    bounds,
+                                    beam_phase,
+                                    18.0,
+                                    GOLD,
+                                    0.92,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                })
                 .child(
                     row()
                         .gap(px(10.))
                         .items_center()
                         .child(icon(IconName::CircleCheckBig, 24., GREEN))
-                        .child(bold(format!("{} · 本圈已完成", spec.short_name), 19.)),
+                        .child(
+                            label(
+                                if next_slot.is_none() && total_plan_count > 0 {
+                                    "全部批次整理完毕 · 准备释放！".into()
+                                } else {
+                                    format!("{} · 本圈已完成", spec.short_name)
+                                },
+                                19.,
+                                th.ink,
+                            )
+                            .font_weight(FontWeight::BOLD),
+                        ),
                 )
                 .child(label(
-                    if slot_plan_count > 0 {
+                    if next_slot.is_none() && total_plan_count > 0 {
+                        format!(
+                            "✦ 已为你汇总 {total_plan_count} 项待清理计划（共 {}），准备好一键启动中央能量大圆环完成离线模拟释放了吗？",
+                            DemoState::format_mb(shown_plan_mb)
+                        )
+                    } else if slot_plan_count > 0 {
                         format!(
                             "本批共 {} 项已加入待清理计划（{}），其余已安全保留。",
                             slot_plan_count,
@@ -2359,8 +3532,63 @@ impl ReviewDemo {
                         "本批所有文件均已保留，未加入待清理计划。".into()
                     },
                     13.2,
-                    MUTED,
+                    th.muted,
                 ))
+                .when(next_slot.is_none() && total_plan_count > 0, |c| {
+                    c.child(
+                        row()
+                            .id("dial-btn-proactive-master")
+                            .relative()
+                            .overflow_hidden()
+                            .w_full()
+                            .cursor_pointer()
+                            .justify_center()
+                            .h(px(48.))
+                            .gap(px(8.))
+                            .rounded(px(12.))
+                            .bg(rgb(GOLD))
+                            .shadow(keycap_shadow())
+                            .hover(|s| s.bg(rgb(GOLD_HOVER)))
+                            .on_hover(cx.listener(|this, is_hov, _, cx| {
+                                this.master_cta_sheen_at =
+                                    if *is_hov { Some(Clock::now()) } else { None };
+                                cx.notify();
+                            }))
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, _| {
+                                        canvas_art::paint_button_sheen(
+                                            window,
+                                            bounds,
+                                            master_sheen_t,
+                                        );
+                                    },
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                            .child(icon(IconName::Sparkles, 16., WHITE))
+                            .child(
+                                semibold(
+                                    format!(
+                                        "启动中央能量环释放 · +{} →",
+                                        DemoState::format_mb(shown_plan_mb)
+                                    ),
+                                    14.5,
+                                    WHITE,
+                                )
+                                .font_weight(FontWeight::BOLD)
+                                .whitespace_nowrap(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.state.start_master_release() {
+                                    this.master_done_pulse_at = None;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(
                     row()
                         .pt(px(6.))
@@ -2373,12 +3601,12 @@ impl ReviewDemo {
                                 .h(px(42.))
                                 .gap(px(6.))
                                 .rounded(px(10.))
-                                .bg(rgb(0xf4f3ef))
+                                .bg(rgb(th.surface_muted))
                                 .border_1()
-                                .border_color(rgb(0xdfdcd4))
+                                .border_color(rgb(th.line))
                                 .hover(|s| s.border_color(rgb(GOLD)))
-                                .child(icon(IconName::RotateCcw, 14., INK))
-                                .child(semibold("重新展开本圈", 13.5, INK).whitespace_nowrap())
+                                .child(icon(IconName::RotateCcw, 14., th.ink))
+                                .child(semibold("重新展开本圈", 13.5, th.ink).whitespace_nowrap())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.state.reset_ring_batch(slot);
                                     this.sync_plan_counter_anim();
@@ -2469,6 +3697,228 @@ impl ReviewDemo {
                 .bottom(px(22.))
                 .opacity(nav_alpha)
                 .child(self.bottom_batch_nav(cx)),
+        );
+
+        root
+    }
+
+    /// Grand Finale: Full-Stage Centered Master Energy Ring Ceremony!
+    /// Closes the single-ring story loop (Launch Logo Blade -> MFT Ring -> Batch Dial -> Master Release).
+    fn master_release_workspace(&self, w: f32, h: f32, cx: &mut Context<Self>) -> Div {
+        let th = self.theme();
+        let dark_mode = self.dark_mode;
+        let p = self.state.master_release_progress();
+        let done = self.state.master_release_done;
+        let total_mb = self.state.master_release_total_mb;
+        let total_count = self.state.master_release_count;
+        let freed_mb = if done {
+            total_mb
+        } else {
+            (total_mb as f32 * smoothstep(p)).round() as u32
+        };
+        let freed_gb = freed_mb as f32 / 1000.0;
+        let new_free_gb = (DRIVE_FREE_GB + freed_gb).min(DRIVE_TOTAL_GB);
+        let used_ratio = ((DRIVE_USED_GB - freed_gb).max(0.0) / DRIVE_TOTAL_GB).clamp(0.05, 0.95);
+        let reclaimed_ratio = (freed_gb / DRIVE_TOTAL_GB).clamp(0.0, 0.90);
+        let sizes = self.state.master_release_sizes.clone();
+        let done_pulse_t = self
+            .master_done_pulse_at
+            .map(|t0| (t0.elapsed().as_secs_f32() / MASTER_DONE_PULSE_SECS).clamp(0., 1.))
+            .unwrap_or(1.0);
+
+        let cx_f = w * 0.5;
+        let cy_f = h * 0.43;
+        let out_r = (h * 0.30).min(w * 0.175).clamp(162., 224.);
+        let in_r = out_r * 0.64;
+        let center_box = in_r * 1.80;
+
+        let mut root = div().relative().flex_1().w_full().min_h(px(0.));
+
+        // 1. Centered Master Energy Ring Canvas
+        root = root.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    canvas_art::paint_master_release_stage(
+                        window,
+                        bounds,
+                        &sizes,
+                        p,
+                        done,
+                        dark_mode,
+                        done_pulse_t,
+                    );
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+
+        // 2. Center Sculpted Readout inside the Master Ring
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(cx_f - center_box * 0.5))
+                .top(px(cy_f - center_box * 0.5))
+                .w(px(center_box))
+                .h(px(center_box))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(if !done {
+                    col()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(mono_bold("MASTER RELEASE", 11., GOLD_BRIGHT))
+                        .child(
+                            mono_bold(format!("+{}", DemoState::format_mb(freed_mb)), 34., th.ink)
+                                .whitespace_nowrap(),
+                        )
+                        .child(
+                            label(
+                                format!("大扫货拨片清零中 · {:.0}%", p * 100.),
+                                12.5,
+                                th.muted,
+                            )
+                            .whitespace_nowrap(),
+                        )
+                } else {
+                    col()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(icon(IconName::CircleCheckBig, 28., GREEN))
+                        .child(
+                            mono_bold(format!("+{}", DemoState::format_mb(total_mb)), 32., GREEN)
+                                .whitespace_nowrap(),
+                        )
+                        .child(
+                            label(format!("已模拟减负 {total_count} 项"), 12.5, th.muted)
+                                .whitespace_nowrap(),
+                        )
+                }),
+        );
+
+        // 3. Bottom C: Drive Live Growth Bar & Ceremonial Completion Actions
+        let panel_w = 520.0_f32;
+        let panel_top = (cy_f + out_r + 36.).min(h - 178.);
+        root = root.child(
+            col()
+                .absolute()
+                .left(px(cx_f - panel_w * 0.5))
+                .top(px(panel_top))
+                .w(px(panel_w))
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    col()
+                        .w_full()
+                        .px(px(20.))
+                        .py(px(14.))
+                        .gap(px(8.))
+                        .rounded(px(14.))
+                        .bg(rgb(th.surface).opacity(0.95))
+                        .border_1()
+                        .border_color(rgb(if done { GREEN } else { th.line }))
+                        .shadow(hero_card_shadow())
+                        .child(
+                            row()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    row()
+                                        .gap(px(7.))
+                                        .child(icon(
+                                            IconName::HardDrive,
+                                            14.,
+                                            if done { GREEN } else { GOLD_BRIGHT },
+                                        ))
+                                        .child(
+                                            semibold("本地磁盘 (C:) 可用空间变化（离线模拟）", 12.5, th.ink)
+                                                .whitespace_nowrap(),
+                                        ),
+                                )
+                                .child(
+                                    mono_bold(
+                                        format!(
+                                            "{:.1} GB → {:.1} GB",
+                                            DRIVE_FREE_GB, new_free_gb
+                                        ),
+                                        12.5,
+                                        if done { GREEN } else { GOLD_BRIGHT },
+                                    )
+                                    .whitespace_nowrap(),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .h(px(10.))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(rgb(if th.dark { 0x262a33 } else { 0xebe9e3 }))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(used_ratio))
+                                        .bg(rgb(if th.dark { 0x565c6b } else { 0x3b3e44 })),
+                                )
+                                .when(reclaimed_ratio > 0.001, |r| {
+                                    r.child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(reclaimed_ratio.max(0.025)))
+                                            .bg(rgb(if done { GREEN } else { GOLD_BRIGHT })),
+                                    )
+                                }),
+                        ),
+                )
+                .when(done, |c| {
+                    c.child(
+                        row()
+                            .gap(px(12.))
+                            .child(
+                                row()
+                                    .id("master-history-btn")
+                                    .cursor_pointer()
+                                    .px(px(20.))
+                                    .h(px(42.))
+                                    .gap(px(7.))
+                                    .rounded_full()
+                                    .bg(rgb(th.surface))
+                                    .border_1()
+                                    .border_color(rgb(th.line))
+                                    .hover(|s| s.border_color(rgb(GOLD)))
+                                    .child(icon(IconName::Clock, 15., th.ink))
+                                    .child(semibold("查看本次操作记录", 13.5, th.ink))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.modal = ModalView::History;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                row()
+                                    .id("master-return-btn")
+                                    .cursor_pointer()
+                                    .px(px(24.))
+                                    .h(px(42.))
+                                    .gap(px(7.))
+                                    .rounded_full()
+                                    .bg(rgb(GOLD))
+                                    .shadow(keycap_shadow())
+                                    .hover(|s| s.bg(rgb(GOLD_HOVER)))
+                                    .child(icon(IconName::Sparkles, 15., WHITE))
+                                    .child(
+                                        semibold("返回机械表盘继续探索", 13.5, WHITE)
+                                            .font_weight(FontWeight::BOLD),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.exit_master_release();
+                                        this.trigger_ring_recharge();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }),
         );
 
         root
@@ -2719,7 +4169,9 @@ impl ReviewDemo {
                                                     .whitespace_nowrap(),
                                                 )
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.state.start_simulated_clean();
+                                                    if this.state.start_master_release() {
+                                                        this.master_done_pulse_at = None;
+                                                    }
                                                     cx.notify();
                                                 })),
                                         )
@@ -2730,29 +4182,45 @@ impl ReviewDemo {
 
             ModalView::Cleaning => {
                 let p = self.state.clean_progress();
+                let freed_mb = (plan_mb as f32 * p).round() as u32;
                 col()
                     .w(px(460.))
                     .p(px(28.))
-                    .gap(px(14.))
+                    .gap(px(12.))
                     .items_center()
                     .rounded(px(20.))
                     .bg(rgb(WHITE))
                     .border_1()
                     .border_color(rgb(LINE))
                     .shadow(hero_card_shadow())
-                    .child(icon(IconName::Sparkles, 28., GOLD_TEXT))
-                    .child(bold("正在执行离线模拟清理...", 17.))
                     .child(
                         div()
-                            .w_full()
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(rgb(0xf0eee8))
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(p)).rounded_full().bg(rgb(GOLD))),
+                            .relative()
+                            .size(px(164.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, _| {
+                                        canvas_art::paint_release_ring(window, bounds, p, false);
+                                    },
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                            .child(
+                                col()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(mono("RELEASING", 9.5, MUTED))
+                                    .child(mono_bold(DemoState::format_mb(freed_mb), 20., INK)),
+                            ),
                     )
+                    .child(bold("正在执行离线模拟释放...", 17.))
                     .child(label(
-                        format!("进度 {:.0}% · 仅更新演示记录，不改动真实磁盘", p * 100.),
+                        format!("圆环释放进度 {:.0}% · 仅更新演示记录，绝不改动真实磁盘", p * 100.),
                         12.,
                         MUTED,
                     ))
@@ -2770,13 +4238,32 @@ impl ReviewDemo {
                 .shadow(hero_card_shadow())
                 .child(
                     div()
-                        .size(px(46.))
-                        .rounded_full()
-                        .bg(rgb(SOFT_GREEN))
+                        .relative()
+                        .size(px(148.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(IconName::CircleCheckBig, 26., GREEN)),
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    canvas_art::paint_release_ring(window, bounds, 1.0, true);
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(
+                            col()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(icon(IconName::CircleCheckBig, 22., GREEN))
+                                .child(mono_bold(
+                                    format!("+{}", DemoState::format_mb(self.state.last_cleaned_mb)),
+                                    18.,
+                                    GREEN,
+                                )),
+                        ),
                 )
                 .child(bold("离线模拟清理已完成", 18.))
                 .child(label(
@@ -2954,17 +4441,132 @@ impl ReviewDemo {
 
 impl Render for ReviewDemo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width).max(1080.);
+        let vh = f32::from(viewport.height).max(700.);
+        let body_h = (vh - 54.).max(620.);
+        self.last_viewport = (vw, body_h);
+
+        // Inertial coast physics after hand-spinning the dial!
+        if self.drag_spin.is_none() && self.coast_vel.abs() > 0.5 {
+            let now = Clock::now();
+            let dt = now.duration_since(self.coast_last_at).as_secs_f32().clamp(0.001, 0.05);
+            self.coast_last_at = now;
+            let next_rot = self.dial_rot_to + self.coast_vel * dt;
+            self.dial_rot_from = next_rot;
+            self.dial_rot_to = next_rot;
+            self.coast_vel *= (-6.8 * dt).exp();
+            self.sync_focus_during_spin(next_rot);
+            if self.coast_vel.abs() < 26.0 {
+                self.coast_vel = 0.0;
+                let slot = self.state.current_slot;
+                if let Some(nearest) = self.nearest_remaining_at_3_oclock(slot, next_rot) {
+                    self.state.set_focus(nearest);
+                    self.spin_dial_to(slot, nearest, false);
+                    let mb = self.state.batch_at(slot).items[nearest].size_mb;
+                    self.sync_card_mb_anim(mb);
+                    self.blade_pop_at = now;
+                }
+            }
+            window.request_animation_frame();
+        }
+
         if self.state.stage == OverviewStage::Analyzing {
             if self.state.analyze_done() {
+                let now = Clock::now();
                 self.state.finish_ai_analysis();
+                let slot = self.state.current_slot;
+                let item_idx = self.state.focus_idx();
+                let rot = self.target_dial_rotation_for(slot, item_idx);
+                self.dial_rot_from = rot;
+                self.dial_rot_to = rot;
+                let mb = self.state.batch_at(slot).items[item_idx].size_mb;
+                self.card_mb_from = mb as f32;
+                self.card_mb_to = mb as f32;
+                self.radar_slice_at = now;
+                self.last_user_action_at = now;
+                self.guard_scan_pending = Some((slot, now));
                 cx.notify();
             } else {
                 window.request_animation_frame();
             }
         }
+        // Live AI On-Stage Guarding: spots personal-data SafetyExceptions during the initial sweep
+        // and actively moves them into the emerald protected chamber with an announcement!
+        if let Some((g_slot, started)) = self.guard_scan_pending {
+            if self.state.stage == OverviewStage::AiBatches && self.state.current_slot == g_slot {
+                if started.elapsed().as_secs_f32() >= GUARD_AUTO_PROTECT_SECS {
+                    self.guard_scan_pending = None;
+                    let cur_rot = self.current_dial_rotation();
+                    let first_span = self
+                        .state
+                        .batch_at(g_slot)
+                        .items
+                        .iter()
+                        .enumerate()
+                        .find(|(_, it)| it.role == super::state::ItemRole::SafetyException)
+                        .and_then(|(idx, _)| self.sector_span_for(g_slot, idx));
+                    let parked = self.state.auto_protect_batch_exceptions(g_slot);
+                    if !parked.is_empty() {
+                        let now = Clock::now();
+                        if let Some((a0, a1)) = first_span {
+                            self.departing_sector =
+                                Some((a0 + cur_rot, a1 + cur_rot, false, now));
+                        }
+                        let msg = if parked.len() == 1 {
+                            format!(
+                                "已自动拦下「{}」移入安全护盾，其余均为高置信度建议",
+                                parked[0].1
+                            )
+                        } else {
+                            format!(
+                                "已自动拦下 {} 项个人数据/配置目录移入安全护盾，只留无主残留给你审",
+                                parked.len()
+                            )
+                        };
+                        self.ai_whisper_note = Some((msg, true, now));
+                        cx.notify();
+                    }
+                } else {
+                    window.request_animation_frame();
+                }
+            } else {
+                self.guard_scan_pending = None;
+            }
+        }
+        if self.state.stage == OverviewStage::MasterRelease {
+            if !self.state.master_release_done {
+                if self.state.master_release_progress() >= 1.0 {
+                    self.state.finish_master_release();
+                    self.sync_plan_counter_anim();
+                    self.master_done_pulse_at = Some(Clock::now());
+                    cx.notify();
+                } else {
+                    window.request_animation_frame();
+                }
+            } else if let Some(t0) = self.master_done_pulse_at {
+                if t0.elapsed().as_secs_f32() < MASTER_DONE_PULSE_SECS {
+                    window.request_animation_frame();
+                }
+            }
+        }
         if let Some((_, _, _, started)) = self.departing_sector {
             if started.elapsed().as_secs_f32() >= DEPART_SLICE_SECS {
                 self.departing_sector = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        if let Some((_, _, _, started)) = self.rewinding_sector {
+            if started.elapsed().as_secs_f32() >= REWIND_SLICE_SECS {
+                self.rewinding_sector = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        if let Some(started) = self.cleared_pulse_at {
+            if started.elapsed().as_secs_f32() >= CLEARED_PULSE_SECS {
+                self.cleared_pulse_at = None;
             } else {
                 window.request_animation_frame();
             }
@@ -2988,12 +4590,24 @@ impl Render for ReviewDemo {
                 window.request_animation_frame();
             }
         }
-        if self.blade_pop_at.elapsed().as_secs_f32() < BLADE_POP_SECS
+        if self.dial_rot_at.elapsed().as_secs_f32() < DIAL_ROT_SECS
+            || self.blade_pop_at.elapsed().as_secs_f32() < BLADE_POP_SECS
             || self.card_swap_at.elapsed().as_secs_f32() < CARD_SWAP_SECS
+            || self.card_mb_at.elapsed().as_secs_f32() < CARD_MB_SECS
             || self.ring_recharge_at.elapsed().as_secs_f32() < RECHARGE_SECS
+            || self.radar_slice_at.elapsed().as_secs_f32() < RADAR_SLICE_SECS
+            || self.tab_pill_at.elapsed().as_secs_f32() < TAB_SLIDE_SECS
+            || self.hovered_sector_since.elapsed().as_secs_f32() < 0.22
+            || self.mft_cta_sheen_at.map(|t| t.elapsed().as_secs_f32() < SHEEN_SECS).unwrap_or(false)
+            || self.clean_btn_sheen_at.map(|t| t.elapsed().as_secs_f32() < SHEEN_SECS).unwrap_or(false)
+            || self.adopt_all_sheen_at.map(|t| t.elapsed().as_secs_f32() < SHEEN_SECS).unwrap_or(false)
+            || self.master_cta_sheen_at.map(|t| t.elapsed().as_secs_f32() < SHEEN_SECS).unwrap_or(false)
             || self.plan_mb_changed_at.elapsed().as_secs_f32() < 0.68
             || self.mft_intro() < 1.
             || self.tab_intro() < 1.
+            || (self.state.tab == TopTab::Overview
+                && matches!(self.state.stage, OverviewStage::MftRing | OverviewStage::AiBatches)
+                && self.state.modal == ModalView::None)
         {
             window.request_animation_frame();
         }
@@ -3007,29 +4621,115 @@ impl Render for ReviewDemo {
             }
         }
 
-        let viewport = window.viewport_size();
-        let vw = f32::from(viewport.width).max(1080.);
-        let vh = f32::from(viewport.height).max(700.);
-        let body_h = (vh - 54.).max(620.);
         let morph_t = if self.state.stage == OverviewStage::Analyzing {
             self.state.analyze_exit_progress()
         } else {
             0.0
         };
         let is_ai_stage = self.state.tab == TopTab::Overview
-            && (self.state.stage == OverviewStage::AiBatches || morph_t > 0.35);
+            && (self.state.stage == OverviewStage::AiBatches
+                || self.state.stage == OverviewStage::MasterRelease
+                || morph_t > 0.35);
+        let dark_mode = self.dark_mode;
+        let th = self.theme();
 
         div()
             .relative()
             .size_full()
             .overflow_hidden()
             .font_family("Microsoft YaHei UI")
-            .text_color(rgb(INK))
+            .text_color(rgb(th.ink))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    if this.state.modal != ModalView::None && this.state.modal != ModalView::Cleaning {
+                        this.state.modal = ModalView::None;
+                        cx.notify();
+                    } else if this.state.stage == OverviewStage::MasterRelease
+                        && this.state.master_release_done
+                    {
+                        this.state.exit_master_release();
+                        this.trigger_ring_recharge();
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.state.modal != ModalView::None
+                    || this.state.tab != TopTab::Overview
+                    || this.state.stage != OverviewStage::AiBatches
+                {
+                    return;
+                }
+                match key {
+                    "z" | "Z" => {
+                        this.action_undo_last();
+                        cx.notify();
+                    }
+                    "up" | "arrowup" => {
+                        if let Some(next_idx) = this.state.step_ring_focus(-1) {
+                            let now = Clock::now();
+                            let slot = this.state.current_slot;
+                            let next_mb = this.state.batch_at(slot).items[next_idx].size_mb;
+                            this.coast_vel = 0.0;
+                            this.spin_dial_to(slot, next_idx, false);
+                            this.sync_card_mb_anim(next_mb);
+                            this.blade_pop_at = now;
+                            this.card_swap_at = now;
+                            cx.notify();
+                        }
+                    }
+                    "down" | "arrowdown" => {
+                        if let Some(next_idx) = this.state.step_ring_focus(1) {
+                            let now = Clock::now();
+                            let slot = this.state.current_slot;
+                            let next_mb = this.state.batch_at(slot).items[next_idx].size_mb;
+                            this.coast_vel = 0.0;
+                            this.spin_dial_to(slot, next_idx, false);
+                            this.sync_card_mb_anim(next_mb);
+                            this.blade_pop_at = now;
+                            this.card_swap_at = now;
+                            cx.notify();
+                        }
+                    }
+                    "left" | "arrowleft" | "backspace" => {
+                        let slot = this.state.current_slot;
+                        let rem = this.state.ring_remaining_indices(slot);
+                        let item_idx = if rem.contains(&this.state.focus_idx()) {
+                            Some(this.state.focus_idx())
+                        } else {
+                            rem.first().copied()
+                        };
+                        if let Some(idx) = item_idx {
+                            this.action_keep_item(slot, idx);
+                            cx.notify();
+                        }
+                    }
+                    "right" | "arrowright" | "enter" | "space" => {
+                        let slot = this.state.current_slot;
+                        let rem = this.state.ring_remaining_indices(slot);
+                        let item_idx = if rem.contains(&this.state.focus_idx()) {
+                            Some(this.state.focus_idx())
+                        } else {
+                            rem.first().copied()
+                        };
+                        if let Some(idx) = item_idx {
+                            if this.state.batch_at(slot).items[idx].role.is_protected() {
+                                this.action_keep_item(slot, idx);
+                            } else {
+                                this.action_clean_item(slot, idx);
+                            }
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        canvas_art::paint_atmosphere(window, bounds, is_ai_stage);
+                        canvas_art::paint_atmosphere_themed(window, bounds, is_ai_stage, dark_mode);
                     },
                 )
                 .absolute()
@@ -3071,6 +4771,9 @@ impl Render for ReviewDemo {
                                 }),
                             OverviewStage::AiBatches => {
                                 self.ai_batches_workspace(vw, body_h, None, cx)
+                            }
+                            OverviewStage::MasterRelease => {
+                                self.master_release_workspace(vw, body_h, cx)
                             }
                         },
                         TopTab::ListView => self.list_workspace(cx),

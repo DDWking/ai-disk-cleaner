@@ -80,10 +80,96 @@ fn push_arc(
     }
 }
 
-/// Paints the warm pearl-white canvas with refined brand-orange bottom silk ribbons
-/// and restrained central warmth (no distracting concentric circles).
+/// Paints the warm pearl-white (or Obsidian Titanium Lava dark) canvas with refined
+/// brand-orange silk ribbons and Swiss precision drafting grid.
+#[allow(dead_code)]
 pub fn paint_atmosphere(window: &mut Window, bounds: Bounds<Pixels>, ai_stage: bool) {
     paint_atmosphere_layers(window, bounds, ai_stage, 1.0, 1.0);
+}
+
+/// Themed atmosphere supporting instant toggle between Ceramic Pearl & Obsidian Titanium Lava!
+pub fn paint_atmosphere_themed(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    ai_stage: bool,
+    dark_mode: bool,
+) {
+    if !dark_mode {
+        paint_atmosphere_layers(window, bounds, ai_stage, 1.0, 1.0);
+        return;
+    }
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let o = bounds.origin;
+
+    // Deep machined Obsidian Titanium chassis
+    window.paint_quad(fill(bounds, rgb(0x101114)));
+
+    // Precision titanium micro dot-matrix drafting field
+    let pitch = 32.0_f32;
+    let dot_col = rgb(0xffffff).opacity(0.055);
+    let mut y = 26.0;
+    while y < h - 18.0 {
+        let mut x = 28.0;
+        while x < w - 18.0 {
+            window.paint_quad(fill(
+                Bounds::new(o + point(px(x), px(y)), size(px(1.4), px(1.4))),
+                dot_col,
+            ));
+            x += pitch;
+        }
+        y += pitch;
+    }
+
+    // Precision titanium corner registration marks
+    let mark_col = rgb(0xffffff).opacity(0.16);
+    let pad = 16.0;
+    let arm = 10.0;
+    for (cx, cy, dx, dy) in [
+        (pad, pad, 1.0, 1.0),
+        (w - pad, pad, -1.0, 1.0),
+        (pad, h - pad, 1.0, -1.0),
+        (w - pad, h - pad, -1.0, -1.0),
+    ] {
+        let mut m = PathBuilder::stroke(px(1.2));
+        m.move_to(o + point(px(cx + dx * arm), px(cy)));
+        m.line_to(o + point(px(cx), px(cy)));
+        m.line_to(o + point(px(cx), px(cy + dy * arm)));
+        paint_path(window, m, mark_col);
+    }
+
+    // Restrained molten-lava brand orange under-glow behind the dial stage
+    let glow_center = o + point(px(w * if ai_stage { 0.34 } else { 0.50 }), px(h * 0.45));
+    ellipse_glow(
+        window,
+        glow_center,
+        w * 0.28,
+        h * 0.26,
+        rgb(GOLD_BRAND).opacity(0.065),
+    );
+
+    // Subtle dark-titanium molten corner silk ribbons
+    let mut wave_l1 = PathBuilder::fill();
+    wave_l1.move_to(o + point(px(0.), px(h * 0.78)));
+    wave_l1.cubic_bezier_to(
+        o + point(px(w * 0.36), px(h)),
+        o + point(px(w * 0.10), px(h * 0.88)),
+        o + point(px(w * 0.23), px(h * 0.97)),
+    );
+    wave_l1.line_to(o + point(px(0.), px(h)));
+    wave_l1.close();
+    paint_path(window, wave_l1, rgb(GOLD_BRAND).opacity(0.09));
+
+    let mut wave_r1 = PathBuilder::fill();
+    wave_r1.move_to(o + point(px(w), px(h * 0.75)));
+    wave_r1.cubic_bezier_to(
+        o + point(px(w * 0.64), px(h)),
+        o + point(px(w * 0.90), px(h * 0.87)),
+        o + point(px(w * 0.76), px(h * 0.97)),
+    );
+    wave_r1.line_to(o + point(px(w), px(h)));
+    wave_r1.close();
+    paint_path(window, wave_r1, rgb(GOLD_BRAND).opacity(0.10));
 }
 
 /// Shared atmosphere painter with independent base & glow/wave opacity so MorphBridge's
@@ -617,24 +703,22 @@ pub struct AiDialGeometry {
     pub protrude_extra: f32,
     pub card_left: f32,
     pub card_w: f32,
-    pub card_anchor_y: f32,
 }
 
 impl AiDialGeometry {
     pub fn for_bounds(bounds: Bounds<Pixels>) -> Self {
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
-        let outer_r = (h * 0.295).min(w * 0.160).clamp(148., 208.);
+        let outer_r = (h * 0.285).min(w * 0.155).clamp(146., 202.);
         let inner_r = outer_r * 0.615;
-        let protrude_extra = (outer_r * 0.105).clamp(15., 22.);
+        let protrude_extra = (outer_r * 0.108).clamp(16., 22.);
         let card_w = (w * 0.345).clamp(400., 496.);
         let right_margin = (w * 0.055).clamp(32., 76.);
         let card_left = w - right_margin - card_w;
-        // Center the ring gracefully in the left stage area
+        // Center the ring gracefully in the left stage area (leaving room below for C-drive relief bar)
         let left_stage_w = card_left - 24.;
         let cx = (left_stage_w * 0.52).clamp(outer_r + 56., w * 0.34);
-        let cy = (h * 0.455).clamp(outer_r + 44., h - outer_r - 86.);
-        let card_anchor_y = (cy - 10.).clamp(180., h - 220.);
+        let cy = (h * 0.425).clamp(outer_r + 40., h - outer_r - 122.);
         Self {
             center: bounds.origin + point(px(cx), px(cy)),
             outer_r,
@@ -642,7 +726,6 @@ impl AiDialGeometry {
             protrude_extra,
             card_left,
             card_w,
-            card_anchor_y,
         }
     }
 }
@@ -672,12 +755,21 @@ pub fn compute_dial_sectors(sizes_mb: &[u32]) -> Vec<(f32, f32)> {
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HoverIntent {
+    None,
+    Clean,
+    Keep,
+}
+
 #[derive(Clone, Copy)]
 pub struct DialSectorDraw {
     pub a0: f32,
     pub a1: f32,
     pub resolved: bool,
+    pub cleaned: bool,
     pub focused: bool,
+    pub hover_lift: f32, // 0.0 -> 1.0 smooth spring pre-lift
     pub protected: bool,
     pub shade_idx: usize,
 }
@@ -686,7 +778,7 @@ pub struct DialSectorDraw {
 pub struct DepartingSector {
     pub a0: f32,
     pub a1: f32,
-    pub t: f32,       // 0.0 -> 1.0
+    pub t: f32,        // 0.0 -> 1.0 (for rewind, pass 1.0 -> 0.0!)
     pub cleaned: bool, // true = orange glow clean, false = calm emerald keep
 }
 
@@ -698,23 +790,34 @@ fn ease_out_back_soft(t: f32) -> f32 {
     1.0 + c3 * u * u * u + c1 * u * u
 }
 
-/// Paints the Living Mechanical Batch Dial Ring:
-/// - Full 360° 60-tick Swiss chronograph precision dial
-/// - Empty consumed sectors reveal clean faint dashed arc tracks + midpoint dot
-/// - Unfocused remaining sectors in matte Swiss charcoal/gray scale
-/// - Focused sector pops outward (+20px) in vivid Brand Orange (#FF4D00) echoing the Logo blade!
-/// - Curved orange dashed connector from protruding blade to Right Decision Card
-/// - Departing consumed slice animation + topbar Plan Vault flight chips!
+/// Paints the v11 Living Mechanical Batch Dial Ring:
+/// - Ceramic Pearl (Light) OR Obsidian Titanium Lava (Dark) precision hardware aesthetic
+/// - Machined recessed bezel cavity ("退膛空槽") so peeled-out sectors visibly leave empty chambers
+/// - Hand-spinnable / scroll-spinnable bezel locking focused sector at 3 o'clock (0°)
+/// - Hover pre-lift (+6.5px) on gray sectors + Hover Pre-Cock (+7px tension glow) on Clean/Keep buttons
+/// - Dynamic cursor-driven specular metallic light glint rotating smoothly on bezel & blade
+/// - Time-Rewind Undo reverse fly-in animation (`rewinding`)
+/// - 0.48s Brand-Orange Radar Slice sweep + Batch-Cleared concentric pulse wave
 #[allow(clippy::too_many_arguments)]
 pub fn paint_ai_dial_stage(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     sectors: &[DialSectorDraw],
+    dial_rot_deg: f32,
     blade_pop_t: f32,
     recharge_t: f32,
     ring_alpha: f32,
     connector_draw: f32,
+    radar_t: Option<f32>,
+    cleared_pulse_t: Option<f32>,
+    signal_phase: f32,
+    done_ratio: f32,
+    dark_mode: bool,
+    hover_intent: HoverIntent,
+    light_deg: f32,
+    breath_phase: f32,
     departing: Option<DepartingSector>,
+    rewinding: Option<DepartingSector>,
     adopt_flight_t: Option<f32>,
     adopt_card_count: usize,
 ) {
@@ -729,33 +832,82 @@ pub fn paint_ai_dial_stage(
     let c = geom.center;
     let out_r = geom.outer_r;
     let in_r = geom.inner_r;
-    let sweep_limit = -90.0 + 360.0 * smoothstep_art(recharge_t.clamp(0., 1.));
+    let mid_r = (in_r + out_r) * 0.5;
+    let recharge_ease = smoothstep_art(recharge_t.clamp(0., 1.));
+    let sweep_limit_local = -90.0 + 360.0 * recharge_ease;
 
-    // 1. Full 60-tick Swiss precision chronograph markings around the entire 360° dial
-    //    (Remains crisp even where sectors have been consumed so empty space looks intentional & tactile!)
+    let ink_col = if dark_mode { 0xf5f4f0 } else { INK_DARK };
+    let well_bg = if dark_mode { 0x17191e } else { 0xefede7 };
+    let face_bg = if dark_mode { 0x181a1f } else { 0xffffff };
+    let bezel_border = if dark_mode { 0x353942 } else { 0xdedad0 };
+    let inner_track_col = if dark_mode { 0x262932 } else { 0xf1efe9 };
+
+    // 0. Whisper-quiet Precision Instrument Outer Concentric Hairlines & Rotating Crosshairs
+    for (extra_r, a) in [(34.0, if dark_mode { 0.09 } else { 0.048 }), (60.0, if dark_mode { 0.05 } else { 0.028 })] {
+        let mut hairline = PathBuilder::stroke(px(1.0));
+        push_arc(&mut hairline, c, out_r + extra_r, -90., 270., true);
+        paint_path(window, hairline, rgb(ink_col).opacity(a * ra));
+    }
+    for k in 0..4 {
+        let deg = k as f32 * 90.0 + dial_rot_deg * 0.25;
+        let p0 = polar(c, out_r + 29.0, deg);
+        let p1 = polar(c, out_r + 39.0, deg);
+        let mut cross = PathBuilder::stroke(px(1.1));
+        cross.move_to(p0);
+        cross.line_to(p1);
+        paint_path(window, cross, rgb(ink_col).opacity((if dark_mode { 0.26 } else { 0.16 }) * ra));
+    }
+
+    // 1. Full 60-tick Swiss Precision Chronograph Markings (rotate gently with bezel!)
     for tick in 0..60 {
-        let deg = -90.0 + tick as f32 * 6.0;
+        let deg = -90.0 + tick as f32 * 6.0 + dial_rot_deg;
         let is_major = tick % 5 == 0;
-        let r0 = out_r + 12.0;
-        let r1 = out_r + if is_major { 21.0 } else { 16.5 };
-        let mut line = PathBuilder::stroke(px(if is_major { 1.4 } else { 0.9 }));
+        let r0 = out_r + 10.5;
+        let r1 = out_r + if is_major { 19.5 } else { 15.0 };
+        let mut line = PathBuilder::stroke(px(if is_major { 1.35 } else { 0.85 }));
         line.move_to(polar(c, r0, deg));
         line.line_to(polar(c, r1, deg));
         let col = if is_major {
-            rgb(INK_DARK).opacity(0.24 * ra)
+            rgb(ink_col).opacity((if dark_mode { 0.34 } else { 0.25 }) * ra)
         } else {
-            rgb(INK_DARK).opacity(0.11 * ra)
+            rgb(ink_col).opacity((if dark_mode { 0.15 } else { 0.11 }) * ra)
         };
         paint_path(window, line, col);
     }
 
-    // 2. Subtle empty-ring baseline track & consumed-sector processed dots
-    let mid_r = (in_r + out_r) * 0.5;
-    let mut base_track = PathBuilder::stroke(px(1.2)).dash_array(&[px(3.5), px(5.5)]);
-    push_arc(&mut base_track, c, out_r + 2.0, -90., 270., true);
-    paint_path(window, base_track, rgb(INK_DARK).opacity(0.09 * ra));
+    // 2. Machined Recessed Bezel Well ("退膛空槽") — gives peeled-out sectors tangible empty depth!
+    {
+        let mut well = PathBuilder::fill();
+        push_arc(&mut well, c, out_r + 2.5, -90., 270., true);
+        push_arc(&mut well, c, in_r - 2.0, 270., -90., false);
+        well.close();
+        paint_path(window, well, rgb(well_bg).opacity(0.95 * ra));
 
-    // Soft diffused shadow beneath solid sectors
+        // Recessed inner shadow rim + dynamic cursor-driven metallic catch-light!
+        let mut well_shadow = PathBuilder::stroke(px(2.4));
+        push_arc(&mut well_shadow, c, out_r + 1.5, light_deg + 100.0, light_deg + 260.0, true);
+        paint_path(window, well_shadow, rgb(0x000000).opacity((if dark_mode { 0.38 } else { 0.085 }) * ra));
+
+        let mut well_light = PathBuilder::stroke(px(1.8));
+        push_arc(&mut well_light, c, out_r + 2.0, light_deg - 65.0, light_deg + 65.0, true);
+        paint_path(window, well_light, rgb(0xffffff).opacity((if dark_mode { 0.18 } else { 0.78 }) * ra));
+
+        // Fine machined radial calibration ribs inside the empty well
+        for k in 0..30 {
+            let deg = k as f32 * 12.0 + dial_rot_deg;
+            let mut rib = PathBuilder::stroke(px(0.9));
+            rib.move_to(polar(c, in_r + 8.0, deg));
+            rib.line_to(polar(c, out_r - 8.0, deg));
+            paint_path(window, rib, rgb(ink_col).opacity((if dark_mode { 0.075 } else { 0.055 }) * ra));
+        }
+
+        // Subtle machined center guide ring inside the recessed cavity
+        let mut center_groove = PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(5.0)]);
+        push_arc(&mut center_groove, c, mid_r, -90., 270., true);
+        paint_path(window, center_groove, rgb(ink_col).opacity((if dark_mode { 0.14 } else { 0.09 }) * ra));
+    }
+
+    // Soft diffused elevation shadow beneath solid sectors
     let any_solid = sectors.iter().any(|s| !s.resolved);
     if any_solid {
         let shadow_bounds = Bounds::new(
@@ -765,123 +917,324 @@ pub fn paint_ai_dial_stage(
         window.paint_drop_shadows(
             shadow_bounds,
             Corners::all(px(out_r)),
-            &[BoxShadow::new(px(0.), px(16.), rgb(0x161615).opacity(0.09 * ra).into())
-                .blur_radius(px(30.))],
+            &[BoxShadow::new(
+                px(0.),
+                px(16.),
+                rgb(0x000000).opacity((if dark_mode { 0.42 } else { 0.085 }) * ra).into(),
+            )
+            .blur_radius(px(28.))],
         );
     }
 
-    // Swiss matte grayscale palette for unfocused remaining sectors (matches approved concept art!)
-    let gray_palette: [u32; 5] = [0x3b3e44, 0x6f7278, 0x93959b, 0xc3c4c8, 0xd7d6d1];
-    let gap = 1.15_f32;
+    // Swiss matte grayscale (Light) OR brushed gunmetal titanium (Dark) palette
+    let gray_palette: [u32; 5] = if dark_mode {
+        [0x4b515e, 0x3b404b, 0x2f333d, 0x252931, 0x1f2229]
+    } else {
+        [0x3b3e44, 0x62666d, 0x878a91, 0xb2b4b9, 0xc9c8c3]
+    };
+    let gap = 1.3_f32;
     let mut active_blade_mid: Option<(f32, f32)> = None;
 
-    // 3. Paint unfocused remaining sectors first, and mark processed dot on consumed sectors
+    // 3. Paint unfocused remaining sectors (+6.5px hover pre-lift!) + consumed chamber pips
     for sec in sectors {
+        let ra0 = sec.a0 + dial_rot_deg;
+        let ra1 = sec.a1 + dial_rot_deg;
+
         if sec.resolved {
-            // Consumed! Leave subtle processed dot along the outer chronograph rail (just like Image 2)
-            let mid_deg = (sec.a0 + sec.a1) * 0.5;
-            let dot_pt = polar(c, out_r + 16.0, mid_deg);
-            disc(window, dot_pt, 3.0, rgb(INK_DARK).opacity(0.26 * ra));
+            let mid_deg = (ra0 + ra1) * 0.5;
+            let pip_pt = polar(c, mid_r, mid_deg);
+            let pip_col = if sec.cleaned { GOLD_BRAND } else { 0x229674 };
+            disc(window, pip_pt, 6.8, rgb(pip_col).opacity((if dark_mode { 0.24 } else { 0.14 }) * ra));
+            disc(window, pip_pt, 3.5, rgb(pip_col).opacity(0.92 * ra));
+
+            let rail_dot = polar(c, out_r + 15.0, mid_deg);
+            disc(window, rail_dot, 2.7, rgb(pip_col).opacity(0.62 * ra));
             continue;
         }
         if sec.focused {
-            continue; // Paint protruding orange blade on top!
-        }
-        let clipped_end = sec.a1.min(sweep_limit);
-        if clipped_end <= sec.a0 + gap * 2.0 {
             continue;
         }
 
+        let clipped_local_end = sec.a1.min(sweep_limit_local);
+        if clipped_local_end <= sec.a0 + gap * 2.0 {
+            continue;
+        }
+        let draw_a0 = sec.a0 + gap + dial_rot_deg;
+        let draw_a1 = clipped_local_end - gap + dial_rot_deg;
+        let hl = sec.hover_lift.clamp(0., 1.);
+        let sec_out_r = out_r + 7.5 * hl;
+
         let mut seg = PathBuilder::fill();
-        push_arc(&mut seg, c, out_r, sec.a0 + gap, clipped_end - gap, true);
-        push_arc(&mut seg, c, in_r, clipped_end - gap, sec.a0 + gap, false);
+        push_arc(&mut seg, c, sec_out_r, draw_a0, draw_a1, true);
+        push_arc(&mut seg, c, in_r, draw_a1, draw_a0, false);
         seg.close();
 
         let col = if sec.protected {
-            0xbfd6cc
+            if dark_mode { 0x1e4d3f } else { 0xb8d4c7 }
         } else {
             gray_palette[sec.shade_idx % gray_palette.len()]
         };
         paint_path(window, seg, rgb(col).opacity(ra));
 
-        // Subtle inner edge rim for physical sculptural depth
-        let mut rim = PathBuilder::stroke(px(1.2));
-        push_arc(&mut rim, c, out_r - 1.0, sec.a0 + gap, clipped_end - gap, true);
-        paint_path(window, rim, rgb(0xffffff).opacity(0.18 * ra));
+        let mut rim = PathBuilder::stroke(px(1.3 + 0.8 * hl));
+        push_arc(&mut rim, c, sec_out_r - 1.1, draw_a0 + 0.6, draw_a1 - 0.6, true);
+        paint_path(
+            window,
+            rim,
+            if hl > 0.08 {
+                rgb(GOLD_BRIGHT).opacity((0.25 + 0.60 * hl) * ra)
+            } else {
+                rgb(0xffffff).opacity((if dark_mode { 0.16 } else { 0.24 }) * ra)
+            },
+        );
+
+        let mut inner_step = PathBuilder::stroke(px(1.2));
+        push_arc(&mut inner_step, c, in_r + 1.0, draw_a0 + 0.6, draw_a1 - 0.6, true);
+        paint_path(window, inner_step, rgb(0x000000).opacity((if dark_mode { 0.35 } else { 0.14 }) * ra));
     }
 
-    // 4. Departing consumed sector flying radially outward & dissolving smoothly!
+    // 4. Departing consumed sector flying radially outward from 3 o'clock lock!
     if let Some(dep) = departing {
         let dt = dep.t.clamp(0., 1.);
         let ease_d = smoothstep_art(dt);
         let alpha = (1.0 - ease_d) * ra;
         if alpha > 0.01 {
             let mid_deg = (dep.a0 + dep.a1) * 0.5;
-            let radial_push = 18.0 + ease_d * 34.0;
+            let radial_push = 20.0 + ease_d * 46.0;
             let offset = polar(Point::default(), radial_push, mid_deg);
             let shifted_c = c + offset;
             let mut seg = PathBuilder::fill();
-            push_arc(&mut seg, shifted_c, out_r + geom.protrude_extra, dep.a0 + gap, dep.a1 - gap, true);
-            push_arc(&mut seg, shifted_c, in_r + 6.0 * ease_d, dep.a1 - gap, dep.a0 + gap, false);
+            push_arc(
+                &mut seg,
+                shifted_c,
+                out_r + geom.protrude_extra,
+                dep.a0 + gap,
+                dep.a1 - gap,
+                true,
+            );
+            push_arc(
+                &mut seg,
+                shifted_c,
+                in_r + 8.0 * ease_d,
+                dep.a1 - gap,
+                dep.a0 + gap,
+                false,
+            );
             seg.close();
             let col = if dep.cleaned { GOLD_BRAND } else { 0x229674 };
             paint_path(window, seg, rgb(col).opacity(alpha));
         }
     }
 
-    // 5. Focused Protruding Brand-Orange Logo Blade (pops outward +20px with dimensional bevel + glow!)
+    // 4b. Time-Rewind Undo (Z) sector flying BACKWARD from outer air into its chamber!
+    if let Some(rew) = rewinding {
+        let rt = rew.t.clamp(0., 1.); // 0 = far out, 1 = seated back inside chamber
+        let inv = 1.0 - smoothstep_art(rt);
+        let alpha = (0.35 + 0.65 * (1.0 - inv)) * ra;
+        let mid_deg = (rew.a0 + rew.a1) * 0.5;
+        let radial_push = 48.0 * inv;
+        let offset = polar(Point::default(), radial_push, mid_deg);
+        let shifted_c = c + offset;
+        let mut seg = PathBuilder::fill();
+        push_arc(
+            &mut seg,
+            shifted_c,
+            out_r + geom.protrude_extra * (1.0 - inv * 0.2),
+            rew.a0 + gap,
+            rew.a1 - gap,
+            true,
+        );
+        push_arc(
+            &mut seg,
+            shifted_c,
+            in_r + 10.0 * inv,
+            rew.a1 - gap,
+            rew.a0 + gap,
+            false,
+        );
+        seg.close();
+        let col = if rew.cleaned { GOLD_BRIGHT } else { 0x229674 };
+        paint_path(window, seg, rgb(col).opacity(alpha));
+    }
+
+    // 5. Focused Protruding Brand-Orange Logo Blade (with Hover Pre-Cock + Cursor Specular Glint!)
+    let mut is_active_protected = false;
+    let intent_extra = match hover_intent {
+        HoverIntent::Clean => 7.0,
+        HoverIntent::Keep => -3.5,
+        HoverIntent::None => 0.0,
+    };
     if let Some(sec) = sectors.iter().find(|s| s.focused && !s.resolved) {
-        let clipped_end = sec.a1.min(sweep_limit);
-        if clipped_end > sec.a0 + gap * 2.0 {
+        let clipped_local_end = sec.a1.min(sweep_limit_local);
+        if clipped_local_end > sec.a0 + gap * 2.0 {
             let pop = ease_out_back_soft(blade_pop_t.clamp(0., 1.)).max(0.);
-            let blade_out = out_r + geom.protrude_extra * pop;
-            let mid_deg = (sec.a0 + clipped_end) * 0.5;
+            let breath = (breath_phase * TAU).sin() * 0.5 + 0.5; // 0..1 gentle organic pulse
+            let breath_lift = if hover_intent == HoverIntent::None {
+                breath * 2.4
+            } else {
+                0.0
+            };
+            let blade_out = out_r + (geom.protrude_extra + intent_extra + breath_lift) * pop;
+            let draw_a0 = sec.a0 + gap + dial_rot_deg;
+            let draw_a1 = clipped_local_end - gap + dial_rot_deg;
+            let mid_deg = (draw_a0 + draw_a1) * 0.5;
             active_blade_mid = Some((mid_deg, blade_out));
+            is_active_protected = sec.protected;
 
-            let primary_col = if sec.protected { 0x229674 } else { GOLD_BRAND };
-            let highlight_col = if sec.protected { 0x6dd5b4 } else { 0xff9a66 };
-            let edge_col = if sec.protected { 0x167357 } else { 0xc93b00 };
+            let keep_tint = hover_intent == HoverIntent::Keep;
+            let clean_cock = hover_intent == HoverIntent::Clean && !sec.protected;
+            let primary_col = if sec.protected || keep_tint {
+                0x229674
+            } else if clean_cock {
+                0xff5a0d
+            } else {
+                GOLD_BRAND
+            };
+            let highlight_col = if sec.protected || keep_tint {
+                0x7ee0bf
+            } else {
+                0xffb082
+            };
+            let edge_col = if sec.protected || keep_tint {
+                0x156b51
+            } else {
+                0xbe3400
+            };
 
-            // Soft multi-layered feathering orange glow behind protruding blade (zero hard circle edge!)
-            let glow_pt = polar(c, (blade_out + in_r) * 0.50, mid_deg);
+            // Layered physical cast shadow beneath protruding blade
+            for (sh_off, sh_a) in [
+                (9.0, if dark_mode { 0.22 } else { 0.065 }),
+                (4.5, if dark_mode { 0.28 } else { 0.085 }),
+            ] {
+                let sc = c + point(px(sh_off * 0.45), px(sh_off));
+                let mut sh = PathBuilder::fill();
+                push_arc(&mut sh, sc, blade_out, draw_a0, draw_a1, true);
+                push_arc(&mut sh, sc, in_r, draw_a1, draw_a0, false);
+                sh.close();
+                paint_path(window, sh, rgb(0x000000).opacity(sh_a * ra * pop.min(1.0)));
+            }
+
+            // Soft feathered ambient halo (living organic breathing + lava boost in Dark Mode or Clean Pre-Cock!)
+            let breath_glow = 0.88 + 0.30 * breath;
+            let glow_boost = (if dark_mode { 1.75 } else { 1.0 })
+                * (if clean_cock { 1.45 } else { 1.0 })
+                * breath_glow;
+            let glow_pt = polar(c, (blade_out + in_r) * 0.52, mid_deg);
             let base_g = blade_out - in_r;
-            for (scale_g, a_g) in [(1.25, 0.025), (1.02, 0.035), (0.80, 0.045), (0.58, 0.055)] {
+            for (scale_g, a_g) in [(1.30_f32, 0.022_f32), (1.05, 0.032), (0.82, 0.044), (0.60, 0.055)] {
                 ellipse_glow(
                     window,
                     glow_pt,
                     base_g * scale_g,
                     base_g * scale_g,
-                    rgb(primary_col).opacity(a_g * ra * pop.min(1.0)),
+                    rgb(primary_col).opacity((a_g * glow_boost).min(0.24) * ra * pop.min(1.0)),
                 );
             }
 
             // Main sculpted protruding sector
             let mut seg = PathBuilder::fill();
-            push_arc(&mut seg, c, blade_out, sec.a0 + gap, clipped_end - gap, true);
-            push_arc(&mut seg, c, in_r, clipped_end - gap, sec.a0 + gap, false);
+            push_arc(&mut seg, c, blade_out, draw_a0, draw_a1, true);
+            push_arc(&mut seg, c, in_r, draw_a1, draw_a0, false);
             seg.close();
             paint_path(window, seg, rgb(primary_col).opacity(ra));
 
-            // Tactile specular inner rim (gives it physical industrial-plastic / anodized depth!)
-            let mut sheen = PathBuilder::stroke(px(4.5));
+            // Tactile anodized inner specular bevel
+            let mut sheen = PathBuilder::stroke(px(4.2));
             push_arc(
                 &mut sheen,
                 c,
-                blade_out - 4.5,
-                sec.a0 + gap + 1.8,
-                clipped_end - gap - 1.8,
+                blade_out - 4.2,
+                draw_a0 + 2.0,
+                draw_a1 - 2.0,
                 true,
             );
-            paint_path(window, sheen, rgb(highlight_col).opacity(0.55 * ra));
+            paint_path(window, sheen, rgb(highlight_col).opacity(0.65 * ra));
 
-            // Crisp darker outer lip bevel
-            let mut lip = PathBuilder::stroke(px(1.8));
-            push_arc(&mut lip, c, blade_out - 0.8, sec.a0 + gap, clipped_end - gap, true);
-            paint_path(window, lip, rgb(edge_col).opacity(0.65 * ra));
+            // Dynamic cursor-following hot glint spot on the protruding blade rim!
+            let glint_deg = mid_deg + ((light_deg - mid_deg).to_radians().sin() * 14.0);
+            if glint_deg > draw_a0 + 6.0 && glint_deg < draw_a1 - 6.0 {
+                let mut glint = PathBuilder::stroke(px(3.0));
+                push_arc(
+                    &mut glint,
+                    c,
+                    blade_out - 3.5,
+                    (glint_deg - 7.0).max(draw_a0 + 2.0),
+                    (glint_deg + 7.0).min(draw_a1 - 2.0),
+                    true,
+                );
+                paint_path(window, glint, rgb(0xffffff).opacity(0.52 * ra));
+            }
+
+            // Crisp darker outer machined lip
+            let mut lip = PathBuilder::stroke(px(2.0));
+            push_arc(&mut lip, c, blade_out - 0.9, draw_a0, draw_a1, true);
+            paint_path(window, lip, rgb(edge_col).opacity(0.75 * ra));
+
+            // Micro mechanical grip notches on the outer shoulder of the blade
+            for offset_deg in [-5.0_f32, 0.0, 5.0] {
+                let nd = mid_deg + offset_deg;
+                if nd > draw_a0 + 4.0 && nd < draw_a1 - 4.0 {
+                    let mut notch = PathBuilder::stroke(px(1.3));
+                    notch.move_to(polar(c, blade_out - 12.0, nd));
+                    notch.line_to(polar(c, blade_out - 6.0, nd));
+                    paint_path(window, notch, rgb(0xffffff).opacity(0.45 * ra));
+                }
+            }
         }
     }
 
-    // 6. Sculpted Pure-White Center Dial Face (with soft floating elevation shadow)
+    // 5b. 0.48s Brand-Orange Radar Slice Beam (sweeps 360° on AI entry & batch recharge!)
+    if let Some(rt) = radar_t {
+        let rt = rt.clamp(0., 1.);
+        if rt > 0.005 && rt < 0.995 {
+            let fade = if rt < 0.12 {
+                rt / 0.12
+            } else if rt > 0.78 {
+                (1.0 - rt) / 0.22
+            } else {
+                1.0
+            } * ra;
+            let beam_deg = -90.0 + smoothstep_art(rt) * 360.0;
+            let boost = if dark_mode { 1.45 } else { 1.0 };
+
+            for (tail_deg, alpha_s) in [(36.0_f32, 0.045_f32), (24.0, 0.075), (14.0, 0.115), (6.0, 0.18)] {
+                let mut fan = PathBuilder::fill();
+                push_arc(&mut fan, c, out_r + 14.0, beam_deg - tail_deg, beam_deg, true);
+                push_arc(&mut fan, c, in_r - 4.0, beam_deg, beam_deg - tail_deg, false);
+                fan.close();
+                paint_path(window, fan, rgb(GOLD_BRIGHT).opacity((alpha_s * boost).min(0.40) * fade));
+            }
+
+            let mut ray = PathBuilder::stroke(px(2.4));
+            ray.move_to(polar(c, in_r - 2.0, beam_deg));
+            ray.line_to(polar(c, out_r + 18.0, beam_deg));
+            paint_path(window, ray, rgb(GOLD_BRAND).opacity(0.96 * fade));
+
+            let tip = polar(c, out_r + 18.0, beam_deg);
+            disc(window, tip, 8.0, rgb(GOLD_BRIGHT).opacity(0.32 * fade));
+            disc(window, tip, 3.4, rgb(0xffffff).opacity(0.95 * fade));
+        }
+    }
+
+    // 5c. Concentric Batch-Cleared Pulse Wave
+    if let Some(pt) = cleared_pulse_t {
+        let pt = pt.clamp(0., 1.);
+        if pt > 0.005 && pt < 0.995 {
+            let ease_p = smoothstep_art(pt);
+            let p_alpha = (1.0 - ease_p) * ra;
+            let wave_r = out_r + 4.0 + ease_p * 56.0;
+            let mut wave = PathBuilder::stroke(px(2.6 * (1.0 - ease_p * 0.5)));
+            push_arc(&mut wave, c, wave_r, -90., 270., true);
+            paint_path(window, wave, rgb(GOLD_BRAND).opacity(0.66 * p_alpha));
+
+            let inner_r_w = out_r - 6.0 + ease_p * 32.0;
+            let mut wave2 = PathBuilder::stroke(px(1.5));
+            push_arc(&mut wave2, c, inner_r_w, -90., 270., true);
+            paint_path(window, wave2, rgb(0x229674).opacity(0.48 * p_alpha));
+        }
+    }
+
+    // 6. Sculpted Center Dial Face + Machined Chamfer Ring + Cursor Specular Glint + Inner Progress Arc
     let center_bounds = Bounds::new(
         c - point(px(in_r), px(in_r)),
         size(px(in_r * 2.), px(in_r * 2.)),
@@ -889,71 +1242,100 @@ pub fn paint_ai_dial_stage(
     window.paint_drop_shadows(
         center_bounds,
         Corners::all(px(in_r)),
-        &[BoxShadow::new(px(0.), px(10.), rgb(0x161615).opacity(0.085 * ra).into())
-            .blur_radius(px(22.))],
+        &[BoxShadow::new(
+            px(0.),
+            px(10.),
+            rgb(0x000000).opacity((if dark_mode { 0.45 } else { 0.095 }) * ra).into(),
+        )
+        .blur_radius(px(22.))],
     );
     window.paint_quad(
-        fill(center_bounds, rgb(0xffffff).opacity(ra))
+        fill(center_bounds, rgb(face_bg).opacity(ra))
             .corner_radii(px(in_r))
-            .border_widths(px(1.))
-            .border_color(rgb(0xefede7).opacity(ra)),
+            .border_widths(px(1.5))
+            .border_color(rgb(bezel_border).opacity(ra)),
+    );
+    // Dynamic cursor-driven specular metallic sheen on inner bezel rim
+    let mut bezel_glint = PathBuilder::stroke(px(2.0));
+    push_arc(&mut bezel_glint, c, in_r - 0.8, light_deg - 38.0, light_deg + 38.0, true);
+    paint_path(
+        window,
+        bezel_glint,
+        rgb(0xffffff).opacity((if dark_mode { 0.24 } else { 0.65 }) * ra),
     );
 
-    // 7. Curved Orange Dashed Connector from Protruding Blade -> Right Decision Card!
+    let arc_r = in_r - 7.5;
+    let mut inner_track = PathBuilder::stroke(px(2.4));
+    push_arc(&mut inner_track, c, arc_r, -90., 270., true);
+    paint_path(window, inner_track, rgb(inner_track_col).opacity(ra));
+
+    let clamped_done = done_ratio.clamp(0., 1.);
+    if clamped_done > 0.01 {
+        let mut prog = PathBuilder::stroke(px(2.6));
+        push_arc(&mut prog, c, arc_r, -90., -90. + clamped_done * 360., true);
+        let arc_col = if clamped_done >= 0.999 { 0x229674 } else { GOLD_BRAND };
+        paint_path(window, prog, rgb(arc_col).opacity(0.88 * ra));
+    }
+
+    // 7. FIXED 3 O'CLOCK INSPECTION RETICLE + HORIZONTAL DUAL-RAIL OPTICAL CONDUIT
     let conn_t = smoothstep_art(connector_draw.clamp(0., 1.));
-    if let Some((mid_deg, blade_out)) = active_blade_mid
-        && conn_t > 0.01
-    {
-        let start = polar(c, blade_out + 5.0, mid_deg);
-        let end = o + point(px(geom.card_left - 8.0), px(geom.card_anchor_y));
-        let start_x = f32::from(start.x);
-        let start_y = f32::from(start.y);
-        let cx_f = f32::from(c.x);
-        let cy_f = f32::from(c.y);
-
-        // Route gracefully OUTSIDE the ring (never slicing across the white center readout!)
-        let normal_out = polar(Point::default(), 32.0, mid_deg);
-        let (c1, c2) = if start_x >= cx_f - 10.0 {
-            // Blade is on the right half: clean direct gentle curve to card
-            let dx = f32::from(end.x) - start_x;
-            (
-                start + point(px(dx * 0.42), px(-14.)),
-                end - point(px(dx * 0.36), px(4.)),
-            )
-        } else if start_y >= cy_f {
-            // Blade is on the lower-left: leave radially outward, then sweep smoothly under ring up to card!
-            (
-                start + normal_out + point(px(82.), px(42.)),
-                point(px(cx_f + out_r + 36.), px(f32::from(end.y) + 56.)),
-            )
+    if conn_t > 0.01 && active_blade_mid.is_some() {
+        let line_col = if is_active_protected || hover_intent == HoverIntent::Keep {
+            0x229674
         } else {
-            // Blade is on the upper-left: leave radially outward, then sweep smoothly over ring down to card!
-            (
-                start + normal_out + point(px(82.), px(-42.)),
-                point(px(cx_f + out_r + 36.), px(f32::from(end.y) - 48.)),
-            )
+            GOLD_BRAND
         };
+        let pop = ease_out_back_soft(blade_pop_t.clamp(0., 1.)).clamp(0., 1.15);
+        let lock_r = out_r + (geom.protrude_extra + intent_extra) * pop + 7.5;
 
-        let (tc1, tc2, tend) = partial_cubic(start, c1, c2, end, conn_t);
-        let is_prot = sectors.iter().any(|s| s.focused && s.protected);
-        let line_col = if is_prot { 0x229674 } else { GOLD_BRAND };
+        let mut lock_arc = PathBuilder::stroke(px(1.6));
+        push_arc(&mut lock_arc, c, lock_r + 4.0, -10.0, 10.0, true);
+        paint_path(window, lock_arc, rgb(line_col).opacity(0.60 * ra * conn_t));
 
-        let mut dash = PathBuilder::stroke(px(1.8)).dash_array(&[px(4.5), px(4.5)]);
-        dash.move_to(start);
-        dash.cubic_bezier_to(tend, tc1, tc2);
-        paint_path(window, dash, rgb(line_col).opacity(0.88 * ra));
+        let tip = polar(c, lock_r + 2.0, 0.0);
+        let mut tri = PathBuilder::fill();
+        tri.move_to(tip);
+        tri.line_to(tip + point(px(7.5), px(-4.5)));
+        tri.line_to(tip + point(px(7.5), px(4.5)));
+        tri.close();
+        paint_path(window, tri, rgb(line_col).opacity(0.95 * ra * conn_t));
 
-        disc(window, start, 3.8, rgb(line_col).opacity(ra));
-        if conn_t > 0.86 {
-            let dot_a = ((conn_t - 0.86) / 0.14).clamp(0., 1.) * ra;
-            disc(window, end, 4.4, rgb(line_col).opacity(dot_a));
+        let start = tip + point(px(8.5), px(0.0));
+        let end = o + point(px(geom.card_left - 7.0), px(f32::from(c.y)));
+        let bridge_end = mix_pt(start, end, conn_t);
+
+        for dy in [-4.5_f32, 4.5_f32] {
+            let mut rail = PathBuilder::stroke(px(0.9));
+            rail.move_to(start + point(px(8.0), px(dy)));
+            rail.line_to(bridge_end + point(px(-8.0), px(dy)));
+            paint_path(
+                window,
+                rail,
+                rgb(ink_col).opacity((if dark_mode { 0.14 } else { 0.075 }) * ra * conn_t),
+            );
+        }
+
+        let mut beam = PathBuilder::stroke(px(1.9)).dash_array(&[px(5.0), px(4.0)]);
+        beam.move_to(start);
+        beam.line_to(bridge_end);
+        paint_path(window, beam, rgb(line_col).opacity(0.90 * ra));
+
+        if conn_t > 0.85 {
+            let pulse_pt = mix_pt(start, end, signal_phase.fract());
+            let edge_fade = (1.0 - (signal_phase.fract() - 0.5).abs() * 1.9).clamp(0.15, 1.0);
+            disc(window, pulse_pt, 6.5, rgb(line_col).opacity(0.28 * ra * edge_fade));
+            disc(window, pulse_pt, 2.9, rgb(line_col).opacity(0.98 * ra * edge_fade));
+
+            disc(window, end, 6.8, rgb(line_col).opacity(0.20 * ra));
+            disc(window, end, 3.6, rgb(line_col).opacity(ra));
         }
     }
 
-    // 8. Adopt-to-plan flight chips racing cleanly into the topbar `待清理计划` pill!
+    // 8. Adopt-to-plan flight chips racing from 3 o'clock lock -> topbar `待确认计划` pill!
     if let Some(raw_t) = adopt_flight_t {
         let count = adopt_card_count.clamp(1, 4);
         let target = o + point(px((w * 0.415).clamp(450., 610.)), px(2.));
+        let origin_pt = polar(c, out_r + geom.protrude_extra * 0.7, 0.0);
 
         for i in 0..count {
             let delay = i as f32 * 0.05;
@@ -962,18 +1344,15 @@ pub fn paint_ai_dial_stage(
                 continue;
             }
             let ease_t = smoothstep_art(t);
-            let start = active_blade_mid
-                .map(|(deg, r)| polar(c, r, deg))
-                .unwrap_or(c + point(px(mid_r), px(0.)));
             let spread = (i as f32 - (count as f32 - 1.) * 0.5) * 42.;
-            let c1 = start + point(px(spread + 40.), px(-90.));
+            let c1 = origin_pt + point(px(spread + 48.), px(-96.));
             let c2 = target + point(px(spread * 0.4), px(68.));
-            let pos = eval_cubic(start, c1, c2, target, ease_t);
+            let pos = eval_cubic(origin_pt, c1, c2, target, ease_t);
 
-            let trail_alpha = (1.0 - ease_t) * 0.42;
+            let trail_alpha = (1.0 - ease_t) * 0.48;
             let mut trail = PathBuilder::stroke(px(1.6)).dash_array(&[px(4.), px(4.)]);
-            trail.move_to(start);
-            let (tc1, tc2, tend) = partial_cubic(start, c1, c2, target, ease_t);
+            trail.move_to(origin_pt);
+            let (tc1, tc2, tend) = partial_cubic(origin_pt, c1, c2, target, ease_t);
             trail.cubic_bezier_to(tend, tc1, tc2);
             paint_path(window, trail, rgb(GOLD_BRAND).opacity(trail_alpha));
 
@@ -1009,7 +1388,7 @@ pub fn paint_ai_dial_stage(
 
         if raw_t > 0.55 {
             let ripple = ((raw_t - 0.55) / 0.45).clamp(0., 1.);
-            let r_alpha = (1.0 - ripple) * 0.52;
+            let r_alpha = (1.0 - ripple) * 0.55;
             let mut ring = PathBuilder::stroke(px(2.0));
             push_arc(
                 &mut ring,
@@ -1020,6 +1399,386 @@ pub fn paint_ai_dial_stage(
                 true,
             );
             paint_path(window, ring, rgb(GOLD_BRAND).opacity(r_alpha));
+        }
+    }
+}
+
+/// Grand Finale Centered Master Energy Ring Ceremony:
+/// Re-forges all selected cleanup items into one blazing 360° Brand-Orange Energy Ring dead-center
+/// on the main canvas, then sweeps the iconic DashaoHuo Blade 360° to vaporize & reclaim space!
+pub fn paint_master_release_stage(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    sizes_mb: &[u32],
+    progress: f32,
+    done: bool,
+    dark_mode: bool,
+    done_pulse_t: f32,
+) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let c = bounds.origin + point(px(w * 0.5), px(h * 0.43));
+    let out_r = (h * 0.30).min(w * 0.175).clamp(162., 224.);
+    let in_r = out_r * 0.64;
+    let p = smoothstep_art(progress.clamp(0., 1.));
+    let ink_col = if dark_mode { 0xf5f4f0 } else { INK_DARK };
+    let well_bg = if dark_mode { 0x17191e } else { 0xefede7 };
+    let face_bg = if dark_mode { 0x181a1f } else { 0xffffff };
+    let bezel_border = if dark_mode { 0x353942 } else { 0xdedad0 };
+
+    // Concentric ceremonial framing hairlines
+    for (extra, a) in [(32.0, 0.08), (64.0, 0.045)] {
+        let mut ring = PathBuilder::stroke(px(1.0));
+        push_arc(&mut ring, c, out_r + extra, -90., 270., true);
+        paint_path(window, ring, rgb(ink_col).opacity(a));
+    }
+
+    // 72 precision outer chronograph ticks
+    for tick in 0..72 {
+        let deg = -90.0 + tick as f32 * 5.0;
+        let is_major = tick % 6 == 0;
+        let mut line = PathBuilder::stroke(px(if is_major { 1.4 } else { 0.85 }));
+        line.move_to(polar(c, out_r + 10.0, deg));
+        line.line_to(polar(c, out_r + if is_major { 20.0 } else { 15.0 }, deg));
+        let col = if done { 0x229674 } else { ink_col };
+        paint_path(window, line, rgb(col).opacity(if is_major { 0.34 } else { 0.14 }));
+    }
+
+    // Machined recessed empty cavity
+    let mut well = PathBuilder::fill();
+    push_arc(&mut well, c, out_r + 2.5, -90., 270., true);
+    push_arc(&mut well, c, in_r - 2.0, 270., -90., false);
+    well.close();
+    paint_path(window, well, rgb(well_bg));
+
+    let sweep_deg = -90.0 + p * 360.0;
+    let spans = if sizes_mb.is_empty() {
+        vec![(-90.0_f32, 270.0_f32)]
+    } else {
+        compute_dial_sectors(sizes_mb)
+    };
+
+    if !done {
+        // Ambient molten energy aura behind remaining orange ring
+        ellipse_glow(
+            window,
+            c,
+            out_r * 1.25,
+            out_r * 1.25,
+            rgb(GOLD_BRAND).opacity((1.0 - p * 0.7) * if dark_mode { 0.14 } else { 0.075 }),
+        );
+
+        let gap = 1.2_f32;
+        for (i, &(a0, a1)) in spans.iter().enumerate() {
+            let start = a0.max(sweep_deg) + gap;
+            let end = a1 - gap;
+            if end <= start + 0.5 {
+                // Vaporized sector leaves a crisp reclaimed emerald pip in the well!
+                let mid = (a0 + a1) * 0.5;
+                let pip = polar(c, (in_r + out_r) * 0.5, mid);
+                disc(window, pip, 3.4, rgb(0x229674).opacity(0.75));
+                continue;
+            }
+            let shade = if i % 2 == 0 { GOLD_BRAND } else { 0xff621a };
+            let mut seg = PathBuilder::fill();
+            push_arc(&mut seg, c, out_r, start, end, true);
+            push_arc(&mut seg, c, in_r, end, start, false);
+            seg.close();
+            paint_path(window, seg, rgb(shade));
+
+            let mut rim = PathBuilder::stroke(px(3.0));
+            push_arc(&mut rim, c, out_r - 3.0, start + 1.0, end - 1.0, true);
+            paint_path(window, rim, rgb(0xffa97a).opacity(0.55));
+        }
+
+        // Protruding DashaoHuo Sweeper Blade (ultimate mirror callback to the Launch Logo!)
+        let blade_span = 22.0_f32;
+        let b0 = (sweep_deg - blade_span * 0.35).max(-90.0);
+        let b1 = (sweep_deg + blade_span * 0.65).min(270.0);
+        if b1 > b0 + 2.0 {
+            let blade_out = out_r + 20.0;
+            let mut blade = PathBuilder::fill();
+            push_arc(&mut blade, c, blade_out, b0, b1, true);
+            push_arc(&mut blade, c, in_r, b1, b0, false);
+            blade.close();
+            paint_path(window, blade, rgb(GOLD_BRIGHT));
+
+            let mut b_rim = PathBuilder::stroke(px(2.5));
+            push_arc(&mut b_rim, c, blade_out - 2.5, b0 + 1.5, b1 - 1.5, true);
+            paint_path(window, b_rim, rgb(0xffffff).opacity(0.72));
+        }
+
+        // Vaporization sparks trailing off the sweeping blade!
+        for k in 0..8 {
+            let lag = 4.0 + k as f32 * 5.5;
+            let sd = sweep_deg - lag;
+            if sd > -90.0 {
+                let radial = out_r + 6.0 + (k as f32 * 7.3) % 28.0;
+                let spark_a = (1.0 - k as f32 / 8.0) * 0.85;
+                let sp = polar(c, radial, sd);
+                disc(window, sp, 3.2 - k as f32 * 0.25, rgb(GOLD_BRIGHT).opacity(spark_a));
+            }
+        }
+    } else {
+        // Grand emerald reclaimed victory ring + expanding celebration pulse wave!
+        let mut halo = PathBuilder::fill();
+        push_arc(&mut halo, c, out_r, -90., 270., true);
+        push_arc(&mut halo, c, in_r, 270., -90., false);
+        halo.close();
+        paint_path(window, halo, rgb(0x229674).opacity(if dark_mode { 0.22 } else { 0.14 }));
+
+        let mut stroke = PathBuilder::stroke(px(4.5));
+        push_arc(&mut stroke, c, (out_r + in_r) * 0.5, -90., 270., true);
+        paint_path(window, stroke, rgb(0x229674));
+
+        if done_pulse_t > 0.01 && done_pulse_t < 0.99 {
+            let ep = smoothstep_art(done_pulse_t);
+            let pa = 1.0 - ep;
+            let mut w1 = PathBuilder::stroke(px(3.2 * (1.0 - ep * 0.5)));
+            push_arc(&mut w1, c, out_r + 6.0 + ep * 78.0, -90., 270., true);
+            paint_path(window, w1, rgb(0x229674).opacity(0.65 * pa));
+
+            let mut w2 = PathBuilder::stroke(px(2.0));
+            push_arc(&mut w2, c, out_r + 2.0 + ep * 48.0, -90., 270., true);
+            paint_path(window, w2, rgb(GOLD_BRAND).opacity(0.55 * pa));
+        }
+    }
+
+    // Center sculpted readout disc
+    let center_bounds = Bounds::new(
+        c - point(px(in_r), px(in_r)),
+        size(px(in_r * 2.), px(in_r * 2.)),
+    );
+    window.paint_drop_shadows(
+        center_bounds,
+        Corners::all(px(in_r)),
+        &[BoxShadow::new(
+            px(0.),
+            px(12.),
+            rgb(0x000000).opacity(if dark_mode { 0.50 } else { 0.10 }).into(),
+        )
+        .blur_radius(px(26.))],
+    );
+    window.paint_quad(
+        fill(center_bounds, rgb(face_bg))
+            .corner_radii(px(in_r))
+            .border_widths(px(1.8))
+            .border_color(rgb(if done { 0x229674 } else { bezel_border })),
+    );
+}
+
+// =============================================================================
+// AIMRAN-LIBRARY INSPIRED HOVER MICRO-INTERACTIONS (library.aimran.es)
+// 1) Diagonal Metallic Sheen Sweep on Primary CTA Buttons
+// 2) Orbiting Luminous Border Beam Comet on Proactive AI Whisper Bar
+// 3) Cursor-Following Radial Spotlight on Decision & Directory Cards
+// =============================================================================
+
+/// Diagonal specular light sheen sweeping smoothly across a hovered CTA button (`t: 0.0..1.0`).
+pub fn paint_button_sheen(window: &mut Window, bounds: Bounds<Pixels>, t: f32) {
+    let t = t.clamp(0., 1.);
+    if t <= 0.005 || t >= 0.995 {
+        return;
+    }
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let o = bounds.origin;
+    let ease = smoothstep_art(t);
+    let fade = (t * 5.0).min(1.0) * ((1.0 - t) * 4.5).min(1.0);
+
+    // Sweeping angled parallelogram ribbon across the button face
+    let band_w = (w * 0.24).clamp(32.0, 68.0);
+    let slant = h * 0.42;
+    let x_center = -band_w + (w + band_w * 2.0 + slant) * ease;
+
+    for (scale_w, alpha) in [(1.0_f32, 0.14_f32), (0.48, 0.26)] {
+        let hw = band_w * 0.5 * scale_w;
+        let x0_top = (x_center - hw).clamp(0.0, w);
+        let x1_top = (x_center + hw).clamp(0.0, w);
+        let x0_bot = (x_center - hw - slant).clamp(0.0, w);
+        let x1_bot = (x_center + hw - slant).clamp(0.0, w);
+        if (x1_top - x0_top) > 1.0 || (x1_bot - x0_bot) > 1.0 {
+            let mut beam = PathBuilder::fill();
+            beam.move_to(o + point(px(x0_top), px(0.)));
+            beam.line_to(o + point(px(x1_top), px(0.)));
+            beam.line_to(o + point(px(x1_bot), px(h)));
+            beam.line_to(o + point(px(x0_bot), px(h)));
+            beam.close();
+            paint_path(window, beam, rgb(0xffffff).opacity(alpha * fade));
+        }
+    }
+}
+
+/// Orbiting luminous comet beam gliding smoothly along a rounded rectangle's perimeter
+/// (AIMRAN Library Border Beam micro-interaction for the Living AI Partner Bar!).
+pub fn paint_border_beam(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    phase: f32,
+    radius: f32,
+    color: u32,
+    alpha: f32,
+) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w < 12.0 || h < 12.0 || alpha <= 0.01 {
+        return;
+    }
+    let r = radius.min(w * 0.48).min(h * 0.48);
+    let o = bounds.origin;
+    let straight_w = (w - 2.0 * r).max(0.0);
+    let straight_h = (h - 2.0 * r).max(0.0);
+    let corner_arc = 0.25 * TAU * r;
+    let perim = 2.0 * (straight_w + straight_h) + 4.0 * corner_arc;
+    if perim < 1.0 {
+        return;
+    }
+
+    let sample_perim = |dist_in: f32| -> Point<Pixels> {
+        let mut d = dist_in.rem_euclid(perim);
+        // Top edge (left -> right)
+        if d <= straight_w {
+            return o + point(px(r + d), px(0.5));
+        }
+        d -= straight_w;
+        // Top-right corner
+        if d <= corner_arc {
+            let a = -90.0 + (d / corner_arc) * 90.0;
+            return polar(o + point(px(w - r), px(r)), r - 0.5, a);
+        }
+        d -= corner_arc;
+        // Right edge
+        if d <= straight_h {
+            return o + point(px(w - 0.5), px(r + d));
+        }
+        d -= straight_h;
+        // Bottom-right corner
+        if d <= corner_arc {
+            let a = (d / corner_arc) * 90.0;
+            return polar(o + point(px(w - r), px(h - r)), r - 0.5, a);
+        }
+        d -= corner_arc;
+        // Bottom edge (right -> left)
+        if d <= straight_w {
+            return o + point(px(w - r - d), px(h - 0.5));
+        }
+        d -= straight_w;
+        // Bottom-left corner
+        if d <= corner_arc {
+            let a = 90.0 + (d / corner_arc) * 90.0;
+            return polar(o + point(px(r), px(h - r)), r - 0.5, a);
+        }
+        d -= corner_arc;
+        // Left edge (bottom -> top)
+        if d <= straight_h {
+            return o + point(px(0.5), px(h - r - d));
+        }
+        d -= straight_h;
+        // Top-left corner
+        let a = 180.0 + (d / corner_arc).clamp(0., 1.) * 90.0;
+        polar(o + point(px(r), px(r)), r - 0.5, a)
+    };
+
+    let head_dist = phase.fract() * perim;
+    let tail_len = (perim * 0.16).clamp(48.0, 140.0);
+    let steps = 18usize;
+    for i in 0..steps {
+        let f0 = i as f32 / steps as f32;
+        let f1 = (i + 1) as f32 / steps as f32;
+        let p0 = sample_perim(head_dist - tail_len * (1.0 - f0));
+        let p1 = sample_perim(head_dist - tail_len * (1.0 - f1));
+        let seg_a = (f1 * f1) * 0.88 * alpha;
+        let mut seg = PathBuilder::stroke(px(1.6 + 1.1 * f1));
+        seg.move_to(p0);
+        seg.line_to(p1);
+        paint_path(window, seg, rgb(color).opacity(seg_a));
+    }
+    let head = sample_perim(head_dist);
+    disc(window, head, 4.0, rgb(color).opacity(0.32 * alpha));
+    disc(window, head, 1.8, rgb(0xffffff).opacity(0.88 * alpha));
+}
+
+/// Cursor-following soft radial spotlight glow on hovered Decision & MFT Cards
+/// (AIMRAN Library Spotlight Hover Card micro-interaction!).
+pub fn paint_card_spotlight(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    cursor_local: Option<(f32, f32)>,
+    color: u32,
+    dark_mode: bool,
+) {
+    let Some((lx, ly)) = cursor_local else {
+        return;
+    };
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if lx < -60.0 || lx > w + 60.0 || ly < -60.0 || ly > h + 60.0 {
+        return;
+    }
+    let center = bounds.origin + point(px(lx), px(ly));
+    let boost = if dark_mode { 1.9 } else { 1.0 };
+    for (r, a) in [(175.0_f32, 0.022_f32), (118.0, 0.032), (68.0, 0.045)] {
+        ellipse_glow(window, center, r, r, rgb(color).opacity((a * boost).min(0.16)));
+    }
+}
+
+/// Unified Master Release Ring for simulated cleanup execution & completion modal:
+/// unwinds a glowing brand-orange ring smoothly from 100% -> 0% as space is reclaimed!
+pub fn paint_release_ring(window: &mut Window, bounds: Bounds<Pixels>, progress: f32, done: bool) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let c = bounds.origin + point(px(w * 0.5), px(h * 0.5));
+    let out_r = (w.min(h) * 0.42).max(28.0);
+    let in_r = out_r * 0.72;
+    let p = progress.clamp(0., 1.);
+
+    // 36 precision outer chronograph ticks
+    for tick in 0..36 {
+        let deg = -90.0 + tick as f32 * 10.0;
+        let is_major = tick % 3 == 0;
+        let mut line = PathBuilder::stroke(px(if is_major { 1.3 } else { 0.8 }));
+        line.move_to(polar(c, out_r + 5.0, deg));
+        line.line_to(polar(c, out_r + if is_major { 11.0 } else { 8.0 }, deg));
+        paint_path(
+            window,
+            line,
+            rgb(if done { 0x229674 } else { INK_DARK }).opacity(if is_major { 0.28 } else { 0.12 }),
+        );
+    }
+
+    // Recessed empty well
+    let mut well = PathBuilder::fill();
+    push_arc(&mut well, c, out_r, -90., 270., true);
+    push_arc(&mut well, c, in_r, 270., -90., false);
+    well.close();
+    paint_path(window, well, rgb(0xefede7));
+
+    if done {
+        // Complete emerald confirmation halo
+        let mut ring = PathBuilder::fill();
+        push_arc(&mut ring, c, out_r, -90., 270., true);
+        push_arc(&mut ring, c, in_r, 270., -90., false);
+        ring.close();
+        paint_path(window, ring, rgb(0x229674).opacity(0.18));
+
+        let mut stroke = PathBuilder::stroke(px(4.5));
+        push_arc(&mut stroke, c, (out_r + in_r) * 0.5, -90., 270., true);
+        paint_path(window, stroke, rgb(0x229674));
+    } else {
+        // Remaining orange ring unwinds smoothly clockwise as simulated cleanup runs!
+        let start_deg = -90.0 + p * 360.0;
+        let end_deg = 270.0;
+        if end_deg - start_deg > 1.5 {
+            let mut rem = PathBuilder::fill();
+            push_arc(&mut rem, c, out_r, start_deg, end_deg, true);
+            push_arc(&mut rem, c, in_r, end_deg, start_deg, false);
+            rem.close();
+            paint_path(window, rem, rgb(GOLD_BRAND));
+
+            // Glowing sweep head bead
+            let head = polar(c, (out_r + in_r) * 0.5, start_deg);
+            disc(window, head, 8.5, rgb(GOLD_BRIGHT).opacity(0.32));
+            disc(window, head, 4.0, rgb(0xffffff));
         }
     }
 }
