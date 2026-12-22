@@ -1,6 +1,7 @@
 //! Interactive GPUI Demo pairing the approved frameless circular logo splash
 //! with the two-stage warm-white/charcoal/brand-yellow spatial experience:
 //! Scene 1 (MFT Spatial Ring + Tree/Largest/Types) -> Scene 2 (6-Batch AI Stage).
+mod agent;
 mod canvas_art;
 mod startup;
 mod state;

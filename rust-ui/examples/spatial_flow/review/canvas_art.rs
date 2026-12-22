@@ -2,6 +2,7 @@
 //! bottom silk ribbons, Scene 1 MFT segmented ring + content-driven extraction streams,
 //! minimalist folder icon, subtle stage horizon, and adopt-to-plan flight arcs.
 //! Zero simulated mouse cursors (native Windows cursor only).
+use super::agent::AiMood;
 use super::state::MFT_DIRS;
 use gpui_kit::*;
 use std::f32::consts::TAU;
@@ -709,16 +710,14 @@ impl AiDialGeometry {
     pub fn for_bounds(bounds: Bounds<Pixels>) -> Self {
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
-        let outer_r = (h * 0.285).min(w * 0.155).clamp(146., 202.);
+        // Plan A: Larger sculptural centerpiece mechanical ring; Floating AI blooms organically beside it!
+        let outer_r = (h * 0.305).min(w * 0.172).clamp(154., 214.);
         let inner_r = outer_r * 0.615;
-        let protrude_extra = (outer_r * 0.108).clamp(16., 22.);
-        let card_w = (w * 0.345).clamp(400., 496.);
-        let right_margin = (w * 0.055).clamp(32., 76.);
-        let card_left = w - right_margin - card_w;
-        // Center the ring gracefully in the left stage area (leaving room below for C-drive relief bar)
-        let left_stage_w = card_left - 24.;
-        let cx = (left_stage_w * 0.52).clamp(outer_r + 56., w * 0.34);
-        let cy = (h * 0.425).clamp(outer_r + 40., h - outer_r - 122.);
+        let protrude_extra = (outer_r * 0.110).clamp(17., 24.);
+        let card_w = (w * 0.295).clamp(368., 438.);
+        let cx = (w * 0.385).clamp(outer_r + 68., w * 0.43);
+        let cy = (h * 0.430).clamp(outer_r + 42., h - outer_r - 120.);
+        let card_left = (cx + outer_r + protrude_extra + 58.).min(w - card_w - 32.);
         Self {
             center: bounds.origin + point(px(cx), px(cy)),
             outer_r,
@@ -1277,7 +1276,7 @@ pub fn paint_ai_dial_stage(
         paint_path(window, prog, rgb(arc_col).opacity(0.88 * ra));
     }
 
-    // 7. FIXED 3 O'CLOCK INSPECTION RETICLE + HORIZONTAL DUAL-RAIL OPTICAL CONDUIT
+    // 7. FIXED 3 O'CLOCK PRECISION RETICLE (short clean index notch; Floating AI handles dynamic tether!)
     let conn_t = smoothstep_art(connector_draw.clamp(0., 1.));
     if conn_t > 0.01 && active_blade_mid.is_some() {
         let line_col = if is_active_protected || hover_intent == HoverIntent::Keep {
@@ -1288,47 +1287,19 @@ pub fn paint_ai_dial_stage(
         let pop = ease_out_back_soft(blade_pop_t.clamp(0., 1.)).clamp(0., 1.15);
         let lock_r = out_r + (geom.protrude_extra + intent_extra) * pop + 7.5;
 
-        let mut lock_arc = PathBuilder::stroke(px(1.6));
-        push_arc(&mut lock_arc, c, lock_r + 4.0, -10.0, 10.0, true);
-        paint_path(window, lock_arc, rgb(line_col).opacity(0.60 * ra * conn_t));
+        let mut lock_arc = PathBuilder::stroke(px(1.8));
+        push_arc(&mut lock_arc, c, lock_r + 4.0, -11.0, 11.0, true);
+        paint_path(window, lock_arc, rgb(line_col).opacity(0.68 * ra * conn_t));
 
         let tip = polar(c, lock_r + 2.0, 0.0);
         let mut tri = PathBuilder::fill();
         tri.move_to(tip);
-        tri.line_to(tip + point(px(7.5), px(-4.5)));
-        tri.line_to(tip + point(px(7.5), px(4.5)));
+        tri.line_to(tip + point(px(8.0), px(-4.8)));
+        tri.line_to(tip + point(px(8.0), px(4.8)));
         tri.close();
-        paint_path(window, tri, rgb(line_col).opacity(0.95 * ra * conn_t));
+        paint_path(window, tri, rgb(line_col).opacity(0.96 * ra * conn_t));
 
-        let start = tip + point(px(8.5), px(0.0));
-        let end = o + point(px(geom.card_left - 7.0), px(f32::from(c.y)));
-        let bridge_end = mix_pt(start, end, conn_t);
-
-        for dy in [-4.5_f32, 4.5_f32] {
-            let mut rail = PathBuilder::stroke(px(0.9));
-            rail.move_to(start + point(px(8.0), px(dy)));
-            rail.line_to(bridge_end + point(px(-8.0), px(dy)));
-            paint_path(
-                window,
-                rail,
-                rgb(ink_col).opacity((if dark_mode { 0.14 } else { 0.075 }) * ra * conn_t),
-            );
-        }
-
-        let mut beam = PathBuilder::stroke(px(1.9)).dash_array(&[px(5.0), px(4.0)]);
-        beam.move_to(start);
-        beam.line_to(bridge_end);
-        paint_path(window, beam, rgb(line_col).opacity(0.90 * ra));
-
-        if conn_t > 0.85 {
-            let pulse_pt = mix_pt(start, end, signal_phase.fract());
-            let edge_fade = (1.0 - (signal_phase.fract() - 0.5).abs() * 1.9).clamp(0.15, 1.0);
-            disc(window, pulse_pt, 6.5, rgb(line_col).opacity(0.28 * ra * edge_fade));
-            disc(window, pulse_pt, 2.9, rgb(line_col).opacity(0.98 * ra * edge_fade));
-
-            disc(window, end, 6.8, rgb(line_col).opacity(0.20 * ra));
-            disc(window, end, 3.6, rgb(line_col).opacity(ra));
-        }
+        let _ = signal_phase;
     }
 
     // 8. Adopt-to-plan flight chips racing from 3 o'clock lock -> topbar `待确认计划` pill!
@@ -1719,6 +1690,269 @@ pub fn paint_card_spotlight(
     let boost = if dark_mode { 1.9 } else { 1.0 };
     for (r, a) in [(175.0_f32, 0.022_f32), (118.0, 0.032), (68.0, 0.045)] {
         ellipse_glow(window, center, r, r, rgb(color).opacity((a * boost).min(0.16)));
+    }
+}
+
+/// Paints the Sovereign Floating AI Spirit Orb ("大扫货悬浮灵核" — v14 Living Cleanup Vault):
+/// - Card + Sector Gravity Singularity Suck-In animation (approved card collapses straight INTO the orb!)
+/// - Elastic gulp-bounce swelling + double molten shockwave ring on swallow
+/// - Live physical orb growth + orbiting planetary accretion motes (1 mote per absorbed item!)
+/// - Tapered liquid-energy comet trail + organic luminous filament tether
+#[allow(clippy::too_many_arguments)]
+pub fn paint_floating_ai_entity(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    orb_pos: (f32, f32),
+    orb_vel: (f32, f32),
+    trail: &[(f32, f32)],
+    tether_anchor: Option<(f32, f32)>,
+    bloom: f32,
+    mood: AiMood,
+    phase: f32,
+    scan_pulse: Option<f32>,
+    absorbed_count: usize,
+    absorbed_mb: u32,
+    absorb_fx: Option<(f32, (f32, f32, f32, f32), (f32, f32), usize)>,
+    orb_hovered: bool,
+    dark_mode: bool,
+) {
+    let o = bounds.origin;
+    let p = o + point(px(orb_pos.0), px(orb_pos.1));
+    let (primary, bright, core_col) = match mood {
+        AiMood::BrandOrange => (GOLD_BRAND, 0xff8a47, 0xfff3eb),
+        AiMood::ShieldEmerald => (0x229674, 0x6ee7c2, 0xecfdf5),
+        AiMood::AbsorbingGold => (0xff580a, 0xffb347, 0xffffff),
+        AiMood::CuriousAmber => (0xff6b1a, 0xffa05c, 0xfff8f0),
+    };
+    let dark_boost = if dark_mode { 1.45_f32 } else { 1.0_f32 };
+    let breath = (phase * TAU).sin() * 0.5 + 0.5;
+
+    // 0. Card + Sector Gravity Singularity Suck-In Animation!
+    //    The approved decision card & orange sector physically shrink and spiral straight INTO the orb!
+    let mut gulp_scale = 1.0_f32;
+    if let Some((raw_t, (rx, ry, rw, rh), (sx, sy), count)) = absorb_fx {
+        let t = raw_t.clamp(0., 1.);
+        // Phase A (0.00..0.62): card collapses & streams straight into orb_pos!
+        if t < 0.68 {
+            let pull = smoothstep_art((t / 0.64).clamp(0., 1.));
+            let inv = 1.0 - pull;
+            let card_cx = rx + rw * 0.5;
+            let card_cy = ry + rh * 0.5;
+            let ghost_cx = card_cx + (orb_pos.0 - card_cx) * pull * pull;
+            let ghost_cy = card_cy + (orb_pos.1 - card_cy) * pull - (pull * (1.0 - pull) * 44.0);
+            let gw = (rw * (inv * inv * 0.92 + 0.04)).max(14.0);
+            let gh = (rh * (inv * inv * 0.92 + 0.04)).max(10.0);
+            let ga = (inv * 0.92).clamp(0., 0.92);
+
+            // 4 luminous orange gravity-vortex streams pulling corners of the card into the orb!
+            let corners = [
+                (ghost_cx - gw * 0.48, ghost_cy - gh * 0.45),
+                (ghost_cx + gw * 0.48, ghost_cy - gh * 0.45),
+                (ghost_cx - gw * 0.48, ghost_cy + gh * 0.45),
+                (ghost_cx + gw * 0.48, ghost_cy + gh * 0.45),
+            ];
+            for (ci, &(cx0, cy0)) in corners.iter().enumerate() {
+                let c_pt = o + point(px(cx0), px(cy0));
+                let ctrl = o + point(
+                    px((cx0 + orb_pos.0) * 0.5),
+                    px((cy0 + orb_pos.1) * 0.5 + if ci < 2 { -26. } else { 26. }),
+                );
+                let mut stream = PathBuilder::stroke(px(1.8 + 1.4 * pull));
+                stream.move_to(c_pt);
+                stream.cubic_bezier_to(p, ctrl, p);
+                paint_path(window, stream, rgb(GOLD_BRIGHT).opacity(0.62 * ga));
+            }
+
+            // Collapsing translucent ghost of the approved decision card being swallowed!
+            let ghost_rect = Bounds::new(
+                o + point(px(ghost_cx - gw * 0.5), px(ghost_cy - gh * 0.5)),
+                size(px(gw), px(gh)),
+            );
+            let corner_r = (18.0 * inv + 14.0 * pull).min(gh * 0.5);
+            window.paint_quad(
+                fill(
+                    ghost_rect,
+                    rgb(if dark_mode { 0x262933 } else { 0xffffff }).opacity(0.92 * ga),
+                )
+                .corner_radii(px(corner_r))
+                .border_widths(px(2.0))
+                .border_color(rgb(GOLD_BRIGHT).opacity(0.95 * ga)),
+            );
+            // Glowing brand-orange top energy bar shrinking inside the card ghost
+            if gh > 18.0 {
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            ghost_rect.origin + point(px(4. * inv), px(4. * inv)),
+                            size(px((gw - 8. * inv).max(4.)), px((6. * inv).max(2.5))),
+                        ),
+                        rgb(GOLD_BRAND).opacity(0.95 * ga),
+                    )
+                    .corner_radii(px(3.)),
+                );
+            }
+
+            // Sector energy beads racing simultaneously from the 3 o'clock blade -> orb center!
+            let sec_pt = o + point(px(sx), px(sy));
+            let beads = count.clamp(1, 4);
+            for b in 0..beads {
+                let bt = ((t - b as f32 * 0.06) / 0.56).clamp(0., 1.);
+                if bt > 0.01 && bt < 0.99 {
+                    let bp = smoothstep_art(bt);
+                    let arc_ctrl = o + point(
+                        px((sx + orb_pos.0) * 0.5),
+                        px((sy + orb_pos.1) * 0.5 + (b as f32 - 1.0) * 28.0),
+                    );
+                    let bead_pos = eval_cubic(sec_pt, arc_ctrl, p, p, bp);
+                    let b_alpha = (1.0 - bp * 0.45).clamp(0., 1.);
+                    disc(window, bead_pos, 9.0 * (1.0 - bp * 0.4), rgb(GOLD_BRIGHT).opacity(0.32 * b_alpha));
+                    disc(window, bead_pos, 5.2 * (1.0 - bp * 0.3), rgb(GOLD_BRAND).opacity(b_alpha));
+                    disc(window, bead_pos, 2.4, rgb(0xffffff).opacity(0.9 * b_alpha));
+                }
+            }
+        }
+
+        // Phase B (0.38..1.00): Elastic Gulp Swell + Double Molten Absorption Shockwave!
+        if t > 0.36 {
+            let gt = ((t - 0.36) / 0.64).clamp(0., 1.);
+            // Damped elastic bounce: swells to +42% right on impact, then snaps crisply back!
+            gulp_scale = 1.0 + (gt * std::f32::consts::PI * 1.35).sin().max(-0.14) * (1.0 - gt) * 0.52;
+
+            let ew = smoothstep_art(gt);
+            let wa = 1.0 - ew;
+            let mut ring1 = PathBuilder::stroke(px(3.2 * (1.0 - ew * 0.5)));
+            push_arc(&mut ring1, p, 20.0 + ew * 58.0, -90., 270., true);
+            paint_path(window, ring1, rgb(GOLD_BRAND).opacity(0.78 * wa));
+
+            let mut ring2 = PathBuilder::stroke(px(1.6));
+            push_arc(&mut ring2, p, 14.0 + ew * 36.0, -90., 270., true);
+            paint_path(window, ring2, rgb(0xffb347).opacity(0.68 * wa));
+        }
+    }
+
+    // 1. Organic Luminous Energy Filament Tether -> currently inspected target!
+    if let Some((ax, ay)) = tether_anchor {
+        let a = o + point(px(ax), px(ay));
+        let dx = orb_pos.0 - ax;
+        let dy = orb_pos.1 - ay;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist > 18.0 && dist < 420.0 {
+            let tether_alpha = (1.0 - (dist / 420.0)).clamp(0.25, 0.92);
+            let mid = point(
+                px((ax + orb_pos.0) * 0.5),
+                px((ay + orb_pos.1) * 0.5 - 12.0 * (1.0 - bloom * 0.6)),
+            );
+            let c1 = o + point(px(ax + dx * 0.35), px(f32::from(mid.y)));
+            let c2 = o + point(px(orb_pos.0 - dx * 0.35), px(f32::from(mid.y)));
+
+            let mut fil = PathBuilder::stroke(px(1.8)).dash_array(&[px(4.5), px(4.0)]);
+            fil.move_to(a);
+            fil.cubic_bezier_to(p, c1, c2);
+            paint_path(window, fil, rgb(primary).opacity(0.75 * tether_alpha));
+
+            let spark_t = (phase * 1.45).fract();
+            let sp = eval_cubic(a, c1, c2, p, spark_t);
+            disc(window, sp, 5.2, rgb(bright).opacity(0.28 * tether_alpha));
+            disc(window, sp, 2.4, rgb(primary).opacity(0.96 * tether_alpha));
+            disc(window, a, 4.0, rgb(primary).opacity(0.88 * tether_alpha));
+        }
+    }
+
+    // 2. Tapered Liquid-Energy Comet Trail!
+    if trail.len() >= 2 {
+        let n = trail.len();
+        for i in 1..n {
+            let f = i as f32 / (n - 1) as f32;
+            let p0 = o + point(px(trail[i - 1].0), px(trail[i - 1].1));
+            let p1 = o + point(px(trail[i].0), px(trail[i].1));
+            let seg_w = 2.0 + 11.5 * f * f;
+            let seg_a = (f * f * f) * 0.52 * (1.0 - bloom * 0.55);
+            if seg_a > 0.01 {
+                let mut seg = PathBuilder::stroke(px(seg_w));
+                seg.move_to(p0);
+                seg.line_to(p1);
+                paint_path(window, seg, rgb(primary).opacity(seg_a));
+            }
+        }
+    }
+
+    // 3. Expanding Scan / Emerald Shield Ripple Wave!
+    if let Some(sp) = scan_pulse {
+        let ep = smoothstep_art(sp);
+        let a = 1.0 - ep;
+        let r = 18.0 + ep * 54.0;
+        let mut wave = PathBuilder::stroke(px(2.4 * (1.0 - ep * 0.4)));
+        push_arc(&mut wave, p, r, -90., 270., true);
+        paint_path(window, wave, rgb(primary).opacity(0.75 * a));
+    }
+
+    // 4. Living Spirit Orb Core (grows physically with absorbed GB + elastic gulp scale + hover lift!)
+    let speed = (orb_vel.0 * orb_vel.0 + orb_vel.1 * orb_vel.1).sqrt();
+    let growth = (absorbed_mb as f32 / 14_000.0).clamp(0., 1.) * 8.5;
+    let hover_boost = if orb_hovered { 2.6 } else { 0.0 };
+    let orb_r = ((15.5 + growth - bloom * 1.4 + breath * 1.3 + hover_boost) * gulp_scale).max(12.0);
+
+    // Multi-layer feathered living luminescence (intensifies as the vault fills!)
+    let charge_boost = 1.0 + (absorbed_count.min(8) as f32 * 0.09);
+    for (scale_r, a) in [(2.9_f32, 0.045_f32), (2.1, 0.078), (1.5, 0.14)] {
+        let rr = orb_r * scale_r * (0.94 + 0.12 * breath);
+        ellipse_glow(
+            window,
+            p,
+            rr,
+            rr,
+            rgb(primary).opacity((a * dark_boost * charge_boost).min(0.32)),
+        );
+    }
+
+    // Velocity-stretched liquid tail lobe when zipping fast!
+    if speed > 85.0 {
+        let dir_x = orb_vel.0 / speed;
+        let dir_y = orb_vel.1 / speed;
+        let stretch = (speed / 420.0).clamp(0.15, 0.85);
+        let back_pt = p - point(px(dir_x * orb_r * 0.72 * stretch), px(dir_y * orb_r * 0.72 * stretch));
+        disc(window, back_pt, orb_r * 0.82, rgb(primary).opacity(0.85));
+    }
+
+    // Precision outer obsidian ring + vivid molten orb body + specular jewel core
+    disc(
+        window,
+        p,
+        orb_r + 2.4,
+        rgb(if dark_mode { 0x0b0c0e } else { 0x161615 }).opacity(0.94),
+    );
+    disc(window, p, orb_r, rgb(primary));
+
+    // Inner DashaoHuo orange-white crescent specular highlight
+    let mut spec_arc = PathBuilder::stroke(px(2.6));
+    push_arc(&mut spec_arc, p, orb_r - 3.2, -145.0, -35.0, true);
+    paint_path(window, spec_arc, rgb(bright).opacity(0.88));
+
+    // Glowing living nucleus
+    disc(window, p, orb_r * 0.42, rgb(core_col).opacity(0.95));
+
+    // 5. Orbiting Planetary Accretion Ring Motes (1 glowing mote per absorbed item, up to 12!)
+    let mote_count = absorbed_count.min(12);
+    if mote_count > 0 {
+        let orbit_r = orb_r + 8.5;
+        // Faint golden orbital track ring
+        let mut orbit_rail = PathBuilder::stroke(px(1.0));
+        push_arc(&mut orbit_rail, p, orbit_r, -90., 270., true);
+        paint_path(window, orbit_rail, rgb(GOLD_BRIGHT).opacity(0.28 * dark_boost.min(1.3)));
+
+        for m in 0..mote_count {
+            let deg = phase * 360.0 * 0.95 + (m as f32 / mote_count as f32) * 360.0;
+            let mp = polar(p, orbit_r, deg);
+            disc(window, mp, 4.4, rgb(GOLD_BRIGHT).opacity(0.28));
+            disc(window, mp, 2.3, rgb(GOLD_BRAND));
+            disc(window, mp, 1.1, rgb(0xffffff).opacity(0.95));
+        }
+    } else {
+        // Single quiet companion spark when vault is empty
+        let orbit_deg = phase * 360.0 * 1.8;
+        let orbit_pt = polar(p, orb_r + 6.5, orbit_deg);
+        disc(window, orbit_pt, 3.6, rgb(bright).opacity(0.32));
+        disc(window, orbit_pt, 1.9, rgb(0xffffff).opacity(0.95));
     }
 }
 
