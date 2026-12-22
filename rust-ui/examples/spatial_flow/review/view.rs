@@ -53,29 +53,16 @@ struct UiTheme {
 }
 
 impl UiTheme {
-    fn for_mode(dark: bool) -> Self {
-        if dark {
-            Self {
-                dark: true,
-                surface: 0x191b20,
-                surface_muted: 0x23262e,
-                surface_sub: 0x1e2128,
-                ink: 0xf5f4f0,
-                muted: 0x9b9a94,
-                line: 0x2e323c,
-                pill_bg: 0x22252d,
-            }
-        } else {
-            Self {
-                dark: false,
-                surface: WHITE,
-                surface_muted: 0xf4f3ef,
-                surface_sub: 0xf3f2ee,
-                ink: INK,
-                muted: MUTED,
-                line: 0xe3e0d8,
-                pill_bg: 0xf4f2ec,
-            }
+    fn light() -> Self {
+        Self {
+            dark: false,
+            surface: WHITE,
+            surface_muted: 0xf4f3ef,
+            surface_sub: 0xf3f2ee,
+            ink: INK,
+            muted: MUTED,
+            line: 0xe3e0d8,
+            pill_bg: 0xf4f2ec,
         }
     }
 }
@@ -106,7 +93,6 @@ pub(super) struct ReviewDemo {
     plan_mb_to: f32,
     plan_mb_changed_at: Clock,
     // v10 + v11 Living Mechanical Dial Ring animations & interactive controls
-    dark_mode: bool,
     dial_rot_from: f32,
     dial_rot_to: f32,
     dial_rot_at: Clock,
@@ -201,7 +187,6 @@ impl ReviewDemo {
             plan_mb_from: 0.,
             plan_mb_to: 0.,
             plan_mb_changed_at: now,
-            dark_mode: false,
             dial_rot_from: 0.,
             dial_rot_to: 0.,
             dial_rot_at: settled,
@@ -257,7 +242,7 @@ impl ReviewDemo {
     }
 
     fn theme(&self) -> UiTheme {
-        UiTheme::for_mode(self.dark_mode)
+        UiTheme::light()
     }
 
     pub(super) fn open_list_tab(&mut self) {
@@ -1324,7 +1309,7 @@ impl ReviewDemo {
                             })
                             .child(div().flex_1()),
                     )
-                    // Interactive segment 2 (HTCLIENT): Undo (Z) + Theme Toggle + Sound Toggle + History + Settings
+                    // Interactive segment 2 (HTCLIENT): Undo (Z) + History + Settings
                     .child(
                         row()
                             .gap(px(4.))
@@ -1352,37 +1337,6 @@ impl ReviewDemo {
                                         })),
                                 )
                             })
-                            // Ceramic Pearl <-> Obsidian Titanium Lava one-click switch!
-                            .child(
-                                row()
-                                    .id("top-theme-btn")
-                                    .cursor_pointer()
-                                    .gap(px(5.))
-                                    .px(px(10.))
-                                    .h(px(28.))
-                                    .rounded_full()
-                                    .bg(rgb(if th.dark { 0x262932 } else { 0xf4f2ec }))
-                                    .border_1()
-                                    .border_color(rgb(if th.dark { GOLD } else { th.line }))
-                                    .hover(|s| s.border_color(rgb(GOLD)))
-                                    .child(icon(
-                                        if th.dark { IconName::Sun } else { IconName::Moon },
-                                        13.5,
-                                        if th.dark { GOLD_BRIGHT } else { th.ink },
-                                    ))
-                                    .child(
-                                        mono_bold(
-                                            if th.dark { "暗夜钛黑" } else { "陶瓷暖白" },
-                                            10.8,
-                                            if th.dark { GOLD_BRIGHT } else { th.muted },
-                                        )
-                                        .whitespace_nowrap(),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dark_mode = !this.dark_mode;
-                                        cx.notify();
-                                    })),
-                            )
                             .child(
                                 row()
                                     .id("top-history-btn")
@@ -3242,7 +3196,7 @@ impl ReviewDemo {
         let (total_plan_count, _) = self.state.plan_totals();
         let shown_plan_mb = self.displayed_plan_mb();
         let (slot_plan_count, slot_plan_mb) = self.state.plan_in_slot(slot);
-        let dark_mode = self.dark_mode;
+        let dark_mode = false;
         let hover_intent = self.hover_intent;
         let light_deg = self.mouse_light_deg;
         let breath_phase = (self.opened_at.elapsed().as_secs_f32() * 0.36).fract();
@@ -4157,7 +4111,7 @@ impl ReviewDemo {
     /// Topbar Plan Vault, glide across tabs into List View, and bloom interactive buttons right off its body!
     fn floating_ai_overlay(&self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Div {
         let th = self.theme();
-        let dark_mode = self.dark_mode;
+        let dark_mode = false;
         let orb_pos = (
             self.ai_agent.pos.0,
             self.ai_agent.pos.1 + self.ai_agent.bob_offset_y(),
@@ -4929,7 +4883,7 @@ impl ReviewDemo {
     /// Closes the single-ring story loop (Launch Logo Blade -> MFT Ring -> Batch Dial -> Master Release).
     fn master_release_workspace(&self, w: f32, h: f32, cx: &mut Context<Self>) -> Div {
         let th = self.theme();
-        let dark_mode = self.dark_mode;
+        let dark_mode = false;
         let p = self.state.master_release_progress();
         let done = self.state.master_release_done;
         let total_mb = self.state.master_release_total_mb;
@@ -5881,7 +5835,7 @@ impl Render for ReviewDemo {
             && (self.state.stage == OverviewStage::AiBatches
                 || self.state.stage == OverviewStage::MasterRelease
                 || morph_t > 0.35);
-        let dark_mode = self.dark_mode;
+        let dark_mode = false;
         let th = self.theme();
 
         div()
