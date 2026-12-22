@@ -1374,9 +1374,11 @@ pub fn paint_ai_dial_stage(
     }
 }
 
-/// Grand Finale Centered Master Energy Ring Ceremony:
-/// Re-forges all selected cleanup items into one blazing 360° Brand-Orange Energy Ring dead-center
-/// on the main canvas, then sweeps the iconic DashaoHuo Blade 360° to vaporize & reclaim space!
+/// Grand Finale Centered Master Energy Ring Ceremony (v15 Two-Phase Orb-Burst Edition!):
+/// - Phase 1 (`0.00..0.32`): The plump Spirit Orb charges dead-center and BURSTS all its
+///   absorbed accretion motes radially outward (`r: 0 -> out_r`), forging the 360° Master Orange Ring!
+/// - Phase 2 (`0.32..1.00`): The iconic DashaoHuo Protruding Blade sweeps 360° clockwise,
+///   vaporizing every forged segment with radial sparks into reclaimed space!
 pub fn paint_master_release_stage(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -1391,17 +1393,21 @@ pub fn paint_master_release_stage(
     let c = bounds.origin + point(px(w * 0.5), px(h * 0.43));
     let out_r = (h * 0.30).min(w * 0.175).clamp(162., 224.);
     let in_r = out_r * 0.64;
-    let p = smoothstep_art(progress.clamp(0., 1.));
+    let raw_p = progress.clamp(0., 1.);
     let ink_col = if dark_mode { 0xf5f4f0 } else { INK_DARK };
     let well_bg = if dark_mode { 0x17191e } else { 0xefede7 };
     let face_bg = if dark_mode { 0x181a1f } else { 0xffffff };
     let bezel_border = if dark_mode { 0x353942 } else { 0xdedad0 };
 
-    // Concentric ceremonial framing hairlines
+    // Phase split: 0.00..0.30 = Orb Charge & Radial Burst Forge, 0.30..1.00 = 360° Blade Sweep!
+    let forge_t = smoothstep_art((raw_p / 0.30).clamp(0., 1.));
+    let sweep_p = smoothstep_art(((raw_p - 0.30) / 0.70).clamp(0., 1.));
+
+    // Concentric ceremonial framing hairlines (fade in smoothly as the ring forges!)
     for (extra, a) in [(32.0, 0.08), (64.0, 0.045)] {
         let mut ring = PathBuilder::stroke(px(1.0));
         push_arc(&mut ring, c, out_r + extra, -90., 270., true);
-        paint_path(window, ring, rgb(ink_col).opacity(a));
+        paint_path(window, ring, rgb(ink_col).opacity(a * forge_t));
     }
 
     // 72 precision outer chronograph ticks
@@ -1412,31 +1418,90 @@ pub fn paint_master_release_stage(
         line.move_to(polar(c, out_r + 10.0, deg));
         line.line_to(polar(c, out_r + if is_major { 20.0 } else { 15.0 }, deg));
         let col = if done { 0x229674 } else { ink_col };
-        paint_path(window, line, rgb(col).opacity(if is_major { 0.34 } else { 0.14 }));
+        paint_path(
+            window,
+            line,
+            rgb(col).opacity((if is_major { 0.34 } else { 0.14 }) * forge_t),
+        );
     }
 
     // Machined recessed empty cavity
-    let mut well = PathBuilder::fill();
-    push_arc(&mut well, c, out_r + 2.5, -90., 270., true);
-    push_arc(&mut well, c, in_r - 2.0, 270., -90., false);
-    well.close();
-    paint_path(window, well, rgb(well_bg));
+    if forge_t > 0.05 {
+        let mut well = PathBuilder::fill();
+        push_arc(&mut well, c, out_r + 2.5, -90., 270., true);
+        push_arc(&mut well, c, in_r - 2.0, 270., -90., false);
+        well.close();
+        paint_path(window, well, rgb(well_bg).opacity(forge_t));
+    }
 
-    let sweep_deg = -90.0 + p * 360.0;
     let spans = if sizes_mb.is_empty() {
         vec![(-90.0_f32, 270.0_f32)]
     } else {
         compute_dial_sectors(sizes_mb)
     };
 
+    if !done && raw_p < 0.30 {
+        // PHASE 1: Spirit Orb Charges Dead-Center & Bursts Accretion Motes Outward to Forge the Ring!
+        let burst_r_out = 26.0 + (out_r - 26.0) * forge_t;
+        let burst_r_in = (10.0 + (in_r - 10.0) * forge_t).min(burst_r_out - 8.0);
+
+        // Explosive golden shockwave radiating from the central Spirit Orb!
+        let mut shock = PathBuilder::stroke(px(3.5 * (1.0 - forge_t * 0.6)));
+        push_arc(&mut shock, c, 24.0 + forge_t * (out_r + 36.0), -90., 270., true);
+        paint_path(window, shock, rgb(GOLD_BRIGHT).opacity((1.0 - forge_t) * 0.85));
+
+        ellipse_glow(
+            window,
+            c,
+            burst_r_out * 1.35,
+            burst_r_out * 1.35,
+            rgb(GOLD_BRAND).opacity(0.18 * (1.0 - forge_t * 0.45)),
+        );
+
+        let gap = 1.2_f32;
+        for (i, &(a0, a1)) in spans.iter().enumerate() {
+            let start = a0 + gap;
+            let end = a1 - gap;
+            if end <= start + 0.5 {
+                continue;
+            }
+            let shade = if i % 2 == 0 { GOLD_BRAND } else { 0xff621a };
+            let mut seg = PathBuilder::fill();
+            push_arc(&mut seg, c, burst_r_out, start, end, true);
+            push_arc(&mut seg, c, burst_r_in, end, start, false);
+            seg.close();
+            paint_path(window, seg, rgb(shade).opacity(0.35 + 0.65 * forge_t));
+
+            // Glowing accretion mote streaking outward along each sector's centerline!
+            let mid = (a0 + a1) * 0.5;
+            let mp = polar(c, (burst_r_in + burst_r_out) * 0.5, mid);
+            disc(window, mp, 6.5 * (1.0 - forge_t * 0.4), rgb(0xffffff).opacity(0.90 * (1.0 - forge_t * 0.5)));
+        }
+
+        // Center sculpted face smoothly scales in behind the bursting ring
+        let face_r = (in_r * forge_t).max(16.0);
+        let center_bounds = Bounds::new(
+            c - point(px(face_r), px(face_r)),
+            size(px(face_r * 2.), px(face_r * 2.)),
+        );
+        window.paint_quad(
+            fill(center_bounds, rgb(face_bg).opacity(forge_t))
+                .corner_radii(px(face_r))
+                .border_widths(px(1.8))
+                .border_color(rgb(GOLD_BRIGHT).opacity(0.55 + 0.45 * (1.0 - forge_t))),
+        );
+        return;
+    }
+
+    let sweep_deg = -90.0 + sweep_p * 360.0;
     if !done {
-        // Ambient molten energy aura behind remaining orange ring
+        // PHASE 2: Ambient molten energy aura + 360° Blade Sweep!
         ellipse_glow(
             window,
             c,
             out_r * 1.25,
             out_r * 1.25,
-            rgb(GOLD_BRAND).opacity((1.0 - p * 0.7) * if dark_mode { 0.14 } else { 0.075 }),
+            rgb(GOLD_BRAND).opacity((1.0 - sweep_p * 0.7) * if dark_mode { 0.14 } else { 0.075 }),
         );
 
         let gap = 1.2_f32;
@@ -1444,7 +1509,6 @@ pub fn paint_master_release_stage(
             let start = a0.max(sweep_deg) + gap;
             let end = a1 - gap;
             if end <= start + 0.5 {
-                // Vaporized sector leaves a crisp reclaimed emerald pip in the well!
                 let mid = (a0 + a1) * 0.5;
                 let pip = polar(c, (in_r + out_r) * 0.5, mid);
                 disc(window, pip, 3.4, rgb(0x229674).opacity(0.75));
@@ -1462,7 +1526,7 @@ pub fn paint_master_release_stage(
             paint_path(window, rim, rgb(0xffa97a).opacity(0.55));
         }
 
-        // Protruding DashaoHuo Sweeper Blade (ultimate mirror callback to the Launch Logo!)
+        // Protruding DashaoHuo Sweeper Blade
         let blade_span = 22.0_f32;
         let b0 = (sweep_deg - blade_span * 0.35).max(-90.0);
         let b1 = (sweep_deg + blade_span * 0.65).min(270.0);
@@ -1479,7 +1543,6 @@ pub fn paint_master_release_stage(
             paint_path(window, b_rim, rgb(0xffffff).opacity(0.72));
         }
 
-        // Vaporization sparks trailing off the sweeping blade!
         for k in 0..8 {
             let lag = 4.0 + k as f32 * 5.5;
             let sd = sweep_deg - lag;
@@ -1491,7 +1554,6 @@ pub fn paint_master_release_stage(
             }
         }
     } else {
-        // Grand emerald reclaimed victory ring + expanding celebration pulse wave!
         let mut halo = PathBuilder::fill();
         push_arc(&mut halo, c, out_r, -90., 270., true);
         push_arc(&mut halo, c, in_r, 270., -90., false);
@@ -1713,6 +1775,8 @@ pub fn paint_floating_ai_entity(
     absorbed_count: usize,
     absorbed_mb: u32,
     absorb_fx: Option<(f32, (f32, f32, f32, f32), (f32, f32), usize)>,
+    spit_fx: Option<(f32, f32, f32)>,
+    thinking_t: Option<f32>,
     orb_hovered: bool,
     dark_mode: bool,
 ) {
@@ -1876,7 +1940,7 @@ pub fn paint_floating_ai_entity(
         }
     }
 
-    // 3. Expanding Scan / Emerald Shield Ripple Wave!
+    // 3. Expanding Scan / Emerald Shield Ripple + Dual-Ring Thinking Pulse + Spit-Back Chip Flight!
     if let Some(sp) = scan_pulse {
         let ep = smoothstep_art(sp);
         let a = 1.0 - ep;
@@ -1884,6 +1948,42 @@ pub fn paint_floating_ai_entity(
         let mut wave = PathBuilder::stroke(px(2.4 * (1.0 - ep * 0.4)));
         push_arc(&mut wave, p, r, -90., 270., true);
         paint_path(window, wave, rgb(primary).opacity(0.75 * a));
+    }
+
+    if let Some(tt) = thinking_t {
+        // Dual concentric AI reasoning ripples when answering an in-card「问问灵核」question!
+        for k in 0..2 {
+            let phase_k = ((tt * 1.45 + k as f32 * 0.45) % 1.0).clamp(0., 1.);
+            let ep = smoothstep_art(phase_k);
+            let mut ring = PathBuilder::stroke(px(2.0)).dash_array(&[px(5.0), px(4.0)]);
+            push_arc(&mut ring, p, 22.0 + ep * 42.0, -90., 270., true);
+            paint_path(window, ring, rgb(GOLD_BRIGHT).opacity((1.0 - ep) * 0.82));
+        }
+    }
+
+    if let Some((st, tx, ty)) = spit_fx {
+        // Ejected item chip shooting OUT of the Orb's belly straight back to the dial chamber!
+        let ep = smoothstep_art(st);
+        let target = o + point(px(tx), px(ty));
+        let ctrl = o + point(px((orb_pos.0 + tx) * 0.5), px((orb_pos.1 + ty) * 0.5 - 46.0));
+        let pos = eval_cubic(p, ctrl, target, target, ep);
+        let a = (1.0 - (ep - 0.75).max(0.0) * 4.0).clamp(0., 1.);
+
+        let mut arc = PathBuilder::stroke(px(1.8)).dash_array(&[px(4.), px(4.)]);
+        arc.move_to(p);
+        let (tc1, tc2, tend) = partial_cubic(p, ctrl, target, target, ep);
+        arc.cubic_bezier_to(tend, tc1, tc2);
+        paint_path(window, arc, rgb(GOLD_BRIGHT).opacity(0.55 * a));
+
+        let cw = 44.0 * (0.45 + 0.55 * ep);
+        let ch = 26.0 * (0.45 + 0.55 * ep);
+        let rect = Bounds::new(pos - point(px(cw * 0.5), px(ch * 0.5)), size(px(cw), px(ch)));
+        window.paint_quad(
+            fill(rect, rgb(if dark_mode { 0x262933 } else { 0xffffff }).opacity(0.95 * a))
+                .corner_radii(px(6.))
+                .border_widths(px(1.8))
+                .border_color(rgb(GOLD_BRAND).opacity(a)),
+        );
     }
 
     // 4. Living Spirit Orb Core (grows physically with absorbed GB + elastic gulp scale + hover lift!)

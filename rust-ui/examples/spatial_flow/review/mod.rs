@@ -28,6 +28,7 @@ pub(super) const GOLD: u32 = 0xff4d00;
 pub(super) const GOLD_BRIGHT: u32 = 0xff5000;
 pub(super) const GOLD_HOVER: u32 = 0xe64500;
 pub(super) const GOLD_SOFT: u32 = 0xfff1eb;
+#[allow(dead_code)]
 pub(super) const GOLD_TINT: u32 = 0xffede2;
 pub(super) const GOLD_BORDER: u32 = 0xffd6c2;
 pub(super) const GOLD_TEXT: u32 = 0xc43b08;

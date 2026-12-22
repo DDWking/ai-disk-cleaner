@@ -7,6 +7,8 @@ use std::time::Instant as Clock;
 
 const TRAIL_LEN: usize = 20;
 pub const ABSORB_ANIM_SECS: f32 = 0.50;
+pub const SPIT_ANIM_SECS: f32 = 0.42;
+pub const THINK_ANIM_SECS: f32 = 0.44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiMood {
@@ -61,6 +63,10 @@ pub struct FloatingAi {
     pub born_at: Clock,
     /// Brief radar pulse emitted when scanning a directory, shielding, or swallowing!
     pub scan_pulse_at: Option<Clock>,
+    /// Live Spit-Back reverse ejection: `(started, target_x, target_y)` shooting a chip from Orb back to dial!
+    pub spit_fx: Option<(Clock, f32, f32)>,
+    /// Live Thinking Pulse when answering a user's in-card「问问灵核」question!
+    pub thinking_at: Option<Clock>,
     /// Live absorbed vault totals (controls orb growth + orbiting accretion motes).
     pub absorbed_count: usize,
     pub absorbed_mb: u32,
@@ -91,6 +97,8 @@ impl FloatingAi {
             last_step_at: now,
             born_at: now,
             scan_pulse_at: None,
+            spit_fx: None,
+            thinking_at: None,
             absorbed_count: 0,
             absorbed_mb: 0,
         }
@@ -167,6 +175,33 @@ impl FloatingAi {
         } else {
             None
         }
+    }
+
+    /// Trigger Spit-Back reverse ejection: shoots an item chip straight out of the Orb back to the dial!
+    pub fn begin_spit_back(&mut self, target_pos: (f32, f32)) {
+        let now = Clock::now();
+        self.spit_fx = Some((now, target_pos.0, target_pos.1));
+        self.scan_pulse_at = Some(now);
+        // Subtle recoil away from ejected target
+        self.vel.0 += 48.0;
+    }
+
+    pub fn spit_progress(&self) -> Option<(f32, f32, f32)> {
+        let (t0, tx, ty) = self.spit_fx?;
+        let p = t0.elapsed().as_secs_f32() / SPIT_ANIM_SECS;
+        (p < 1.0).then_some((p.clamp(0., 1.), tx, ty))
+    }
+
+    pub fn begin_thinking(&mut self) {
+        let now = Clock::now();
+        self.thinking_at = Some(now);
+        self.scan_pulse_at = Some(now);
+    }
+
+    pub fn thinking_progress(&self) -> Option<f32> {
+        let t0 = self.thinking_at?;
+        let p = t0.elapsed().as_secs_f32() / THINK_ANIM_SECS;
+        (p < 1.0).then_some(p.clamp(0., 1.))
     }
 
     /// Launch Live Guard Intercept: orb turns emerald and zips straight to the protected sector!

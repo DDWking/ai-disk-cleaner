@@ -10,7 +10,7 @@
 //!   the unified plan before offline simulated cleanup.
 //! - `列表视图`: preserves DashaoHuo's existing category rail (including 大文件) + fine-grained list.
 use super::{
-    agent::{ABSORB_ANIM_SECS, AiBehavior, AiMood, FloatingAi},
+    agent::{ABSORB_ANIM_SECS, AiBehavior, AiMood, FloatingAi, THINK_ANIM_SECS},
     canvas_art::{self, AiDialGeometry, DepartingSector, DialSectorDraw, HoverIntent, RingGeometry},
     state::{
         BatchDecision, BatchItemSpec, BatchMode, BatchSpec,
@@ -132,9 +132,13 @@ pub(super) struct ReviewDemo {
     consecutive_cleans_in_slot: usize,
     last_user_action_at: Clock,
     ai_whisper_note: Option<(String, bool, Clock)>,
-    // v13 + v14 Sovereign Floating AI Spirit Entity ("大扫货悬浮灵核" = Living Cleanup Vault!)
+    // v13 + v14 + v15 Sovereign Floating AI Spirit Entity (Belly Vault + Spit-Back + Ask-Orb Q&A)
     ai_agent: FloatingAi,
     orb_hovered: bool,
+    orb_vault_open: bool,
+    ask_orb_open: bool,
+    ask_orb_selected: Option<(usize, Clock)>,
+    vault_release_sheen_at: Option<Clock>,
     hovered_list_row: Option<(usize, usize)>,
     blade_pop_at: Clock,
     card_swap_at: Clock,
@@ -224,6 +228,10 @@ impl ReviewDemo {
             ai_whisper_note: None,
             ai_agent: FloatingAi::new((724., 390.), initial == OverviewStage::AiBatches),
             orb_hovered: false,
+            orb_vault_open: false,
+            ask_orb_open: false,
+            ask_orb_selected: None,
+            vault_release_sheen_at: None,
             hovered_list_row: None,
             blade_pop_at: settled,
             card_swap_at: settled,
@@ -332,6 +340,7 @@ impl ReviewDemo {
         self.card_mb_from = cur_shown;
         self.card_mb_to = next_mb as f32;
         self.card_mb_at = Clock::now();
+        self.reset_ask_orb();
     }
 
     fn trigger_ring_recharge(&mut self) {
@@ -405,37 +414,136 @@ impl ReviewDemo {
         }
     }
 
+    fn list_checked_totals(&self) -> (usize, u32) {
+        let mut count = 0usize;
+        let mut mb = 0u32;
+        for (i, &checked) in self.state.list_checked.iter().enumerate() {
+            if checked {
+                count += 1;
+                let s = LIST_ENTRIES[i].size_text.trim();
+                let parsed = if let Some(gb) = s.strip_suffix("GB") {
+                    gb.trim().parse::<f32>().unwrap_or(0.5) * 1000.0
+                } else if let Some(m) = s.strip_suffix("MB") {
+                    m.trim().parse::<f32>().unwrap_or(200.0)
+                } else {
+                    200.0
+                };
+                mb += parsed.round() as u32;
+            }
+        }
+        (count, mb)
+    }
+
+    fn reset_ask_orb(&mut self) {
+        self.ask_orb_open = false;
+        self.ask_orb_selected = None;
+    }
+
+    /// Tailored in-card one-click Q&A for「✦ 问问灵核」— zero cluttered chat sidebar!
+    fn ask_orb_qa(spec: &BatchSpec, item: &BatchItemSpec) -> [(&'static str, String); 2] {
+        match spec.mode {
+            BatchMode::CacheByApp => [
+                (
+                    "删了会影响软件登录吗？",
+                    format!(
+                        "不会。{} 仅存可自动重建的下载/渲染缓存，账号登录态与书签配置不在该路径中。",
+                        item.name
+                    ),
+                ),
+                (
+                    "为什么判断可安全重建？",
+                    format!("依据：{}；下次启动软件按需自动拉取，不影响正常使用。", item.evidence_detail),
+                ),
+            ],
+            BatchMode::VerifiedResidue => [
+                (
+                    "确定原软件已卸载了吗？",
+                    format!("已通过双证据交叉核实：{}。", item.evidence_detail),
+                ),
+                (
+                    "里面有没有我的聊天/存档？",
+                    format!("仅选中 {} 下的纯离线缓存分片，含个人配置的目录已由灵核自动拦下。", item.app_or_group),
+                ),
+            ],
+            BatchMode::InstallerMatch => [
+                (
+                    "删掉后还能重装软件吗？",
+                    format!("可以。{} 只是历史安装引导包，本机已安装更新版本，需要时官网随时可重新下载。", item.name),
+                ),
+                (
+                    "怎么确认本机已有新版？",
+                    format!("版本比对结果：{}（{}）。", item.subtitle, item.evidence_detail),
+                ),
+            ],
+            BatchMode::DuplicateCompare => [
+                (
+                    "原件真的不会被误删吗？",
+                    "绝对不会。灵核已通过 SHA-256 锁定一份原件为绿色保护态，这里仅处理重复副本。".into(),
+                ),
+                (
+                    "两份内容百分百一样吗？",
+                    format!("是的，内容哈希校验 100% 一致；此副本位于 {}，清理后可安全释放 {}。", item.dir, item.size_text),
+                ),
+            ],
+            BatchMode::LargeFolderSummary => [
+                (
+                    "里面主要是什么文件？",
+                    format!("结构透视已完成：{}；最后修改于 {}。", item.evidence_detail, item.modified),
+                ),
+                (
+                    "不确定该怎么处理？",
+                    "灵核绝不替你预选大文件夹；如果拿不准，建议直接按 ← 先保留，回头随时还能再审。".into(),
+                ),
+            ],
+        }
+    }
+
     /// Drive the Sovereign Floating AI Spirit Entity's autonomous choreography & absorption vault every frame.
     fn advance_floating_ai(&mut self, vw: f32, vh: f32) {
         let body_h = (vh - 54.).max(620.);
         let now = Clock::now();
         let (plan_count, _) = self.state.plan_totals();
+        let (list_count, list_mb) = self.list_checked_totals();
         self.ai_agent
-            .sync_absorbed(plan_count, self.displayed_plan_mb());
+            .sync_absorbed(plan_count + list_count, self.displayed_plan_mb() + list_mb);
 
         match self.state.tab {
             TopTab::ListView => {
-                if !matches!(self.ai_agent.behavior, AiBehavior::ListCompanion { .. }) {
-                    self.ai_agent.behavior = AiBehavior::ListCompanion {
-                        row_idx: self.hovered_list_row.map(|(idx, _)| idx),
-                    };
-                    self.ai_agent.mood = AiMood::BrandOrange;
-                }
-                if let Some((entry_idx, vis_row)) = self.hovered_list_row {
-                    let row_y = (205.0 + vis_row as f32 * 56.0).clamp(160.0, vh - 120.0);
-                    self.ai_agent.behavior = AiBehavior::ListCompanion {
-                        row_idx: Some(entry_idx),
-                    };
-                    self.ai_agent
-                        .set_target((vw - 388.0).max(520.0), row_y, Some((vw - 418.0, row_y)));
-                    self.ai_agent.target_bloom = 1.0;
-                } else {
-                    let t = self.ai_agent.born_at.elapsed().as_secs_f32();
-                    let drift_x = vw - 76.0 + (t * 0.7).cos() * 14.0;
-                    let drift_y = 210.0 + (t * 1.1).sin() * 26.0;
-                    self.ai_agent.set_target(drift_x, drift_y, None);
+                if let AiBehavior::AbsorbGulp { started, .. } = self.ai_agent.behavior {
                     self.ai_agent.target_bloom = 0.0;
-                    self.ai_agent.mood = AiMood::CuriousAmber;
+                    self.ai_agent.mood = AiMood::AbsorbingGold;
+                    if started.elapsed().as_secs_f32() >= ABSORB_ANIM_SECS {
+                        self.ai_agent.behavior = AiBehavior::ListCompanion {
+                            row_idx: self.hovered_list_row.map(|(idx, _)| idx),
+                        };
+                        self.ai_agent.mood = AiMood::BrandOrange;
+                    }
+                } else {
+                    if !matches!(self.ai_agent.behavior, AiBehavior::ListCompanion { .. }) {
+                        self.ai_agent.behavior = AiBehavior::ListCompanion {
+                            row_idx: self.hovered_list_row.map(|(idx, _)| idx),
+                        };
+                        self.ai_agent.mood = AiMood::BrandOrange;
+                    }
+                    if let Some((entry_idx, vis_row)) = self.hovered_list_row {
+                        let row_y = (205.0 + vis_row as f32 * 56.0).clamp(160.0, vh - 120.0);
+                        self.ai_agent.behavior = AiBehavior::ListCompanion {
+                            row_idx: Some(entry_idx),
+                        };
+                        self.ai_agent.set_target(
+                            (vw - 388.0).max(520.0),
+                            row_y,
+                            Some((vw - 418.0, row_y)),
+                        );
+                        self.ai_agent.target_bloom = 1.0;
+                    } else {
+                        let t = self.ai_agent.born_at.elapsed().as_secs_f32();
+                        let drift_x = vw - 76.0 + (t * 0.7).cos() * 14.0;
+                        let drift_y = 210.0 + (t * 1.1).sin() * 26.0;
+                        self.ai_agent.set_target(drift_x, drift_y, None);
+                        self.ai_agent.target_bloom = 0.0;
+                        self.ai_agent.mood = AiMood::CuriousAmber;
+                    }
                 }
             }
             TopTab::Overview => match self.state.stage {
@@ -641,18 +749,30 @@ impl ReviewDemo {
                     }
                 }
                 OverviewStage::MasterRelease => {
-                    // During Master Release, the Floating AI Spirit Orb becomes the Master Sweeper!
+                    // Two-Phase v15 Ceremony:
+                    // Phase 1 (0.00..0.30): Spirit Orb glides to DEAD CENTER (cx, cy) & bursts into the 360° ring!
+                    // Phase 2 (0.30..1.00): Spirit Orb becomes the 360° Master Sweeper Blade!
                     let p = self.state.master_release_progress();
                     let cx_f = vw * 0.5;
                     let cy_f = 54.0 + body_h * 0.43;
                     let out_r = (body_h * 0.30).min(vw * 0.175).clamp(162., 224.);
                     if !self.state.master_release_done {
-                        let deg = -90.0 + smoothstep(p) * 360.0;
-                        let (s, c) = deg.to_radians().sin_cos();
-                        self.ai_agent
-                            .set_target(cx_f + (out_r + 22.) * c, cy_f + (out_r + 22.) * s, None);
-                        self.ai_agent.target_bloom = 0.0;
-                        self.ai_agent.mood = AiMood::AbsorbingGold;
+                        if p < 0.30 {
+                            self.ai_agent.set_target(cx_f, cy_f, None);
+                            self.ai_agent.target_bloom = 0.0;
+                            self.ai_agent.mood = AiMood::AbsorbingGold;
+                        } else {
+                            let sweep_p = smoothstep(((p - 0.30) / 0.70).clamp(0., 1.));
+                            let deg = -90.0 + sweep_p * 360.0;
+                            let (s, c) = deg.to_radians().sin_cos();
+                            self.ai_agent.set_target(
+                                cx_f + (out_r + 22.) * c,
+                                cy_f + (out_r + 22.) * s,
+                                None,
+                            );
+                            self.ai_agent.target_bloom = 0.0;
+                            self.ai_agent.mood = AiMood::AbsorbingGold;
+                        }
                     } else {
                         self.ai_agent.set_target(cx_f, cy_f - out_r - 24.0, None);
                         self.ai_agent.target_bloom = 0.0;
@@ -801,6 +921,8 @@ impl ReviewDemo {
                 self.departing_sector = Some((a0 + cur_rot, a1 + cur_rot, true, now));
             }
             // Swallow the approved decision card & orange sector directly into the Floating Orb!
+            self.reset_ask_orb();
+            self.orb_vault_open = false;
             self.ai_agent.begin_absorb(card_rect, sector_origin, 1);
             self.blade_pop_at = now;
             self.card_swap_at = now;
@@ -834,6 +956,8 @@ impl ReviewDemo {
             self.ai_agent.mood = AiMood::ShieldEmerald;
             self.ai_agent.scan_pulse_at = Some(now);
             self.ai_agent.bloom = self.ai_agent.bloom.min(0.45);
+            self.reset_ask_orb();
+            self.orb_vault_open = false;
             self.blade_pop_at = now;
             self.card_swap_at = now;
             self.consecutive_cleans_in_slot = 0;
@@ -2030,8 +2154,18 @@ impl ReviewDemo {
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.hovered_list_row = Some((idx, vis_pos));
-                                        this.state.list_checked[idx] =
-                                            !this.state.list_checked[idx];
+                                        let will_feed = !this.state.list_checked[idx];
+                                        this.state.list_checked[idx] = will_feed;
+                                        if will_feed {
+                                            let (vw, body_h) = this.last_viewport;
+                                            let row_y = (205.0 + vis_pos as f32 * 56.0)
+                                                .clamp(160.0, body_h - 66.0);
+                                            this.ai_agent.begin_absorb(
+                                                (280.0, row_y - 24.0, (vw - 680.0).max(260.0), 48.0),
+                                                (290.0, row_y),
+                                                1,
+                                            );
+                                        }
                                         cx.notify();
                                     }))
                                     .child(self.checkbox(checked, 17.))
@@ -2663,13 +2797,16 @@ impl ReviewDemo {
             _ => {}
         }
 
-        // Row 5: Clean Warm-Gray (or Dark Titanium) AI Evidence Box
+        // Row 5: Clean Warm-Gray (or Dark Titanium) AI Evidence Box + v15「✦ 问问灵核」One-Click Q&A!
+        let qa_pairs = Self::ask_orb_qa(spec, item);
+        let ask_open = self.ask_orb_open;
+        let ask_sel = self.ask_orb_selected;
         body = body.child(
             col()
                 .w_full()
                 .px(px(14.))
-                .py(px(12.))
-                .gap(px(4.))
+                .py(px(11.))
+                .gap(px(6.))
                 .rounded(px(11.))
                 .bg(rgb(if is_protected {
                     if th.dark { 0x152721 } else { 0xf2faf6 }
@@ -2677,18 +2814,147 @@ impl ReviewDemo {
                     th.surface_sub
                 }))
                 .child(
-                    label(item.reason, 13., if th.dark { 0xe5e4de } else { 0x2f2e2b })
-                        .line_height(px(20.)),
+                    label(item.reason, 12.8, if th.dark { 0xe5e4de } else { 0x2f2e2b })
+                        .line_height(px(19.5)),
                 )
                 .child(
-                    label(
-                        format!("{} · 修改于 {}", item.evidence_detail, item.modified),
-                        11.2,
-                        th.muted,
+                    row()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            label(
+                                format!("{} · 修改于 {}", item.evidence_detail, item.modified),
+                                11.,
+                                th.muted,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate(),
+                        )
+                        .child(
+                            row()
+                                .id("card-ask-orb-toggle")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .gap(px(4.))
+                                .px(px(8.))
+                                .py(px(2.5))
+                                .rounded_full()
+                                .bg(rgb(if ask_open {
+                                    GOLD
+                                } else if th.dark {
+                                    0x2b1b14
+                                } else {
+                                    GOLD_SOFT
+                                }))
+                                .border_1()
+                                .border_color(rgb(if ask_open { GOLD } else { GOLD_BORDER }))
+                                .hover(|s| s.border_color(rgb(GOLD)))
+                                .child(icon(
+                                    IconName::Sparkles,
+                                    11.,
+                                    if ask_open { WHITE } else { GOLD_BRIGHT },
+                                ))
+                                .child(
+                                    semibold(
+                                        if ask_open { "收起追问" } else { "问问灵核" },
+                                        10.8,
+                                        if ask_open {
+                                            WHITE
+                                        } else if th.dark {
+                                            GOLD_BRIGHT
+                                        } else {
+                                            GOLD_TEXT
+                                        },
+                                    )
+                                    .whitespace_nowrap(),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ask_orb_open = !this.ask_orb_open;
+                                    if !this.ask_orb_open {
+                                        this.ask_orb_selected = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(ask_open, |c| {
+                    c.child(
+                        col()
+                            .pt(px(4.))
+                            .gap(px(6.))
+                            .border_t_1()
+                            .border_color(rgb(th.line))
+                            .child(row().gap(px(6.)).flex_wrap().children(
+                                qa_pairs.iter().enumerate().map(|(qi, (q_text, _))| {
+                                    let active_q = ask_sel.map(|(i, _)| i) == Some(qi);
+                                    row()
+                                        .id(format!("ask-orb-q-{qi}"))
+                                        .cursor_pointer()
+                                        .px(px(9.))
+                                        .py(px(4.))
+                                        .rounded_full()
+                                        .bg(rgb(if active_q {
+                                            GOLD
+                                        } else {
+                                            th.surface
+                                        }))
+                                        .border_1()
+                                        .border_color(rgb(if active_q { GOLD } else { th.line }))
+                                        .hover(|s| s.border_color(rgb(GOLD)))
+                                        .child(
+                                            semibold(
+                                                *q_text,
+                                                11.,
+                                                if active_q { WHITE } else { th.ink },
+                                            )
+                                            .whitespace_nowrap(),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ask_orb_selected = Some((qi, Clock::now()));
+                                            this.ai_agent.begin_thinking();
+                                            cx.notify();
+                                        }))
+                                }),
+                            ))
+                            .when_some(ask_sel, |col_a, (qi, asked_at)| {
+                                let ready = asked_at.elapsed().as_secs_f32() >= THINK_ANIM_SECS;
+                                col_a.child(
+                                    row()
+                                        .w_full()
+                                        .items_start()
+                                        .gap(px(6.))
+                                        .px(px(10.))
+                                        .py(px(7.))
+                                        .rounded(px(8.))
+                                        .bg(rgb(if th.dark { 0x261a14 } else { 0xfff6f1 }))
+                                        .border_1()
+                                        .border_color(rgb(if th.dark { 0x6b2f16 } else { GOLD_BORDER }))
+                                        .child(
+                                            div()
+                                                .pt(px(2.))
+                                                .child(icon(IconName::Sparkles, 12., GOLD_BRIGHT)),
+                                        )
+                                        .child(
+                                            label(
+                                                if ready {
+                                                    qa_pairs[qi].1.clone()
+                                                } else {
+                                                    "灵核正在核对目录依据...".into()
+                                                },
+                                                11.5,
+                                                th.ink,
+                                            )
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(px(16.5)),
+                                        ),
+                                )
+                            }),
                     )
-                    .whitespace_nowrap()
-                    .truncate(),
-                ),
+                }),
         );
 
         // Row 6: Tactile Hardware Decision Keys (Hover Pre-Cock + Keycap Legends!)
@@ -3850,7 +4116,11 @@ impl ReviewDemo {
         // Instead it blooms organically out of the Sovereign Floating AI Spirit Orb's live position,
         // folding completely back into the flying orb whenever the AI guards an exception or carries a file!
         let orb_bloom = smoothstep(self.ai_agent.bloom);
-        let pod_alpha = (card_alpha * orb_bloom).clamp(0., 1.);
+        let pod_alpha = if self.orb_vault_open {
+            0.0
+        } else {
+            (card_alpha * orb_bloom).clamp(0., 1.)
+        };
         if pod_alpha > 0.04 {
             let pod_x = (self.ai_agent.pos.0 + 22.0 + (1.0 - orb_bloom) * -28.0 + card_slide_x)
                 .clamp(geom.card_left - 34., (w - geom.card_w - 20.).max(40.));
@@ -3903,6 +4173,8 @@ impl ReviewDemo {
         let absorbed_count = self.ai_agent.absorbed_count;
         let absorbed_mb = self.ai_agent.absorbed_mb;
         let absorb_fx = self.ai_agent.absorb_state();
+        let spit_fx = self.ai_agent.spit_progress();
+        let thinking_t = self.ai_agent.thinking_progress();
         let orb_hovered = self.orb_hovered;
         let orb_r = self.ai_agent.visual_radius();
 
@@ -3924,6 +4196,8 @@ impl ReviewDemo {
                         absorbed_count,
                         absorbed_mb,
                         absorb_fx,
+                        spit_fx,
+                        thinking_t,
                         orb_hovered,
                         dark_mode,
                     );
@@ -3933,8 +4207,8 @@ impl ReviewDemo {
             .size_full(),
         );
 
-        // v14 Clickable Spirit Orb Vault Hotspot + Live Absorbed Capacity Pill!
-        // Clicking the Floating Orb itself opens everything it has absorbed into its core!
+        // v15 Native Clickable Spirit Orb Vault Hotspot + Live Absorbed Capacity Pill!
+        // Clicking the Floating Orb directly unfolds its native Floating Belly Vault (ZERO dull white modal!)
         if self.state.modal == ModalView::None
             && self.state.stage != OverviewStage::Analyzing
             && self.state.stage != OverviewStage::MasterRelease
@@ -3954,8 +4228,11 @@ impl ReviewDemo {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.state.ai_ready || this.state.plan_totals().0 > 0 {
-                            this.state.open_plan_review();
+                        if this.state.ai_ready
+                            || this.state.plan_totals().0 > 0
+                            || this.list_checked_totals().0 > 0
+                        {
+                            this.orb_vault_open = !this.orb_vault_open;
                             cx.notify();
                         }
                     })),
@@ -3963,7 +4240,11 @@ impl ReviewDemo {
 
             // Live micro absorbed-vault counter badge floating gracefully right below the Orb!
             if absorbed_count > 0 && absorb_fx.is_none() {
-                let badge_w = if orb_hovered { 154.0_f32 } else { 116.0_f32 };
+                let badge_w = if orb_hovered || self.orb_vault_open {
+                    158.0_f32
+                } else {
+                    118.0_f32
+                };
                 let bx = (orb_pos.0 - badge_w * 0.5).clamp(16., (vw - badge_w - 16.).max(16.));
                 let by = (orb_pos.1 + orb_r + 12.0).clamp(62., (vh - 44.).max(62.));
                 layer = layer.child(
@@ -3979,7 +4260,14 @@ impl ReviewDemo {
                         .items_center()
                         .gap(px(5.))
                         .rounded_full()
-                        .bg(rgb(if th.dark { 0x221712 } else { 0x161615 }).opacity(0.92))
+                        .bg(rgb(if self.orb_vault_open {
+                            GOLD
+                        } else if th.dark {
+                            0x221712
+                        } else {
+                            0x161615
+                        })
+                        .opacity(0.94))
                         .border_1()
                         .border_color(rgb(GOLD))
                         .shadow(pill_shadow())
@@ -3988,14 +4276,16 @@ impl ReviewDemo {
                             cx.notify();
                         }))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.open_plan_review();
+                            this.orb_vault_open = !this.orb_vault_open;
                             cx.notify();
                         }))
                         .child(
                             mono_bold(
-                                if orb_hovered {
+                                if self.orb_vault_open {
+                                    "收起灵核腹仓 ×".into()
+                                } else if orb_hovered {
                                     format!(
-                                        "{absorbed_count}项 · {} · 核对",
+                                        "{absorbed_count}项 · {} · 展开",
                                         DemoState::format_mb(absorbed_mb)
                                     )
                                 } else {
@@ -4011,11 +4301,265 @@ impl ReviewDemo {
                         ),
                 );
             }
+
+            // v15 Native Floating Orb Belly Vault Drawer (blossoms right off the Spirit Orb — zero modal!)
+            if self.orb_vault_open {
+                let planned = self.state.planned_items();
+                let (plan_count, plan_mb) = self.state.plan_totals();
+                let vault_w = 432.0_f32;
+                let vx = if orb_pos.0 + 26.0 + vault_w < vw - 18.0 {
+                    orb_pos.0 + 26.0
+                } else {
+                    (orb_pos.0 - vault_w - 26.0).clamp(20., (vw - vault_w - 20.).max(20.))
+                };
+                let vy = (orb_pos.1 - 210.0).clamp(66., (vh - 468.0).max(66.));
+                let release_sheen_t = Self::sheen_progress(self.vault_release_sheen_at);
+
+                layer = layer.child(
+                    col()
+                        .id("floating-orb-belly-vault")
+                        .absolute()
+                        .left(px(vx))
+                        .top(px(vy))
+                        .w(px(vault_w))
+                        .max_h(px(452.))
+                        .overflow_hidden()
+                        .p(px(20.))
+                        .gap(px(12.))
+                        .rounded(px(18.))
+                        .bg(rgb(th.surface).opacity(0.97))
+                        .border_1()
+                        .border_color(rgb(GOLD))
+                        .shadow(hero_card_shadow())
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    canvas_art::paint_border_beam(
+                                        window, bounds, beam_phase, 18.0, GOLD, 0.92,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(
+                            row()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    row()
+                                        .gap(px(8.))
+                                        .child(icon(IconName::Sparkles, 18., GOLD_BRIGHT))
+                                        .child(
+                                            label(
+                                                format!(
+                                                    "灵核腹中已吸收 · {plan_count} 项 · {}",
+                                                    DemoState::format_mb(plan_mb)
+                                                ),
+                                                15.,
+                                                th.ink,
+                                            )
+                                            .font_weight(FontWeight::BOLD)
+                                            .whitespace_nowrap(),
+                                        ),
+                                )
+                                .child(
+                                    row()
+                                        .id("close-orb-belly")
+                                        .cursor_pointer()
+                                        .size(px(28.))
+                                        .justify_center()
+                                        .rounded_full()
+                                        .hover(|s| s.bg(rgb(th.surface_muted)))
+                                        .child(icon(IconName::X, 15., th.muted))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.orb_vault_open = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .when(planned.is_empty(), |c| {
+                            c.child(
+                                col()
+                                    .py(px(28.))
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icon(IconName::Sparkles, 26., th.muted))
+                                    .child(semibold("灵核腹中目前空空如也", 13.5, th.ink))
+                                    .child(label(
+                                        "点击「加入清理」把文件卡片喂给灵核，这里就会实时汇总。",
+                                        11.8,
+                                        th.muted,
+                                    )),
+                            )
+                        })
+                        .when(!planned.is_empty(), |c| {
+                            c.child(
+                                col()
+                                    .id("orb-belly-scroll")
+                                    .max_h(px(250.))
+                                    .overflow_y_scroll()
+                                    .gap(px(7.))
+                                    .children(planned.into_iter().map(|p| {
+                                        let raw_b = p.raw_batch;
+                                        let item_idx = p.item_idx;
+                                        row()
+                                            .w_full()
+                                            .px(px(11.))
+                                            .py(px(9.))
+                                            .gap(px(9.))
+                                            .rounded(px(11.))
+                                            .bg(rgb(th.surface_sub))
+                                            .border_1()
+                                            .border_color(rgb(th.line))
+                                            .child(self.item_visual(p.item.visual, 24.))
+                                            .child(
+                                                col()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(1.))
+                                                    .child(
+                                                        semibold(p.item.name, 12.5, th.ink)
+                                                            .whitespace_nowrap()
+                                                            .truncate(),
+                                                    )
+                                                    .child(
+                                                        label(p.batch_name, 10.5, th.muted)
+                                                            .whitespace_nowrap(),
+                                                    ),
+                                            )
+                                            .child(
+                                                mono_bold(p.item.size_text, 12., GOLD_BRIGHT)
+                                                    .whitespace_nowrap(),
+                                            )
+                                            .child(
+                                                row()
+                                                    .id(format!("orb-spit-{raw_b}-{item_idx}"))
+                                                    .cursor_pointer()
+                                                    .px(px(9.))
+                                                    .h(px(26.))
+                                                    .rounded_full()
+                                                    .bg(rgb(th.surface))
+                                                    .border_1()
+                                                    .border_color(rgb(th.line))
+                                                    .hover(|s| s.border_color(rgb(GOLD)))
+                                                    .child(
+                                                        semibold("吐出", 11., th.ink)
+                                                            .whitespace_nowrap(),
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let (vw, bh) = this.last_viewport;
+                                                        let g = AiDialGeometry::for_bounds(
+                                                            Bounds::new(
+                                                                Point::default(),
+                                                                size(px(vw), px(bh)),
+                                                            ),
+                                                        );
+                                                        let spit_target = this
+                                                            .state
+                                                            .batch_order
+                                                            .iter()
+                                                            .position(|&b| b == raw_b)
+                                                            .and_then(|sl| {
+                                                                this.sector_window_pos(sl, item_idx)
+                                                            })
+                                                            .unwrap_or((
+                                                                f32::from(g.center.x),
+                                                                54.0 + f32::from(g.center.y),
+                                                            ));
+                                                        this.state
+                                                            .remove_planned_item(raw_b, item_idx);
+                                                        this.sync_plan_counter_anim();
+                                                        this.ai_agent.begin_spit_back(spit_target);
+                                                        let cur_slot = this.state.current_slot;
+                                                        if this.state.raw_batch_at(cur_slot)
+                                                            == raw_b
+                                                        {
+                                                            let rot = this.current_dial_rotation();
+                                                            if let Some((a0, a1)) = this
+                                                                .sector_span_for(cur_slot, item_idx)
+                                                            {
+                                                                this.rewinding_sector = Some((
+                                                                    a0 + rot,
+                                                                    a1 + rot,
+                                                                    true,
+                                                                    Clock::now(),
+                                                                ));
+                                                            }
+                                                        }
+                                                        if this.state.plan_totals().0 == 0 {
+                                                            this.orb_vault_open = false;
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                    })),
+                            )
+                        })
+                        .when(plan_count > 0, |c| {
+                            c.child(
+                                row()
+                                    .id("orb-belly-master-release")
+                                    .relative()
+                                    .overflow_hidden()
+                                    .w_full()
+                                    .h(px(44.))
+                                    .cursor_pointer()
+                                    .justify_center()
+                                    .gap(px(7.))
+                                    .rounded(px(12.))
+                                    .bg(rgb(GOLD))
+                                    .shadow(keycap_shadow())
+                                    .hover(|s| s.bg(rgb(GOLD_HOVER)))
+                                    .on_hover(cx.listener(|this, is_hov, _, cx| {
+                                        this.vault_release_sheen_at =
+                                            if *is_hov { Some(Clock::now()) } else { None };
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        canvas(
+                                            |_, _, _| (),
+                                            move |bounds, _, window, _| {
+                                                canvas_art::paint_button_sheen(
+                                                    window,
+                                                    bounds,
+                                                    release_sheen_t,
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    )
+                                    .child(icon(IconName::Sparkles, 15., WHITE))
+                                    .child(
+                                        semibold(
+                                            format!(
+                                                "灵核化环释放 · +{} →",
+                                                DemoState::format_mb(plan_mb)
+                                            ),
+                                            14.,
+                                            WHITE,
+                                        )
+                                        .font_weight(FontWeight::BOLD)
+                                        .whitespace_nowrap(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.orb_vault_open = false;
+                                        if this.state.start_master_release() {
+                                            this.master_done_pulse_at = None;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                );
+            }
         }
 
         // Blooming Interactive Capsules born directly out of the Floating AI Spirit Orb
-        // (MFT Ring Patrol/FreeRoam & List View Companion — Dial stage pod blooms in `ai_batches_workspace`)
-        if self.state.modal == ModalView::None && bloom > 0.08 {
+        // (MFT Ring Patrol/FreeRoam & List View Companion — hidden while Orb Belly Vault is open!)
+        if !self.orb_vault_open && self.state.modal == ModalView::None && bloom > 0.08 {
             let b_alpha = smoothstep(bloom);
             let slide = (1.0 - b_alpha) * -18.0;
 
@@ -4310,9 +4854,9 @@ impl ReviewDemo {
                                             .child(
                                                 semibold(
                                                     if checked {
-                                                        "✓ 已勾选（点此取消）"
+                                                        "✓ 已喂给灵核（点此吐出）"
                                                     } else {
-                                                        "+ 勾选此项"
+                                                        "✦ 喂给灵核吸收"
                                                     },
                                                     11.8,
                                                     WHITE,
@@ -4321,8 +4865,27 @@ impl ReviewDemo {
                                                 .whitespace_nowrap(),
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.state.list_checked[entry_idx] =
-                                                    !this.state.list_checked[entry_idx];
+                                                let will_feed = !this.state.list_checked[entry_idx];
+                                                this.state.list_checked[entry_idx] = will_feed;
+                                                if will_feed {
+                                                    let (vw, bh) = this.last_viewport;
+                                                    let vis_row = this
+                                                        .hovered_list_row
+                                                        .map(|(_, vr)| vr)
+                                                        .unwrap_or(0);
+                                                    let row_y = (205.0 + vis_row as f32 * 56.0)
+                                                        .clamp(160.0, bh - 66.0);
+                                                    this.ai_agent.begin_absorb(
+                                                        (
+                                                            280.0,
+                                                            row_y - 24.0,
+                                                            (vw - 680.0).max(260.0),
+                                                            48.0,
+                                                        ),
+                                                        (290.0, row_y),
+                                                        1,
+                                                    );
+                                                }
                                                 cx.notify();
                                             })),
                                     )
@@ -4426,22 +4989,50 @@ impl ReviewDemo {
                 .items_center()
                 .justify_center()
                 .child(if !done {
-                    col()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(mono_bold("MASTER RELEASE", 11., GOLD_BRIGHT))
-                        .child(
-                            mono_bold(format!("+{}", DemoState::format_mb(freed_mb)), 34., th.ink)
-                                .whitespace_nowrap(),
-                        )
-                        .child(
-                            label(
-                                format!("大扫货拨片清零中 · {:.0}%", p * 100.),
-                                12.5,
-                                th.muted,
+                    if p < 0.30 {
+                        col()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(mono_bold("ORBIT FORGE", 11., GOLD_BRIGHT))
+                            .child(
+                                label("灵核能量化环中...", 15.5, th.ink)
+                                    .font_weight(FontWeight::BOLD)
+                                    .whitespace_nowrap(),
                             )
-                            .whitespace_nowrap(),
-                        )
+                            .child(
+                                mono(
+                                    format!("已汇聚 {total_count} 项 · {}", DemoState::format_mb(total_mb)),
+                                    11.5,
+                                    th.muted,
+                                )
+                                .whitespace_nowrap(),
+                            )
+                    } else {
+                        let sweep_pct = (((p - 0.30) / 0.70).clamp(0., 1.) * 100.).round();
+                        let sweep_freed =
+                            (total_mb as f32 * smoothstep(((p - 0.30) / 0.70).clamp(0., 1.))).round()
+                                as u32;
+                        col()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(mono_bold("MASTER RELEASE", 11., GOLD_BRIGHT))
+                            .child(
+                                mono_bold(
+                                    format!("+{}", DemoState::format_mb(sweep_freed)),
+                                    34.,
+                                    th.ink,
+                                )
+                                .whitespace_nowrap(),
+                            )
+                            .child(
+                                label(
+                                    format!("大扫货拨片清零中 · {sweep_pct:.0}%"),
+                                    12.5,
+                                    th.muted,
+                                )
+                                .whitespace_nowrap(),
+                            )
+                    }
                 } else {
                     col()
                         .items_center()
@@ -5303,7 +5894,12 @@ impl Render for ReviewDemo {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let key = event.keystroke.key.as_str();
                 if key == "escape" {
-                    if this.state.modal != ModalView::None && this.state.modal != ModalView::Cleaning {
+                    if this.orb_vault_open {
+                        this.orb_vault_open = false;
+                        cx.notify();
+                    } else if this.state.modal != ModalView::None
+                        && this.state.modal != ModalView::Cleaning
+                    {
                         this.state.modal = ModalView::None;
                         cx.notify();
                     } else if this.state.stage == OverviewStage::MasterRelease
