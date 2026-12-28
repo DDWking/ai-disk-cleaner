@@ -1,0 +1,1140 @@
+{
+  "ok": true,
+  "buildProfile": "release",
+  "pid": 53788,
+  "elevated": false,
+  "cdpPort": 9243,
+  "budgetMs": 180000,
+  "fixture": {
+    "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-o2To6m",
+    "folderName": "dashaohuo-scan-fixture-o2To6m",
+    "files": [
+      {
+        "rel": "Photos\\2026\\holiday_4k.mp4",
+        "bytes": 167772160,
+        "engineBucket": "data"
+      },
+      {
+        "rel": "Photos\\notes.txt",
+        "bytes": 4096,
+        "engineBucket": "data"
+      },
+      {
+        "rel": "Steam\\game_a\\assets.pak",
+        "bytes": 230686720,
+        "engineBucket": "app"
+      },
+      {
+        "rel": "Temp\\shader_dump.tmp",
+        "bytes": 83886080,
+        "engineBucket": "cache"
+      },
+      {
+        "rel": "Temp\\sub\\old.log",
+        "bytes": 1048576,
+        "engineBucket": "cache"
+      },
+      {
+        "rel": "Windows\\kernel_img.sys",
+        "bytes": 94371840,
+        "engineBucket": "other"
+      },
+      {
+        "rel": "Workspace\\blob.bin",
+        "bytes": 62914560,
+        "engineBucket": "other"
+      }
+    ],
+    "expectedTotalBytes": 640684032,
+    "expectedVisited": 15,
+    "expectedByBucket": {
+      "cache": 84934656,
+      "app": 230686720,
+      "sys": 0,
+      "data": 167776256,
+      "other": 157286400
+    }
+  },
+  "checks": [
+    {
+      "name": "无边框自定义标题栏与无重复 Logo 校验不倒退",
+      "ok": true,
+      "detail": {
+        "ncTop": 1,
+        "titlebarH": 30,
+        "btnBottom": 28,
+        "navTopCss": 35
+      }
+    },
+    {
+      "name": "C:\\ 实测完成（记录真实 Source / elapsedMs / 总项数 / 五桶和与完成态截图）",
+      "ok": true,
+      "detail": {
+        "source": "目录扫描",
+        "sourceKind": "Directory",
+        "fallback": "当前权限不可用",
+        "elapsedMs": 89354,
+        "visited": 2952877,
+        "totalBytes": 438772925929,
+        "hiddenFileBytes": 25125232642,
+        "unreadable": 1622,
+        "bubbleLine1": "扫完啦 · 目录扫描 · 用了 89.4 秒",
+        "diagnostics": {
+          "source": "目录扫描",
+          "sourceKind": "Directory",
+          "elapsedMs": 93806,
+          "mftElapsedMs": 0,
+          "measureElapsedMs": 89348,
+          "insightsElapsedMs": 4301,
+          "journalElapsedMs": 0,
+          "snapshotElapsedMs": 149,
+          "truncated": false,
+          "indexedDirs": 469199,
+          "fallback": "当前权限不可用",
+          "reused": 0,
+          "changedDirs": 0,
+          "journalFallback": false,
+          "cacheError": false
+        }
+      }
+    },
+    {
+      "name": "第二次 C:\\ 扫描命中已落盘快照或 USN 增量，首页容量先完成",
+      "ok": true,
+      "detail": {
+        "firstSource": "Directory",
+        "firstElapsedMs": 89354,
+        "repeatSource": "Snapshot",
+        "repeatElapsedMs": 3,
+        "repeatVisited": 29,
+        "indexedDirs": 469199,
+        "snapshotElapsedMs": 224
+      }
+    },
+    {
+      "name": "重扫 C:\\ 期间点底部 #btn-scan-stop → 收到 scan-cancelled 且保留上次完整环面",
+      "ok": true,
+      "detail": {
+        "keptPreviousComplete": true,
+        "bubbleLines": [
+          "我先停啦，还没扫完这份不算数"
+        ]
+      }
+    },
+    {
+      "name": "临时测试文件夹正确性回归通过（totalBytes / visited / 五桶和=total / 真实目录扫描来源）",
+      "ok": true,
+      "detail": {
+        "totalBytes": 640684032,
+        "visited": 15,
+        "source": "目录扫描",
+        "elapsedMs": 6,
+        "categories": {
+          "cache": 84934656,
+          "app": 230686720,
+          "sys": 0,
+          "data": 167776256,
+          "other": 157286400
+        },
+        "bubbleLine1": "扫完啦 · 目录扫描 · 用了 0.01 秒"
+      }
+    },
+    {
+      "name": "标题栏窗口按钮不倒退（最大化/还原 + 最小化）",
+      "ok": true,
+      "detail": {
+        "maximized": true,
+        "restored": true,
+        "minimizedIconic": true
+      }
+    },
+    {
+      "name": "标题栏关闭按钮不倒退（进程干净退出 code=0）",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    }
+  ],
+  "screenshots": [
+    "D:\\ssssswiztree\\tauri-ui\\verify\\31-mft-scanning-c-drive.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\32-mft-c-drive-complete.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\35-mft-c-drive-repeat-complete.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\34-mft-stopped-state.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\33-mft-fixture-complete.png"
+  ],
+  "pageUrl": "http://tauri.localhost/",
+  "win32Initial": {
+    "winH": 808,
+    "style": 349110272,
+    "iconic": false,
+    "winW": 1294,
+    "clientW": 1280,
+    "clientH": 800,
+    "zoomed": false,
+    "found": true,
+    "ncTop": 1,
+    "hwnd": 2689162
+  },
+  "titlebarLayout": {
+    "dataTauri": "1",
+    "titlebarText": "",
+    "hasDragRegion": true,
+    "titlebar": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 30,
+      "bottom": 30
+    },
+    "minBtn": {
+      "x": 1162,
+      "y": 2,
+      "w": 36,
+      "h": 26,
+      "bottom": 28
+    },
+    "maxBtn": {
+      "x": 1200,
+      "y": 2,
+      "w": 36,
+      "h": 26,
+      "bottom": 28
+    },
+    "closeBtn": {
+      "x": 1238,
+      "y": 2,
+      "w": 36,
+      "h": 26,
+      "bottom": 28
+    },
+    "canvas": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "bottom": 800
+    },
+    "navTopCss": 35
+  },
+  "cDriveStartAck": {
+    "scanId": 1,
+    "root": "C:\\"
+  },
+  "cDriveScanningSnap": {
+    "elapsedWallMs": 1590,
+    "root": "C:\\",
+    "source": "目录扫描",
+    "sourceKind": "Directory",
+    "phase": "measuring",
+    "visited": 234002,
+    "mftDone": 0,
+    "mftTotal": 0,
+    "doneChildren": 11,
+    "totalChildren": 22,
+    "bytesSoFar": 62286745313,
+    "center": [
+      {
+        "A": "正在扫描 · 已访问 234,002 项",
+        "B": "58.0",
+        "U": "GB",
+        "C": "C: OS · 目录扫描",
+        "D": "",
+        "alpha": 1
+      }
+    ],
+    "bubble": {
+      "kind": "rescanRunning",
+      "alpha": 1,
+      "lines": [
+        "我在扫 Program Files (… · 已访问 234,002 项",
+        "目录扫描 · 已统计 58.0 GB"
+      ],
+      "buttons": []
+    }
+  },
+  "cDriveBenchmark": {
+    "completed": true,
+    "timedOut": false,
+    "wallElapsedMs": 94594,
+    "root": "C:\\",
+    "source": "目录扫描",
+    "sourceKind": "Directory",
+    "fallback": "当前权限不可用",
+    "elapsedMs": 89354,
+    "totalBytes": 438772925929,
+    "hiddenFileBytes": 25125232642,
+    "visited": 2952877,
+    "unreadable": 1622,
+    "incomplete": true,
+    "truncated": false,
+    "indexedDirs": 469199,
+    "categories": [
+      {
+        "id": "cache",
+        "label": "缓存与残留",
+        "bytes": 10624337
+      },
+      {
+        "id": "app",
+        "label": "应用与游戏",
+        "bytes": 91043610774
+      },
+      {
+        "id": "sys",
+        "label": "系统",
+        "bytes": 50692409618
+      },
+      {
+        "id": "data",
+        "label": "个人数据",
+        "bytes": 265352565576
+      },
+      {
+        "id": "other",
+        "label": "其他",
+        "bytes": 31673715624
+      }
+    ],
+    "categoriesSumEqualTotal": true,
+    "diagnostics": {
+      "source": "目录扫描",
+      "sourceKind": "Directory",
+      "elapsedMs": 93806,
+      "mftElapsedMs": 0,
+      "measureElapsedMs": 89348,
+      "insightsElapsedMs": 4301,
+      "journalElapsedMs": 0,
+      "snapshotElapsedMs": 149,
+      "truncated": false,
+      "indexedDirs": 469199,
+      "fallback": "当前权限不可用",
+      "reused": 0,
+      "changedDirs": 0,
+      "journalFallback": false,
+      "cacheError": false
+    },
+    "enhancementCounts": {
+      "insights": 8476,
+      "suggestions": 0,
+      "identities": 2771
+    },
+    "topChildren": [
+      {
+        "name": "Users",
+        "bytes": 265205968112,
+        "isDir": true,
+        "bucket": "data"
+      },
+      {
+        "name": "Program Files",
+        "bytes": 60895999757,
+        "isDir": true,
+        "bucket": "app"
+      },
+      {
+        "name": "Windows",
+        "bytes": 36603108428,
+        "isDir": true,
+        "bucket": "sys"
+      },
+      {
+        "name": "Program Files (x86)",
+        "bytes": 15949214977,
+        "isDir": true,
+        "bucket": "app"
+      },
+      {
+        "name": "ProgramData",
+        "bytes": 14089300081,
+        "isDir": true,
+        "bucket": "sys"
+      },
+      {
+        "name": "SteamLibrary",
+        "bytes": 13770478859,
+        "isDir": true,
+        "bucket": "app"
+      },
+      {
+        "name": "eSupport",
+        "bytes": 6548478639,
+        "isDir": true,
+        "bucket": "other"
+      },
+      {
+        "name": "msys64",
+        "bytes": 427917181,
+        "isDir": true,
+        "bucket": "app"
+      },
+      {
+        "name": "adobeTemp",
+        "bytes": 146577579,
+        "isDir": true,
+        "bucket": "data"
+      },
+      {
+        "name": "Temp",
+        "bytes": 10624104,
+        "isDir": true,
+        "bucket": "cache"
+      },
+      {
+        "name": "devlist.txt",
+        "bytes": 19885,
+        "isDir": false,
+        "bucket": "data"
+      },
+      {
+        "name": ".cache",
+        "bytes": 4096,
+        "isDir": true,
+        "bucket": "other"
+      }
+    ],
+    "renderedCenter": [
+      {
+        "A": "当前文件夹",
+        "B": "408.6",
+        "U": "GB",
+        "C": "C: OS · 5 类",
+        "D": "",
+        "alpha": 1
+      }
+    ],
+    "renderedBubble": {
+      "kind": "scanComplete",
+      "alpha": 1,
+      "lines": [
+        "扫完啦 · 目录扫描 · 用了 89.4 秒",
+        "已访问 2,952,877 项 · 1,622 项跳过"
+      ],
+      "buttons": [
+        {
+          "key": "rescan",
+          "label": "重新扫描",
+          "disabled": false,
+          "r": {
+            "x": 876,
+            "y": 242,
+            "w": 120,
+            "h": 32
+          }
+        },
+        {
+          "key": "go",
+          "label": "去配置 AI",
+          "disabled": false,
+          "r": {
+            "x": 1004,
+            "y": 242,
+            "w": 120,
+            "h": 32
+          }
+        }
+      ]
+    },
+    "progressStats": {
+      "count": 899,
+      "mftCount": 0,
+      "maxMftDone": 0,
+      "maxMftTotal": 0,
+      "sources": [
+        "目录扫描"
+      ],
+      "phases": [
+        "measuring",
+        "analyzing"
+      ],
+      "samples": [
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 0,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 1,
+          "totalChildren": 22,
+          "bytesSoFar": 25125252527,
+          "elapsedMs": 6
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 29,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 1,
+          "totalChildren": 22,
+          "bytesSoFar": 25125252527,
+          "elapsedMs": 6
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 29,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 2,
+          "totalChildren": 22,
+          "bytesSoFar": 25125252527,
+          "elapsedMs": 7
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 29,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 3,
+          "totalChildren": 22,
+          "bytesSoFar": 25125252527,
+          "elapsedMs": 7
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 29,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 4,
+          "totalChildren": 22,
+          "bytesSoFar": 25125252527,
+          "elapsedMs": 8
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 29,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 5,
+          "totalChildren": 22,
+          "bytesSoFar": 25125256623,
+          "elapsedMs": 9
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 29,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 6,
+          "totalChildren": 22,
+          "bytesSoFar": 25271834202,
+          "elapsedMs": 36
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 14130,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 6,
+          "totalChildren": 22,
+          "bytesSoFar": 25271834202,
+          "elapsedMs": 81
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 14130,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 7,
+          "totalChildren": 22,
+          "bytesSoFar": 31820312841,
+          "elapsedMs": 115
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 14130,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 8,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230022,
+          "elapsedMs": 129
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 27322,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 8,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230022,
+          "elapsedMs": 161
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 27322,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 9,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230255,
+          "elapsedMs": 203
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 35057,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 9,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230255,
+          "elapsedMs": 241
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 42296,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 9,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230255,
+          "elapsedMs": 321
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 53679,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 9,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230255,
+          "elapsedMs": 401
+        },
+        {
+          "scanId": 1,
+          "phase": "measuring",
+          "source": "目录扫描",
+          "visited": 58759,
+          "mftDone": 0,
+          "mftTotal": 0,
+          "doneChildren": 9,
+          "totalChildren": 22,
+          "bytesSoFar": 32248230255,
+          "elapsedMs": 482
+        }
+      ]
+    },
+    "timeline": [
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 8,
+        "status": "scanning",
+        "phase": "listing",
+        "source": "",
+        "visited": 0,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 0,
+        "totalChildren": 0,
+        "bytesSoFar": 0
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 5149,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 304505,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 10160,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 327040,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 15170,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 373504,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 20196,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 410240,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 25209,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 420992,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 30220,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 432640,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 35477,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 444032,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 40482,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 454016,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 45739,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 472320,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 17,
+        "totalChildren": 22,
+        "bytesSoFar": 62297370526
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 50763,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 757832,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 55767,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 1067984,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 61011,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 1388126,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 66084,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 1617536,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 71084,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 1881055,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 76121,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 2224851,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 81127,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 2657760,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      },
+      {
+        "scanId": 1,
+        "root": "C:\\",
+        "wallMs": 86140,
+        "status": "scanning",
+        "phase": "measuring",
+        "source": "目录扫描",
+        "visited": 2820099,
+        "mftDone": 0,
+        "mftTotal": 0,
+        "doneChildren": 21,
+        "totalChildren": 22,
+        "bytesSoFar": 173566957817
+      }
+    ]
+  },
+  "cDriveRepeatBenchmark": {
+    "completed": true,
+    "wallElapsedMs": 4470,
+    "scanId": 2,
+    "root": "C:\\",
+    "source": "磁盘快照",
+    "sourceKind": "Snapshot",
+    "fallback": null,
+    "elapsedMs": 3,
+    "visited": 29,
+    "indexedDirs": 469199,
+    "incomplete": true,
+    "truncated": false,
+    "diagnostics": {
+      "source": "磁盘快照",
+      "sourceKind": "Snapshot",
+      "elapsedMs": 3890,
+      "mftElapsedMs": 0,
+      "measureElapsedMs": 0,
+      "insightsElapsedMs": 3661,
+      "journalElapsedMs": 0,
+      "snapshotElapsedMs": 224,
+      "truncated": false,
+      "indexedDirs": 469199,
+      "fallback": null,
+      "reused": 21,
+      "changedDirs": 0,
+      "journalFallback": true,
+      "cacheError": false
+    },
+    "enhancementCounts": {
+      "insights": 8476,
+      "suggestions": 0,
+      "identities": 2771
+    }
+  },
+  "stopVerification": {
+    "triggeredOnRescan": true,
+    "status": "stopped",
+    "keptPreviousComplete": true,
+    "bubble": {
+      "kind": "rescanStopped",
+      "alpha": 1,
+      "lines": [
+        "我先停啦，还没扫完这份不算数"
+      ],
+      "buttons": [
+        {
+          "key": "rescan",
+          "label": "重新扫描",
+          "disabled": false,
+          "r": {
+            "x": 876,
+            "y": 230,
+            "w": 228,
+            "h": 32
+          }
+        }
+      ]
+    }
+  },
+  "fixtureStartAck": {
+    "scanId": 4,
+    "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-o2To6m"
+  },
+  "fixtureScanResult": {
+    "ack": {
+      "scanId": 4,
+      "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-o2To6m"
+    },
+    "complete": {
+      "scanId": 4,
+      "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-o2To6m",
+      "totalBytes": 640684032,
+      "visited": 15,
+      "incomplete": false,
+      "unreadable": 0,
+      "source": "目录扫描",
+      "sourceKind": "Directory",
+      "elapsedMs": 6,
+      "truncated": false,
+      "hiddenFileBytes": 0,
+      "indexedDirs": 8,
+      "fallback": null,
+      "categories": [
+        {
+          "id": "cache",
+          "label": "缓存与残留",
+          "bytes": 84934656
+        },
+        {
+          "id": "app",
+          "label": "应用与游戏",
+          "bytes": 230686720
+        },
+        {
+          "id": "sys",
+          "label": "系统",
+          "bytes": 0
+        },
+        {
+          "id": "data",
+          "label": "个人数据",
+          "bytes": 167776256
+        },
+        {
+          "id": "other",
+          "label": "其他",
+          "bytes": 157286400
+        }
+      ],
+      "children": [
+        {
+          "name": "Steam",
+          "bytes": 230686720,
+          "isDir": true,
+          "bucket": "app"
+        },
+        {
+          "name": "Photos",
+          "bytes": 167776256,
+          "isDir": true,
+          "bucket": "data"
+        },
+        {
+          "name": "Windows",
+          "bytes": 94371840,
+          "isDir": true,
+          "bucket": "other"
+        },
+        {
+          "name": "Temp",
+          "bytes": 84934656,
+          "isDir": true,
+          "bucket": "cache"
+        },
+        {
+          "name": "Workspace",
+          "bytes": 62914560,
+          "isDir": true,
+          "bucket": "other"
+        }
+      ]
+    },
+    "categoriesSum": 640684032,
+    "exactChecks": {
+      "totalBytesEqual": true,
+      "visitedEqual": true,
+      "fiveBucketsSumEqualTotal": true,
+      "eachBucketMatchesEngineRules": true,
+      "honestDirectorySource": true,
+      "noDemoConstantsOnScreen": true
+    },
+    "renderedCenter": [
+      {
+        "A": "当前文件夹",
+        "B": "0.6",
+        "U": "GB",
+        "C": "dashaohuo-sca… · 4 类",
+        "D": "",
+        "alpha": 1
+      }
+    ],
+    "renderedArcs": [
+      {
+        "cat": "cache",
+        "labelVisible": true,
+        "a0": 339.95,
+        "a1": 386.77473580237444,
+        "val": "0.1",
+        "bytes": 84934656
+      },
+      {
+        "cat": "app",
+        "labelVisible": true,
+        "a0": 387.6747358023744,
+        "a1": 516.3974750187,
+        "val": "0.2",
+        "bytes": 230686720
+      },
+      {
+        "cat": "data",
+        "labelVisible": true,
+        "a0": 517.2974750187001,
+        "a1": 610.6708596252325,
+        "val": "0.2",
+        "bytes": 167776256
+      },
+      {
+        "cat": "other",
+        "labelVisible": true,
+        "a0": 611.5708596252326,
+        "a1": 699.05,
+        "val": "0.1",
+        "bytes": 157286400
+      }
+    ],
+    "renderedBubble": {
+      "kind": "scanComplete",
+      "alpha": 1,
+      "lines": [
+        "扫完啦 · 目录扫描 · 用了 0.01 秒",
+        "已访问 15 项"
+      ],
+      "buttons": [
+        {
+          "key": "rescan",
+          "label": "重新扫描",
+          "disabled": false,
+          "r": {
+            "x": 876,
+            "y": 242,
+            "w": 120,
+            "h": 32
+          }
+        },
+        {
+          "key": "go",
+          "label": "去配置 AI",
+          "disabled": false,
+          "r": {
+            "x": 1004,
+            "y": 242,
+            "w": 120,
+            "h": 32
+          }
+        }
+      ]
+    }
+  },
+  "closeButtonExit": {
+    "code": 0,
+    "signal": null
+  },
+  "exceptions": [],
+  "appExit": {
+    "code": 0,
+    "signal": null
+  }
+}

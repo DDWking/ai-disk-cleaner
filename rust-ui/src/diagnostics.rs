@@ -161,7 +161,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[core::prelude::v1::test]
     fn local_records_strip_build_paths_and_rotate() {
         let line = crash_line(r"x:\sensitive\build\scan.rs", 17, 3);
         assert!(line.ends_with("Panic scan.rs:17:3") && !line.contains("sensitive"));

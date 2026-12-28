@@ -1,0 +1,133 @@
+{
+  "ok": true,
+  "source": "Headless Chrome CDP against dist/ with mock window.__TAURI__",
+  "checks": [
+    {
+      "name": "① MFT 三档（25%/63%/100% 记录）弧=% 偏差 0 且容量满时总进度=90%",
+      "ok": true,
+      "detail": {
+        "mftResults": [
+          {
+            "mftPct": 25,
+            "expectedArcPct": 22.5,
+            "arcPct": 22.5,
+            "percent": 22,
+            "maxDelta": 0
+          },
+          {
+            "mftPct": 63,
+            "expectedArcPct": 56.7,
+            "arcPct": 56.7,
+            "percent": 56,
+            "maxDelta": 0
+          },
+          {
+            "mftPct": 100,
+            "expectedArcPct": 90,
+            "arcPct": 90,
+            "percent": 90,
+            "maxDelta": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "② pending 限速爬向 99 不到 100、ready 补满 100 同帧进 morph、快照秒回预算不破",
+      "ok": true,
+      "detail": {
+        "creepSamples": [
+          {
+            "waitElapsed": 1.02,
+            "arcPct": 92.39,
+            "percent": 92
+          },
+          {
+            "waitElapsed": 3.02,
+            "arcPct": 95.5,
+            "percent": 95
+          },
+          {
+            "waitElapsed": 6.02,
+            "arcPct": 97.65,
+            "percent": 97
+          },
+          {
+            "waitElapsed": 8.52,
+            "arcPct": 98.39,
+            "percent": 98
+          }
+        ],
+        "readyCatchupSec": 0.15,
+        "snapshotMorphAge": 1.165
+      }
+    },
+    {
+      "name": "③ indeterminate 扫描与整理期全程零假 %，弧线严格遵守 0–90–99–100",
+      "ok": true,
+      "detail": {
+        "scanMaxArcPct": 86.41,
+        "prepArcsPct": [
+          90.56,
+          95.37
+        ],
+        "scanFakeFrames": 0,
+        "prepFakeFrames": 0
+      }
+    },
+    {
+      "name": "④ failed(missing_index) 自动补扫恰好一次，补扫 ready → 正常落定",
+      "ok": true,
+      "detail": {
+        "startCalls": 2,
+        "rebuildCaption": "容量出来啦，目录还没理齐，我再理一遍",
+        "stopStatus": "目录还没理齐，我再理一遍",
+        "finalBubble": "scanComplete"
+      }
+    },
+    {
+      "name": "⑤ failed(truncated) 零自动补扫、直达只读容量终态且点 AI 零请求",
+      "ok": true,
+      "detail": {
+        "startCalls": 1,
+        "arcsCount": 5,
+        "center": {
+          "A": "当前磁盘",
+          "B": "0.6",
+          "U": "GB",
+          "C": "当前 C: OS · 5 类",
+          "D": "",
+          "alpha": 1
+        },
+        "bubbleLines": [
+          "目录太多装不下，AI 分析暂时帮不了你",
+          "已访问 750,000 项 · 12 项读不到，数字可能不全"
+        ],
+        "warnText": "统计不完整 · 12 项读不到，数字可能偏小",
+        "noticeText": "目录太多装不下，AI 分析暂时帮不了你",
+        "aiPrepareCalls": 0,
+        "aiStartCalls": 0
+      }
+    },
+    {
+      "name": "⑥ 自动补扫再 failed → 只读终态不循环，手动重新扫描开启新一轮且再获一次自动机会",
+      "ok": true,
+      "detail": {
+        "startCallsAfterFail": 2,
+        "startCallsAfterManual": 3,
+        "startCallsAfterFreshAuto": 4,
+        "finalBubble": "scanComplete"
+      }
+    },
+    {
+      "name": "⑦ 停止自动补扫走既有 stopped 出口（底部活人话停止有效、停靠 rescanStopped）",
+      "ok": true,
+      "detail": {
+        "stopStatus": "目录还没理齐，我再理一遍",
+        "stopCalls": 1,
+        "finalBubble": "rescanStopped"
+      }
+    }
+  ],
+  "exceptions": [],
+  "consoleErrors": []
+}

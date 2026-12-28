@@ -318,7 +318,7 @@ public partial class MainWindow
             var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
             body.Children.Add(title);
             var button = new Button { Style = (Style)FindResource("SideFilter"), Content = body, Tag = key };
-            button.Click += (_, _) => select();
+            button.Click += (_, _) => SelectSideRow(parent, select);
             parent.Children.Add(button);
             _sideRows.Add(key, row = new SideRow(button, title, number));
         }
@@ -328,7 +328,12 @@ public partial class MainWindow
         string items = Loc.IsEn ? $"{count:N0} items" : $"{count:N0} 项";
         row.Button.ToolTip = $"{caption}  {items}  ·  {row.Size.Text}";
         row.Button.IsEnabled = active || count > 0 || key == "all";
-        if (active) row.Button.SetResourceReference(BackgroundProperty, "BrandAccentSoft");
+        if (active)
+        {
+            // Keep the selected surface transparent even on hover: its highlight moves behind it.
+            row.Button.Background = Brushes.Transparent;
+            PositionFilterHighlight(parent, row.Button);
+        }
         else row.Button.ClearValue(BackgroundProperty);
         row.Button.SetResourceReference(ForegroundProperty, active ? "BrandAccent" : "Text");
         row.Button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
@@ -368,6 +373,8 @@ public partial class MainWindow
             foreach (var b in CategoryFilters.Children.OfType<Button>()) _sideRows.Remove((string)b.Tag);
             CategoryFilters.Children.Clear();
         }
+        if (_classifyView.Category == null || !categories.Any(c => c.Id == _classifyView.Category))
+            CategoryHighlight.Visibility = Visibility.Collapsed;
         foreach (var (id, name) in categories)
         {
             string icon = id switch { "games" => "LineGamepad2", "media" => "LineFilm", "dev" => "LineCodeXml",

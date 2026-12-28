@@ -1,0 +1,30 @@
+{
+  "generatedAt": "2026-12-28T17:18:33.920Z",
+  "s1_cacheReturnC_aiPrepareOldScanIdAndConfirm": {
+    "pass": true,
+    "scanIdC": 1,
+    "scanIdD": 2,
+    "startScanCallsTotal": 2,
+    "prepareC": {
+      "scanId": 1,
+      "ticket": "slot-ticket-4-scan-1",
+      "foregroundScanId": 1
+    },
+    "launchCJobId": "job-1-scan-1",
+    "prepareD": {
+      "scanId": 2,
+      "ticket": "slot-ticket-7-scan-2"
+    }
+  },
+  "s2_stampMismatchOnCachedC_rejectedWithoutConfirm": {
+    "pass": true,
+    "rejectedScanId": 1,
+    "noticeText": "这个盘变过了，重新扫描一下",
+    "remainingSlotScanIds": [
+      2
+    ]
+  },
+  "exceptions": [],
+  "consoleErrors": [],
+  "allPassed": true
+}

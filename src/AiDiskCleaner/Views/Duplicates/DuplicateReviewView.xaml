@@ -1,0 +1,174 @@
+<UserControl x:Class="AiDiskCleaner.Views.Duplicates.DuplicateReviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource Bg}"
+             Foreground="{DynamicResource Text}"
+             FontFamily="{DynamicResource AppFont}">
+  <Border Padding="20"
+          Background="{DynamicResource PanelRight}"
+          BorderBrush="{DynamicResource Border}"
+          BorderThickness="1">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <Grid Grid.Row="0" Margin="0,0,0,14">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock Text="{Binding GroupNumberText}"
+                     FontSize="19" FontWeight="SemiBold"/>
+          <TextBlock Margin="0,5,0,0"
+                     Text="{Binding SelectionSummary}"
+                     Foreground="{DynamicResource TextDim}"
+                     TextWrapping="Wrap"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+          <Button Padding="12,7"
+                  Content="{Binding ReviewSelectedText}"
+                  Click="ReviewSelected_Click"
+                  IsEnabled="{Binding CanCreateConfirmation}"
+                  Background="{DynamicResource BrandAccent}"
+                  Foreground="{DynamicResource BrandAccentFg}"
+                  BorderThickness="0"/>
+        </StackPanel>
+      </Grid>
+
+      <Border Grid.Row="1" Padding="10,8" Margin="0,0,0,12"
+              Background="{DynamicResource SectionConfirmSurface}"
+              BorderBrush="{DynamicResource Border}" BorderThickness="1">
+        <TextBlock Text="{Binding ScanStatusText}"
+                   Foreground="{DynamicResource TextDim}"
+                   TextWrapping="Wrap"/>
+      </Border>
+
+      <Grid Grid.Row="2">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,10">
+          <TextBlock Text="{Binding CurrentGroup.ContentEvidenceText}"
+                     FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Margin="0,4,0,0"
+                     Text="{Binding CurrentGroup.ChoiceHint}"
+                     Foreground="{DynamicResource TextDim}" TextWrapping="Wrap"/>
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding CurrentGroup.Files}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Margin="0,0,0,8" Padding="12"
+                        Background="{DynamicResource CardSurface}"
+                        BorderBrush="{DynamicResource Border}"
+                        BorderThickness="1">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                      <DockPanel LastChildFill="True">
+                        <TextBlock DockPanel.Dock="Right" Margin="12,0,0,0"
+                                   Text="{Binding SizeText}" FontWeight="SemiBold"/>
+                        <TextBlock DockPanel.Dock="Right" Margin="12,0,0,0"
+                                   Text="{Binding DecisionText}"
+                                   Foreground="{DynamicResource BrandAccent}"/>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"/>
+                      </DockPanel>
+                      <TextBlock Margin="0,4,8,0" Text="{Binding FullPath}"
+                                 Foreground="{DynamicResource TextDim}"
+                                 FontFamily="{DynamicResource MonoFont}"
+                                 TextWrapping="Wrap"/>
+                      <TextBlock Margin="0,4,8,0" Text="{Binding Reason}"
+                                 Foreground="{DynamicResource TextDim}"
+                                 TextWrapping="Wrap"/>
+                      <TextBlock Margin="0,4,8,0" Text="{Binding CanDeleteText}"
+                                 Foreground="{DynamicResource BrandAccent}"
+                                 TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="14,0,0,0"
+                                VerticalAlignment="Center" Orientation="Horizontal">
+                      <Button Margin="0,0,6,0" Padding="10,6"
+                              Content="{Binding DataContext.KeepText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Command="{Binding DataContext.CurrentGroup.KeepCommand,
+                                  RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding}"
+                              Background="{DynamicResource SectionSafeSurface}"
+                              Foreground="{DynamicResource Text}"
+                              BorderBrush="{DynamicResource BorderStrong}"
+                              BorderThickness="1"/>
+                      <Button Margin="0,0,6,0" Padding="10,6"
+                              Content="{Binding DataContext.CleanupText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Command="{Binding DataContext.CurrentGroup.CandidateCommand,
+                                  RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding}"
+                              Background="{DynamicResource BrandAccentSoft}"
+                              Foreground="{DynamicResource Text}"
+                              BorderBrush="{DynamicResource Border}"
+                              BorderThickness="1"/>
+                      <Button Padding="10,6"
+                              Content="{Binding DataContext.UndoText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Command="{Binding DataContext.CurrentGroup.ResetCommand,
+                                  RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding}"
+                              Background="{DynamicResource CardSurface}"
+                              Foreground="{DynamicResource TextDim}"
+                              BorderBrush="{DynamicResource Border}"
+                              BorderThickness="1"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <TextBlock Grid.RowSpan="2" Text="{Binding NoGroupsText}"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextDim}" TextWrapping="Wrap">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock">
+              <Setter Property="Visibility" Value="Collapsed"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding HasGroups}" Value="False">
+                  <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+      </Grid>
+
+      <Grid Grid.Row="3" Margin="0,12,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Button Padding="12,7" Content="{Binding PreviousGroupText}"
+                Click="PreviousGroup_Click"
+                IsEnabled="{Binding CanGoPrevious}"
+                Background="{DynamicResource CardSurface}"
+                Foreground="{DynamicResource Text}"
+                BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"/>
+        <TextBlock Grid.Column="1" Margin="12,0"
+                   Text="{Binding CurrentGroupSelectionText}"
+                   VerticalAlignment="Center" Foreground="{DynamicResource TextDim}"/>
+        <Button Grid.Column="2" Padding="12,7" Content="{Binding NextGroupText}"
+                Click="NextGroup_Click"
+                IsEnabled="{Binding CanGoNext}"
+                Background="{DynamicResource CardSurface}"
+                Foreground="{DynamicResource Text}"
+                BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"/>
+      </Grid>
+    </Grid>
+  </Border>
+</UserControl>

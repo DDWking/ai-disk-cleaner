@@ -1,0 +1,725 @@
+{
+  "ok": true,
+  "checks": [
+    "missing key guides without request",
+    "missing model",
+    "canvas confirming bubble replaces DOM confirm panel with real prepare values",
+    "blank bubble, blade click and unfocused Enter never start paid analysis",
+    "cancel confirming button: returns to ready with zero paid request",
+    "blade on ready opens canvas confirming",
+    "Esc cancels confirming with zero paid request",
+    "ticket TTL expiry invalidates confirming without auto-reissue",
+    "config change invalidates confirming and refreshes model text without auto-start",
+    "double-click confirmOk issues ai_start exactly once; arc equals center",
+    "old generation, scan, job and duplicate rejected",
+    "paused: received responses saved, visual progress frozen",
+    "incomplete auto-retries failed round 1 without user click",
+    "zero failed after retry: continue only unstarted",
+    "95% cap while refining",
+    "local save failure blocks publication",
+    "save retry has no model targets",
+    "publication gates 100 and real counts without reidentify",
+    "960x600 sector and card",
+    "path opt-in and wraps",
+    "keyboard switches and collapses path",
+    "960x600 all pages sorted globally",
+    "list and card share identity",
+    "720x450 sector and card",
+    "path opt-in and wraps",
+    "keyboard switches and collapses path",
+    "720x450 all pages sorted globally",
+    "list and card share identity",
+    "720x900 sector and card",
+    "path opt-in and wraps",
+    "keyboard switches and collapses path",
+    "720x900 all pages sorted globally",
+    "list and card share identity",
+    "1360x620 sector and card",
+    "path opt-in and wraps",
+    "keyboard switches and collapses path",
+    "1360x620 all pages sorted globally",
+    "list and card share identity",
+    "auto-retry chain round 1 fires without click",
+    "auto-retry chain round 2 fires without click",
+    "auto-retry exhausted -> auto abandon & publish with insufficient count",
+    "pause freezes auto-retry chain without firing round 2 or abandon",
+    "resume continues round count (round 2) without resetting",
+    "post-resume round 2 still failed -> auto abandon and publish",
+    "pause then cancel discards draft and terminates auto-retry chain",
+    "simulated restart: independent checkpoint and dated version without reidentify",
+    "resume checkpoint asks explicit confirmation before start",
+    "resume only on confirmation",
+    "zero candidates blocks confirming with notice and zero start",
+    "clear requires confirmation",
+    "clear all checkpoints",
+    "720x450 confirming bubble hits without DOM panel",
+    "720x450 confirm/pause hits",
+    "720x450 resume hits",
+    "720x900 confirming bubble hits without DOM panel",
+    "720x900 confirm/pause hits",
+    "720x900 resume hits",
+    "1360x620 confirming bubble hits without DOM panel",
+    "1360x620 confirm/pause hits",
+    "1360x620 resume hits",
+    "invalid version never shows actions or cards",
+    "all insufficient empty state and zero ai_reidentify across entire run"
+  ],
+  "geometries": [
+    {
+      "w": 960,
+      "h": 600,
+      "right": 942,
+      "bottom": 584,
+      "clearance": 53.5
+    },
+    {
+      "w": 720,
+      "h": 450,
+      "right": 707,
+      "bottom": 439,
+      "clearance": 34.35000000000002
+    },
+    {
+      "w": 720,
+      "h": 900,
+      "right": 706,
+      "bottom": 787.9375,
+      "clearance": 31.375000000000057
+    },
+    {
+      "w": 1360,
+      "h": 620,
+      "right": 1341,
+      "bottom": 603,
+      "clearance": 221.7499999999999
+    }
+  ],
+  "network": [],
+  "calls": [
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-9",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 2
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 2
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-11",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-2"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-2"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-2"
+      }
+    },
+    {
+      "cmd": "ai_abandon_failed",
+      "args": {
+        "jobId": "job-2"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 3
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 3
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-13",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-3"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-3"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-3"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-3"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-3"
+      }
+    },
+    {
+      "cmd": "ai_abandon_failed",
+      "args": {
+        "jobId": "job-3"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 4
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 4
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-15",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-4"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-4"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-4"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-4"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 4
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 5
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 5
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-18",
+        "mode": "resume"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-5"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 6
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 6
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_clear_checkpoints",
+      "args": {}
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-20",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-6"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-6"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-6"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-6"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-22",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-7"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-7"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-7"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-7"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-24",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-8"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-8"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-8"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-8"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 7
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 8
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 9
+      }
+    }
+  ],
+  "targets": [
+    [
+      "unstarted",
+      38
+    ],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    [
+      "unstarted",
+      3
+    ],
+    [],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    [
+      "unstarted",
+      38
+    ],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    [
+      "unstarted",
+      38
+    ],
+    [
+      "unstarted",
+      38
+    ],
+    [
+      "unstarted",
+      38
+    ]
+  ]
+}

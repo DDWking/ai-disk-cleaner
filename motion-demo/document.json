@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "projectType": "standard",
+  "revision": 2,
+  "settings": {
+    "width": 1280,
+    "height": 800,
+    "duration": 21,
+    "fps": 60
+  },
+  "audio": [],
+  "values": {
+    "initialHold": 0.16,
+    "sweepDuration": 2,
+    "sweepGamma": 0.74,
+    "logoScale": 1.25,
+    "backdrop": "ceramic",
+    "accentStyle": "vermilion",
+    "showCursor": true,
+    "showChapterPill": true
+  },
+  "followDefaults": [
+    "initialHold",
+    "sweepDuration",
+    "sweepGamma",
+    "logoScale",
+    "backdrop",
+    "accentStyle",
+    "showCursor",
+    "showChapterPill"
+  ],
+  "title": "motion-demo"
+}

@@ -22,6 +22,10 @@ fn known_label(title: &str, codex_git: bool) -> Option<&'static str> {
         "npm-cache" => tr!("npm 包下载缓存"),
         "go-build" => tr!("Go 编译缓存"),
         "crashpad" => tr!("应用崩溃报告"),
+        "startupcache" => tr!("浏览器启动缓存"),
+        "target" | "build" | "dist" | "obj" | "out" | "debug" | "release" => {
+            tr!("工程构建产物")
+        }
         "gpucache" | "dawncache" => tr!("GPU 图形渲染缓存"),
         "shadercache" | "dxcache" | "glcache" | "d3dscache" => tr!("着色器编译缓存"),
         "code cache" => tr!("应用代码缓存"),
@@ -36,8 +40,52 @@ fn known_label(title: &str, codex_git: bool) -> Option<&'static str> {
     })
 }
 
+/// Labels proven by path structure itself. These outrank a generic AI or
+/// local purpose (never a user's own manual label) so the list, the group
+/// header and the detail panel describe the same thing.
+fn structural_label(page: &Page, i: usize) -> Option<String> {
+    let entry = page.entries.get(i)?;
+    if !entry.is_dir {
+        return None;
+    }
+    let name = entry.name.to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "target" | "build" | "dist" | "obj" | "out" | "debug" | "release"
+    ) {
+        return Some(tr!("工程构建产物").into());
+    }
+    if name == "startupcache" {
+        return Some(tr!("浏览器启动缓存").into());
+    }
+    if name == "cache"
+        && entry
+            .path
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|p| p.eq_ignore_ascii_case("electron"))
+    {
+        return Some(tr!("Electron 下载缓存").into());
+    }
+    if name == "npm-cache"
+        && entry.path.ancestors().any(|p| {
+            p.file_name().is_some_and(|segment| {
+                let segment = segment.to_string_lossy().to_ascii_lowercase();
+                matches!(segment.as_str(), "updates" | "update" | "staging" | "stage")
+                    || segment.starts_with("stage-")
+            })
+        })
+    {
+        return Some(tr!("更新暂存中的 npm 缓存").into());
+    }
+    None
+}
+
 pub(super) fn group_label(page: &Page, id: usize) -> String {
     let group = page.result_group(id).unwrap();
+    if let Some(text) = structural_label(page, id) {
+        return text;
+    }
     if let Some(text) = &group.purpose {
         return text.clone();
     }
@@ -68,6 +116,12 @@ pub(super) fn group_label(page: &Page, id: usize) -> String {
 pub(super) fn display_text(page: &Page, i: usize) -> String {
     if let Some(app) = page.python_env_owner(i) {
         return tr!("{} 的 Python 虚拟环境", app);
+    }
+    if let Some(text) = page.manual_purpose(i) {
+        return text.to_owned();
+    }
+    if let Some(text) = structural_label(page, i) {
+        return text;
     }
     if let Some((text, _)) = page.purpose(i) {
         return text.to_owned();
@@ -102,6 +156,39 @@ pub(super) fn display_text(page: &Page, i: usize) -> String {
     }
     if !entry.complete {
         return tr!("统计不完整").into();
+    }
+    if entry.is_dir {
+        // Prefer the purpose of the largest identifiable child over a bare
+        // inventory (\"本层 N 个文件\") whenever child evidence exists.
+        let mut children: Vec<usize> = page
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.path.parent() == Some(entry.path.as_path()))
+            .map(|(i, _)| i)
+            .collect();
+        children.sort_unstable_by(|&a, &b| {
+            page.entries[b]
+                .size
+                .cmp(&page.entries[a].size)
+                .then_with(|| page.entries[a].name.cmp(&page.entries[b].name))
+        });
+        for &child in children.iter().take(4) {
+            let child_entry = &page.entries[child];
+            let label = structural_label(page, child)
+                .or_else(|| known_label(&child_entry.name, false).map(|text| text.to_owned()))
+                .or_else(|| {
+                    page.python_env_owner(child)
+                        .map(|app| tr!("{} 的 Python 虚拟环境", app))
+                })
+                .or_else(|| page.purpose(child).map(|(text, _)| text.to_owned()))
+                .or_else(|| {
+                    (child_entry.kind != Kind::Other).then(|| child_entry.kind.label().to_owned())
+                });
+            if let Some(label) = label {
+                return tr!("主要含 {} · {}", child_entry.name, label);
+            }
+        }
     }
     // The compact snapshot saturates each direct count independently at u16::MAX.
     let count = |n: u16| {
@@ -356,8 +443,9 @@ impl Browser {
 mod tests {
     use super::{Advice, Kind, Page, Update, display_text, model};
     use dashao_huo::{insight::Facts, tr};
+    use std::path::PathBuf;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn file_purpose_distinguishes_backups_from_unclassified_files() {
         for (name, label) in [
             ("config.bak", tr!("备份或旧版本 · 建议保留")),
@@ -379,7 +467,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn python_runtimes_explain_ownership_and_resist_generic_ai_labels() {
         use dashao_huo::scan::scan_indexed;
         use std::{fs, path::Path, sync::atomic::AtomicBool};
@@ -458,7 +546,42 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
+    fn largest_identifiable_child_outranks_bare_inventory() {
+        let root = PathBuf::from("D:/sample");
+        let parent = root.join("unknown");
+        let child = parent.join("__pycache__");
+        let mut page = Page::new(root.clone());
+        page.apply(Update::Listed(vec![
+            model::Entry {
+                name: "unknown".into(),
+                path: parent.clone(),
+                is_dir: true,
+                size: 500,
+                complete: true,
+                modified: None,
+                kind: Kind::Other,
+                advice: Advice::Review,
+            },
+            model::Entry {
+                name: "__pycache__".into(),
+                path: child,
+                is_dir: true,
+                size: 400,
+                complete: true,
+                modified: None,
+                kind: Kind::Dev,
+                advice: Advice::Clean,
+            },
+        ]));
+        page.apply(Update::Done);
+        assert_eq!(
+            display_text(&page, 0),
+            tr!("主要含 {} · {}", "__pycache__", tr!("Python 字节码缓存"))
+        );
+    }
+
+    #[core::prelude::v1::test]
     fn inventory_is_not_a_purpose_and_zero_bytes_need_not_mean_empty() {
         let mut page = Page::new("D:/sample".into());
         let entry = model::Entry {

@@ -140,6 +140,10 @@ impl Browser {
                                 if let Some(old) = old {
                                     browser.indexes.replace_if_current(&old, new.clone());
                                 }
+                                // The refreshed snapshot has its own
+                                // generation; findings from the previous
+                                // scan must not project from it.
+                                browser.findings.remove(&root);
                                 cx.background_executor()
                                     .spawn(async move { drop((previous, new)) })
                                     .detach();

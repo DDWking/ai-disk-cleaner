@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "id": 5,
+      "purpose": "临时记录",
+      "advice": "review",
+      "reason": "含日志和临时类型",
+      "impact": "可能缺少排查问题的记录",
+      "evidenceRefs": [
+        "types"
+      ]
+    }
+  ]
+}

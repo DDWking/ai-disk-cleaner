@@ -175,7 +175,7 @@ mod tests {
             drawer: 413.,
         }
     }
-    #[test]
+    #[core::prelude::v1::test]
     fn maximized_window_keeps_normal_bounds_but_recenters_on_a_replacement_monitor() {
         let work = Bounds {
             origin: point(px(-1440.), px(0.)),
@@ -198,7 +198,7 @@ mod tests {
         assert!(rect.top() >= work.top() + px(32.) && rect.bottom() <= work.bottom());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn invalid_state_is_ignored_and_a_new_layout_round_trips() {
         let dir = env::temp_dir().join(format!("layout-test-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();

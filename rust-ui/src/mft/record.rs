@@ -280,7 +280,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         let len = table.len() as u64;
         let scan = |mut data: &[u8]| {
-            super::super::read(&mut data, path, 1024, len, &stop, &mut None, |_| {})
+            super::super::read(&mut data, path, 1024, len, &stop, &mut None, |_, _| {})
         };
         let (index, _) = scan(&table).unwrap();
         assert_eq!(index.get(&path.join("a/子目录")).unwrap().bytes, 10);
@@ -309,7 +309,7 @@ mod tests {
                 len,
                 &stop,
                 &mut orphans,
-                |_| {}
+                |_, _| {}
             )
             .is_err(),
             "wrong parent sequence"

@@ -1,0 +1,199 @@
+<UserControl x:Class="AiDiskCleaner.Views.SingleFindingCleanupView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="{DynamicResource AppFont}"
+             Foreground="{DynamicResource Text}">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+    <Style x:Key="ActionButton" TargetType="Button">
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="MinWidth" Value="112"/>
+      <Setter Property="Padding" Value="12,4"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Background" Value="{DynamicResource BrandAccent}"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BrandAccent}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+      <Setter Property="Background" Value="{DynamicResource CardSurface}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+    </Style>
+    <Style x:Key="SectionHeading" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,14,0,6"/>
+    </Style>
+    <Style x:Key="SubtleText" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource TextDim}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+  </UserControl.Resources>
+
+  <Border Background="{DynamicResource CardSurface}"
+          BorderBrush="{DynamicResource Border}"
+          BorderThickness="1"
+          CornerRadius="4"
+          Padding="18">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <Grid Grid.Row="0" Margin="0,0,0,10">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock Text="{Binding VerdictText}" Foreground="{DynamicResource BrandAccent}"
+                     FontSize="12" FontWeight="SemiBold"/>
+          <TextBlock Text="{Binding FindingTitle}" FontSize="20" FontWeight="SemiBold"
+                     TextWrapping="Wrap" Margin="0,3,0,0"/>
+          <TextBlock Text="{Binding ScanMetadataText}" Style="{StaticResource SubtleText}" Margin="0,4,0,0"/>
+        </StackPanel>
+        <TextBlock Grid.Column="1" Text="{Binding ConfidenceText}" Style="{StaticResource SubtleText}"
+                   VerticalAlignment="Top" Margin="12,2,0,0"/>
+      </Grid>
+
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Border Background="{DynamicResource BrandAccentSoft}" BorderBrush="{DynamicResource Border}"
+                  BorderThickness="1" CornerRadius="4" Padding="12">
+            <StackPanel>
+              <TextBlock Text="AI 判断" FontWeight="SemiBold"/>
+              <TextBlock Text="{Binding FindingWhy}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+              <TextBlock Text="{Binding FindingRisk}" Style="{StaticResource SubtleText}" Margin="0,6,0,0"/>
+            </StackPanel>
+          </Border>
+
+          <TextBlock Text="清理对象" Style="{StaticResource SectionHeading}"/>
+          <TextBlock Text="{Binding FolderPath}" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFont}"
+                     ToolTip="{Binding FolderPath}"/>
+          <WrapPanel Margin="0,6,0,0">
+            <TextBlock Text="扫描目录占用：" Style="{StaticResource SubtleText}"/>
+            <TextBlock Text="{Binding FolderSizeText}" FontSize="12" Margin="2,0,14,0"/>
+            <TextBlock Text="AI 估算可回收：" Style="{StaticResource SubtleText}"/>
+            <TextBlock Text="{Binding EstimatedReclaimableText}" FontSize="12"/>
+          </WrapPanel>
+
+          <TextBlock Text="扫描到的真实文件证据" Style="{StaticResource SectionHeading}"/>
+          <TextBlock Text="{Binding EvidenceNote}" Style="{StaticResource SubtleText}"/>
+          <DataGrid ItemsSource="{Binding EvidenceFiles}" AutoGenerateColumns="False" IsReadOnly="True"
+                    CanUserAddRows="False" CanUserDeleteRows="False" CanUserReorderColumns="False"
+                    CanUserResizeRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                    Background="{DynamicResource CardSurface}" BorderBrush="{DynamicResource Border}"
+                    BorderThickness="1" MaxHeight="280" Margin="0,6,0,0">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="文件名" Binding="{Binding Name}" Width="150"/>
+              <DataGridTemplateColumn Header="真实路径" Width="*">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding FullPath}" TextWrapping="Wrap" ToolTip="{Binding FullPath}" Margin="3,2"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" Width="84"/>
+              <DataGridTextColumn Header="修改时间" Binding="{Binding ModifiedText}" Width="132"/>
+            </DataGrid.Columns>
+          </DataGrid>
+          <TextBlock Text="部分内容未纳入文件预览；清理范围仍以预检中列出的完整目录路径为准。"
+                     Style="{StaticResource SubtleText}" Margin="0,5,0,0"
+                     Visibility="{Binding EvidenceTruncated, Converter={StaticResource BoolToVisibility}}"/>
+          <TextBlock Text="本次扫描树中没有可显示的文件条目。"
+                     Style="{StaticResource SubtleText}" Margin="0,5,0,0"
+                     Visibility="{Binding HasNoEvidenceFiles, Converter={StaticResource BoolToVisibility}}"/>
+
+          <TextBlock Text="AI 引用依据" Style="{StaticResource SectionHeading}"
+                     Visibility="{Binding HasCitations, Converter={StaticResource BoolToVisibility}}"/>
+          <ItemsControl ItemsSource="{Binding Citations}"
+                        Visibility="{Binding HasCitations, Converter={StaticResource BoolToVisibility}}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <DockPanel Margin="0,2">
+                  <TextBlock Text="{Binding Reference}" Foreground="{DynamicResource TextDim}"
+                             FontFamily="{DynamicResource MonoFont}" FontSize="11" Margin="0,0,8,0"/>
+                  <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="12"/>
+                </DockPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </ScrollViewer>
+
+      <StackPanel Grid.Row="2" Margin="0,12,0,0">
+        <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource BrandAccent}"
+                   TextWrapping="Wrap" Margin="0,0,0,6"/>
+
+        <StackPanel Visibility="{Binding IsDetails, Converter={StaticResource BoolToVisibility}}">
+          <TextBlock Text="查看证据不会选择或删除文件。开始清理后会重新检查上方这个目录，再由你作最终确认。"
+                     Style="{StaticResource SubtleText}" Margin="0,0,0,8"/>
+          <Button Content="检查并准备清理" Style="{StaticResource ActionButton}"
+                  IsEnabled="{Binding CanPrepareCleanup}" Click="PrepareCleanup_Click"/>
+          <TextBlock Text="该发现被 AI 标为建议保留，不能从此处清理。"
+                     Style="{StaticResource SubtleText}" Margin="0,6,0,0"
+                     Visibility="{Binding IsKeepFinding, Converter={StaticResource BoolToVisibility}}"/>
+        </StackPanel>
+
+        <StackPanel Visibility="{Binding IsConfirmation, Converter={StaticResource BoolToVisibility}}">
+          <TextBlock Text="最终确认" FontWeight="SemiBold" Margin="0,0,0,4"/>
+          <TextBlock Text="{Binding FolderPath}" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFont}"/>
+          <TextBlock Text="{Binding ConfirmationEstimateText}" Style="{StaticResource SubtleText}" Margin="0,4,0,2"/>
+          <TextBlock Text="{Binding PlanNote}" Style="{StaticResource SubtleText}" Margin="0,0,0,4"/>
+          <ItemsControl ItemsSource="{Binding Plan.Preflight.Items}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Margin="0,3">
+                  <TextBlock Text="{Binding Path}" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFont}" FontSize="11"/>
+                  <TextBlock Text="{Binding Reason}" Style="{StaticResource SubtleText}"/>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <CheckBox Content="我明确同意继续处理敏感位置中的此目录"
+                    IsChecked="{Binding AllowSensitive, Mode=TwoWay}"
+                    Visibility="{Binding HasSensitiveItems, Converter={StaticResource BoolToVisibility}}"
+                    Margin="0,8,0,8"/>
+          <TextBlock Text="{Binding ReminderText}" TextWrapping="Wrap" FontSize="12"
+                     Background="{DynamicResource HoverBg}" Padding="8" Margin="0,4,0,8"/>
+          <StackPanel Orientation="Horizontal">
+            <Button Content="确认并移入回收站" Style="{StaticResource ActionButton}"
+                    IsEnabled="{Binding CanConfirmCleanup}" Click="ConfirmCleanup_Click"/>
+            <Button Content="返回详情" Style="{StaticResource QuietButton}" Click="ReturnToDetails_Click"/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Visibility="{Binding IsExecuting, Converter={StaticResource BoolToVisibility}}">
+          <TextBlock Text="{Binding ProgressText}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+          <ProgressBar Minimum="0" Maximum="100" IsIndeterminate="True" Height="5"
+                       Foreground="{DynamicResource BrandAccent}"/>
+        </StackPanel>
+
+        <StackPanel Visibility="{Binding IsComplete, Converter={StaticResource BoolToVisibility}}">
+          <TextBlock Text="处理结果" FontWeight="SemiBold" Margin="0,0,0,4"/>
+          <TextBlock Text="{Binding ResultSummary}" TextWrapping="Wrap"/>
+          <ItemsControl ItemsSource="{Binding Results}" Margin="0,5,0,0">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Margin="0,3">
+                  <TextBlock Text="{Binding Path}" TextWrapping="Wrap" FontFamily="{DynamicResource MonoFont}" FontSize="11"/>
+                  <TextBlock Text="{Binding OutcomeText}" FontWeight="SemiBold" FontSize="12"/>
+                  <TextBlock Text="{Binding Message}" Style="{StaticResource SubtleText}"/>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Content="返回发现详情" Style="{StaticResource QuietButton}" HorizontalAlignment="Left"
+                  Margin="0,8,0,0" Click="ReturnToDetails_Click"/>
+        </StackPanel>
+      </StackPanel>
+    </Grid>
+  </Border>
+</UserControl>

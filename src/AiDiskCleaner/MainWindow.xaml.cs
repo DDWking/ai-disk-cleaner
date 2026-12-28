@@ -270,8 +270,8 @@ public partial class MainWindow : Window
         Resources["DetailGroupExpanded"] = _detailGroupsExpanded;
         ThemeService.Apply(App.Settings.Theme);
         ApplyUi();
-        // 默认进「清理中心」：主工作区是清理，文件夹整理退到辅助入口
-        ShowRightTab(RightTab.Clean);
+        // 默认进空间概览：扫描仍在启动阶段自动开始，主工作区先给出真实容量和发现摘要。
+        ShowShellView(ShellView.Overview);
         // 用户之前手动纠正过的用途：跨重启仍然有效，且优先于本地/AI 结论
         try { _folderPurpose.LoadCorrections(); } catch (Exception ex) { AppLog.Record("Purpose", ex, "load corrections"); }
         RebuildOrganize();
@@ -386,6 +386,20 @@ public partial class MainWindow : Window
 
         ApplyOrganizeUi();
         RefreshCleanUi();
+        RefreshShellOverview();
+        RefreshShellHistory();
+        if (ShellFindingsPane?.Visibility == Visibility.Visible)
+        {
+            if (ShellFindingDetailView?.Visibility == Visibility.Visible)
+                ApplyShellFindingsHeader();
+            else
+                RefreshShellFindingsList();
+        }
+        MarkShellNav(ShellOverviewBtn, _shellView == ShellView.Overview);
+        MarkShellNav(ShellDiscoverBtn, _shellView == ShellView.Discoveries);
+        MarkShellNav(ShellDuplicatesBtn, _shellView == ShellView.Duplicates);
+        MarkShellNav(ShellHistoryBtn, _shellView == ShellView.History);
+        MarkShellNav(ShellSettingsBtn, false);
         DialogClose.Content = Loc.Close;
         ConfirmYesBtn.Content = Loc.Yes;
         ConfirmNoBtn.Content = Loc.No;
@@ -608,6 +622,12 @@ public partial class MainWindow : Window
         _scanUsedFallback = false;
         _scanFallbackReason = "";
         string activeScanDrive = DriveBox.SelectedItem.ToString()!;
+        var disk = activeScanDrive.TrimEnd('\\');
+        var scanFeedback = Feedback.Stopped;
+        if (_launching) LaunchStage.Text = Loc.IsEn ? $"Scanning {disk}" : $"正在扫描 {disk}";
+        else ShowFeedback(silentRefresh
+            ? (Loc.IsEn ? $"Refreshing {disk}" : $"正在更新 {disk}")
+            : (Loc.IsEn ? $"Scanning {disk}" : $"正在扫描 {disk}"));
         if (!silentRefresh)
         {
             _organizeSkipped = 0;
@@ -626,6 +646,7 @@ public partial class MainWindow : Window
             CleanSummarySub.Text = "";
             ShowCleanState(CleanStateKind.Scanning);
             UpdateSelectionUi();
+            OnShellScanReset();
             ShowOrganizeState(OrganizeStateKind.None);
             if (!_launching) ShowScanProgress(0, 0, "");
         }
@@ -664,7 +685,7 @@ public partial class MainWindow : Window
             if (myGeneration != _scanGeneration || ct.IsCancellationRequested || !_scanning) return;
             if (_launching)
             {
-                string disk = activeScanDrive.TrimEnd('\\');
+                if (_launchIndex != 0) return;
                 LaunchStage.Text = Loc.IsEn ? $"Scanning {disk}" : $"正在扫描 {disk}";
                 LaunchCount.Text = Loc.IsEn ? $"{p.FileCount:N0} files" : $"{p.FileCount:N0} 个文件";
                 LaunchProgress.IsIndeterminate = p.Percent < 0;
@@ -730,6 +751,7 @@ public partial class MainWindow : Window
             _scanQuality = outcome.Quality;
             if (_launching)
             {
+                ShowLaunchStep(1);
                 LaunchStage.Text = Loc.IsEn ? "Preparing folders…" : "正在整理目录…";
                 LaunchCount.Text = Loc.IsEn ? $"{outcome.Root.FileCount:N0} files" : $"{outcome.Root.FileCount:N0} 个文件";
                 LaunchProgress.IsIndeterminate = false;
@@ -750,6 +772,14 @@ public partial class MainWindow : Window
             }
 
             if (myGeneration != _scanGeneration || ct.IsCancellationRequested || !ReferenceEquals(_root, outcome.Root)) return;
+            if (_launching)
+            {
+                ShowLaunchStep(2);
+                LaunchStage.Text = Loc.IsEn ? "Building file list…" : "正在生成列表…";
+                LaunchProgress.Value = 98;
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+                if (myGeneration != _scanGeneration || ct.IsCancellationRequested) return;
+            }
             if (silentRefresh && scrollPos > 0)
                 FindScrollViewer(OrganizeGrid)?.ScrollToVerticalOffset(scrollPos);
 
@@ -757,6 +787,9 @@ public partial class MainWindow : Window
             SaveActiveDriveToCache();
             SetTopScanBeam(false);
             await FinishScanAsync(outcome.Root, ct);
+            if (myGeneration != _scanGeneration || ct.IsCancellationRequested) return;
+            scanFeedback = Feedback.Success;
+            if (_launching) _launchReady = true;
             scanOp.Done(outcome.UsedFallback ? "recursive" : "mft", outcome.Root.FileCount);
         }
         catch (OperationCanceledException)
@@ -774,6 +807,7 @@ public partial class MainWindow : Window
             if (myGeneration != _scanGeneration) return;
             SetTopScanBeam(false);
             HideCleanProgress();
+            scanFeedback = Feedback.Failed;
             string userMsg = AppLog.Record("Scan", ex, "scan failed");
             if (!silentRefresh)
             {
@@ -788,6 +822,17 @@ public partial class MainWindow : Window
             if (myGeneration == _scanGeneration)
             {
                 _scanning = false;
+                if (!_launching)
+                {
+                    var text = scanFeedback switch
+                    {
+                        Feedback.Success when silentRefresh => Loc.IsEn ? $"{disk} refreshed" : $"{disk} 已更新",
+                        Feedback.Success => Loc.IsEn ? $"{disk} scanned" : $"{disk} 扫描完成",
+                        Feedback.Failed => Loc.ScanFailed,
+                        _ => Loc.IsEn ? "Scan stopped" : "已停止扫描"
+                    };
+                    ShowFeedback(text, scanFeedback);
+                }
                 UpdateAiReportButton();
                 UpdateStopButton();
                 ScanProgressPanel.Visibility = Visibility.Collapsed;
@@ -822,15 +867,13 @@ public partial class MainWindow : Window
         RefreshScanStamp();
         ShowScanQuality();
         SetStatus(_scanUsedFallback ? Loc.ScanDoneFallback : Loc.ScanDone);
+        RefreshShellOverview();
         perf.Flush();
 
-        if (CleanPane != null && CleanPane.Visibility != Visibility.Visible)
-        {
-            RefreshAiLamp();
-            _ = SaveSnapshotAsync(root);
-            return;
-        }
-
+        // The shell may be showing the overview while the scan completes. The
+        // analysis pipeline still runs so AI discoveries are ready when the
+        // user opens that section; it only paints the clean page when visible.
+        RefreshAiLamp();
         _ = RunCleanPipelineAsync(root);
     }
 
@@ -972,6 +1015,7 @@ public partial class MainWindow : Window
             report.Duplicates.Clear();
             report.Duplicates.AddRange(outcome.Items);
             report.DupGroupCount = outcome.Result.Groups.Count;
+            _duplicateOutcome = outcome;
             // 检测没跑完就不能在摘要里说「检测已完成」；已算出的部分照常显示
             _dupIncomplete = outcome.Result.Complete ? 0 : Math.Max(1, outcome.Items.Count);
             if (_dupIncomplete > 0)
@@ -979,6 +1023,7 @@ public partial class MainWindow : Window
 
             perf.Mark("duplicates", outcome.Elapsed.TotalMilliseconds, outcome.Result.Groups.Count);
             await RebuildLayersAsync(root, perf, "after-duplicates");
+            OnShellDuplicatesCaptured();
 
             int groupCount = outcome.Result.Groups.Count;
             var stats = outcome.Result.Stats;
@@ -1111,6 +1156,7 @@ public partial class MainWindow : Window
         _driveInfoMemo.TryGetValue(NormalizeDriveKey(name), out var info);
         _volumeUsed = Math.Max(0, info.Total - info.Free);
         RefreshDriveCards();
+        RefreshShellOverview();
     }
 
     private void MinButton_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -1493,10 +1539,17 @@ public partial class MainWindow : Window
         HighlightThemeButtons();
         UpdateSettingsTabVisuals();
         UpdatePresetPillsVisuals();
-        ShowRightTab(_rightTab);
+        if (OrganizePane?.Visibility == Visibility.Visible) ShowRightTab(_rightTab);
         UpdateColorFilterButtons();
         RefreshDriveCards();
         UpdateVolumeInfo();
+        RefreshShellOverview();
+        RefreshShellHistory();
+        MarkShellNav(ShellOverviewBtn, _shellView == ShellView.Overview);
+        MarkShellNav(ShellDiscoverBtn, _shellView == ShellView.Discoveries);
+        MarkShellNav(ShellDuplicatesBtn, _shellView == ShellView.Duplicates);
+        MarkShellNav(ShellHistoryBtn, _shellView == ShellView.History);
+        MarkShellNav(ShellSettingsBtn, false);
         UpdateAiLamp();
         UpdateAiActiveStrip();
         if (ScanDetailsBody?.Visibility == Visibility.Visible)
@@ -2520,14 +2573,31 @@ public partial class MainWindow : Window
     private void ShowRightTab(RightTab tab)
     {
         _rightTab = tab;
+        bool clean = tab == RightTab.Clean;
         if (CleanPane != null)
-            CleanPane.Visibility = Visibility.Collapsed;
+            CleanPane.Visibility = clean ? Visibility.Visible : Visibility.Collapsed;
         if (OrganizePane != null)
-            OrganizePane.Visibility = Visibility.Visible;
+            OrganizePane.Visibility = clean ? Visibility.Collapsed : Visibility.Visible;
+        if (ShellOverviewPane != null)
+            ShellOverviewPane.Visibility = Visibility.Collapsed;
+        if (ShellHistoryPane != null)
+            ShellHistoryPane.Visibility = Visibility.Collapsed;
+        if (ShellFindingsPane != null)
+            ShellFindingsPane.Visibility = Visibility.Collapsed;
+        if (ShellDuplicatesPane != null)
+            ShellDuplicatesPane.Visibility = Visibility.Collapsed;
+        // The folder-selection footer belongs to the organize workspace; the
+        // shell's findings views carry their own selection-only action bar.
+        if (FolderDeleteBarCard != null)
+            FolderDeleteBarCard.Visibility = clean ? Visibility.Collapsed : Visibility.Visible;
+        if (FilterScroll != null)
+            FilterScroll.Visibility = (_shellView == ShellView.Discoveries || !clean)
+                ? Visibility.Visible : Visibility.Collapsed;
         MarkTab(TabOrganizeBtn, false);
-        MarkTab(TabCleanBtn, true);
+        MarkTab(TabCleanBtn, clean);
+        MarkTab(TabOrganizeBtn, !clean);
         if (TabCleanIndicator != null)
-            TabCleanIndicator.Visibility = Visibility.Visible;
+            TabCleanIndicator.Visibility = clean ? Visibility.Visible : Visibility.Collapsed;
         UpdateScanStateLine();
     }
 
@@ -2577,7 +2647,7 @@ public partial class MainWindow : Window
             CleanSummarySub.Text = "";
             ShowCleanState(CleanStateKind.None);
             UpdateSelectionUi();
-            ShowRightTab(_rightTab);
+            UpdateScanStateLine();
             return;
         }
         // 报告有内容但分层还没建（异常兜底）：同步建一次，保证界面不空
@@ -2588,7 +2658,7 @@ public partial class MainWindow : Window
             ShowPurposePage(restoreScroll: false);
         }
         UpdateSelectionUi();
-        ShowRightTab(_rightTab);
+        UpdateScanStateLine();
     }
 
     private void ClearCleanLayers()
@@ -2653,6 +2723,7 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(_root, root) || myGeneration != _layerGeneration) return;
 
         _layered = layered;
+        RefreshShellOverview();
         // 文件夹整理：**每次扫描只建一次**，而且建在扫描代次落定之后，
         // 这样对象标识里的代次与本次扫描一致（旧请求就不可能串到新列表里）。
         if (_organizeBuiltForScan != _scanGeneration) RebuildOrganize();
@@ -2727,11 +2798,12 @@ public partial class MainWindow : Window
     private void ShowPurposePage(bool restoreScroll)
     {
         _onPreflightPage = false;
-        PurposeSections.ItemsSource = _sections;
+        var visibleSections = VisiblePurposeSections();
+        PurposeSections.ItemsSource = visibleSections;
         PurposePage.Visibility = Visibility.Visible;
         if (PreflightPage != null) PreflightPage.Visibility = Visibility.Collapsed;
         UpdatePageHeader();
-        ScheduleRowContainerAudit(PurposeSections, _sections.Sum(s => s.RowCount), "purpose-home");
+        ScheduleRowContainerAudit(PurposeSections, visibleSections.Sum(s => s.RowCount), "purpose-home");
         if (restoreScroll)
             Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -4114,6 +4186,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (InShellFindingsView)
+        {
+            ApplyShellFindingsHeader();
+            return;
+        }
+
         // 首页：导航项已经写着「清理中心」，标题不再重复一遍（§二）。
         // 第二行给出这一页的候选规模 —— 用「候选空间」而不是「预计处理」，
         // 因为用户还没选任何东西。
@@ -4465,6 +4543,7 @@ public partial class MainWindow : Window
     {
         // 保留逐项结果供「查看结果」再打开（部分失败要能保留失败项与原因）
         _lastResultText = string.Join(Environment.NewLine, DeletionCoordinator.Summarize(batch));
+        OnShellCleanupCompleted();
         SetStatus(Loc.DeleteResultHead(batch.Recycled, FileEntry.FormatSize(batch.FreedBytes), batch.Total));
         if (single && batch.Total == 1 && batch.Recycled == 1)
         {

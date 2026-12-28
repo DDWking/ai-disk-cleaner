@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN" data-surface="transparent">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- 静态浏览器 / 本地 HTTP 打开时的基础 CSP；Tauri 运行时以 src-tauri/tauri.conf.json 的 app.security.csp 为准 -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'"
+    />
+    <title>大扫货</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-bridge="init" data-drive-source="demo" data-tauri="0" data-surface="transparent" data-startup-stage="home">
+    <!-- 无边框自定义标题栏（仅 Tauri 首页模式显示，启动透明期与展开中隐藏；透明融入陶瓷底色，右侧极简墨色窗口控制按钮） -->
+    <header id="titlebar" class="titlebar" aria-label="窗口控制">
+      <div id="titlebar-drag" class="titlebar-drag" data-tauri-drag-region></div>
+      <div class="titlebar-controls">
+        <button id="btn-win-min" class="win-btn" type="button" title="最小化" aria-label="最小化">
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <line x1="1" y1="5.5" x2="9" y2="5.5" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="btn-win-max" class="win-btn" type="button" title="最大化" aria-label="最大化" data-maximized="0">
+          <svg class="icon-max" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="7" height="7" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.1" />
+          </svg>
+          <svg class="icon-restore" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M3 3V1.6C3 1.3 3.3 1 3.6 1H8.4C8.7 1 9 1.3 9 1.6V6.4C9 6.7 8.7 7 8.4 7H7" fill="none" stroke="currentColor" stroke-width="1.05" />
+            <rect x="1.2" y="3.2" width="5.6" height="5.6" rx="0.7" fill="none" stroke="currentColor" stroke-width="1.05" />
+          </svg>
+        </button>
+        <button id="btn-win-close" class="win-btn win-btn-close" type="button" title="关闭" aria-label="关闭">
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <line x1="1.8" y1="1.8" x2="8.2" y2="8.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+            <line x1="8.2" y1="1.8" x2="1.8" y2="8.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="viewport" class="viewport">
+      <canvas id="stage" width="960" height="600" aria-label="大扫货空间概览"></canvas>
+      <div id="stage-box" class="stage-box">
+        <!-- 原生 HTML 配置栏输入覆盖层（模型=text、密钥=password），随舞台缩放与 morph 外壳同步定位/透明度/裁切 -->
+        <div id="ai-config-overlay" class="ai-config-overlay" hidden>
+          <div id="ai-config-clip" class="ai-config-clip">
+            <input
+              id="ai-model-input"
+              class="ai-config-input"
+              type="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="80"
+              placeholder="模型名称"
+              aria-label="模型名称"
+            />
+            <input
+              id="ai-key-input"
+              class="ai-config-input"
+              type="password"
+              autocomplete="new-password"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="256"
+              placeholder="API 密钥"
+              aria-label="API 密钥"
+            />
+          </div>
+        </div>
+        <!-- 设置页原生 HTML 输入覆盖层（模型=text、密钥=password、API 地址=text），随设置页展开动画与舞台缩放同步定位/透明度/裁切 -->
+        <div id="settings-input-overlay" class="settings-input-overlay" hidden>
+          <div id="settings-input-clip" class="settings-input-clip">
+            <input
+              id="settings-model-input"
+              class="ai-config-input settings-input"
+              type="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="120"
+              placeholder="例如 deepseek-chat / gemini-2.5-pro"
+              aria-label="模型名称"
+            />
+            <input
+              id="settings-key-input"
+              class="ai-config-input settings-input"
+              type="password"
+              autocomplete="new-password"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="256"
+              placeholder="粘贴或输入 API Key（仅存本机）"
+              aria-label="API Key"
+            />
+            <input
+              id="settings-url-input"
+              class="ai-config-input settings-input"
+              type="text"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="260"
+              placeholder="https://api.example.com/v1"
+              aria-label="API 地址"
+            />
+          </div>
+        </div>
+        <div id="ai-notice" role="status" hidden></div>
+        <section id="ai-result" aria-labelledby="ai-result-title" hidden></section>
+        <div id="ai-control" class="scan-stop-bar" hidden></div>
+        <!-- 真实扫描底部固定停止胶囊（HTML 覆盖层，对齐 demo L.fixedAction 底部胶囊几何与视觉，真实可点） -->
+        <div id="scan-stop-bar" class="scan-stop-bar" hidden aria-live="polite">
+          <span class="scan-stop-dot" aria-hidden="true"></span>
+          <span id="scan-stop-status" class="scan-stop-status">扫描中</span>
+          <button id="btn-scan-stop" class="scan-stop-btn" type="button">
+            <span class="scan-stop-icon" aria-hidden="true"></span>
+            <span>停止</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

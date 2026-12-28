@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-plan"
+description = "Enables the ai_plan command without any pre-configured scope."
+commands.allow = ["ai_plan"]
+
+[[permission]]
+identifier = "deny-ai-plan"
+description = "Denies the ai_plan command without any pre-configured scope."
+commands.deny = ["ai_plan"]

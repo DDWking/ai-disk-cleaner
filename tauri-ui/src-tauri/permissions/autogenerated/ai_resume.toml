@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-resume"
+description = "Enables the ai_resume command without any pre-configured scope."
+commands.allow = ["ai_resume"]
+
+[[permission]]
+identifier = "deny-ai-resume"
+description = "Denies the ai_resume command without any pre-configured scope."
+commands.deny = ["ai_resume"]

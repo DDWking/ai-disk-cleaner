@@ -1,0 +1,4 @@
+# 构建 tauri-ui 时跳过 dashao-huo 依赖的 winres 编译（双保险，配合 rust-ui/build.rs 的 CARGO_PRIMARY_PACKAGE 门控），
+# 避免与 tauri-build 生成的 VERSION 资源发生 CVT1100 冲突；不影响 rust-ui/ 自身构建。
+[env]
+DASHAOHUO_SKIP_WINRES = "1"

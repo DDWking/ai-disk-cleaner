@@ -1,0 +1,583 @@
+{
+  "phase": "before",
+  "baseUrl": "http://127.0.0.1:56870",
+  "sizes": [
+    {
+      "key": "default-960x600",
+      "label": "960x600 (默认)",
+      "w": 960,
+      "h": 600,
+      "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-default-960x600.png",
+      "vpW": 960,
+      "vpH": 600,
+      "canvasCss": {
+        "w": 960,
+        "h": 600,
+        "left": 0,
+        "top": 0
+      },
+      "canvasBuf": {
+        "w": 960,
+        "h": 600
+      },
+      "stageMetrics": {
+        "viewScale": 0.75,
+        "stageX": 0,
+        "stageY": 0,
+        "stageW": 960,
+        "stageH": 600,
+        "headerTopY": null,
+        "headerLeftDx": null,
+        "headerRightDx": null,
+        "headerTopDy": null
+      },
+      "topBlankPx": 27,
+      "topBlankPct": 4.5,
+      "brandTopPx": 30,
+      "brandLeftPx": 32,
+      "navTopPx": 27,
+      "navRightMarginPx": 7,
+      "ringCenterScreen": {
+        "x": 480,
+        "y": 300
+      },
+      "ringCenterOffset": {
+        "dx": 0,
+        "dy": 0,
+        "dyPct": 0
+      },
+      "pixelRingCenter": {
+        "x": 479,
+        "y": 286.5
+      },
+      "pixelRingBBox": {
+        "minX": 318,
+        "maxX": 640,
+        "minY": 107,
+        "maxY": 466
+      },
+      "edgeMaxDeltas": {
+        "top": 0,
+        "bottom": 0,
+        "left": 0,
+        "right": 0
+      }
+    },
+    {
+      "key": "tall-960x900",
+      "label": "960x900 (竖长)",
+      "w": 960,
+      "h": 900,
+      "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-tall-960x900.png",
+      "vpW": 960,
+      "vpH": 900,
+      "canvasCss": {
+        "w": 960,
+        "h": 900,
+        "left": 0,
+        "top": 0
+      },
+      "canvasBuf": {
+        "w": 960,
+        "h": 900
+      },
+      "stageMetrics": {
+        "viewScale": 0.75,
+        "stageX": 0,
+        "stageY": 150,
+        "stageW": 960,
+        "stageH": 600,
+        "headerTopY": null,
+        "headerLeftDx": null,
+        "headerRightDx": null,
+        "headerTopDy": null
+      },
+      "topBlankPx": 177,
+      "topBlankPct": 19.67,
+      "brandTopPx": 180,
+      "brandLeftPx": 32,
+      "navTopPx": 177,
+      "navRightMarginPx": 7,
+      "ringCenterScreen": {
+        "x": 480,
+        "y": 450
+      },
+      "ringCenterOffset": {
+        "dx": 0,
+        "dy": 0,
+        "dyPct": 0
+      },
+      "pixelRingCenter": {
+        "x": 479,
+        "y": 436.5
+      },
+      "pixelRingBBox": {
+        "minX": 318,
+        "maxX": 640,
+        "minY": 257,
+        "maxY": 616
+      },
+      "edgeMaxDeltas": {
+        "top": 0,
+        "bottom": 0,
+        "left": 0,
+        "right": 0
+      }
+    },
+    {
+      "key": "narrow-tall-720x900",
+      "label": "720x900 (极端瘦长)",
+      "w": 720,
+      "h": 900,
+      "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-narrow-tall-720x900.png",
+      "vpW": 720,
+      "vpH": 900,
+      "canvasCss": {
+        "w": 720,
+        "h": 900,
+        "left": 0,
+        "top": 0
+      },
+      "canvasBuf": {
+        "w": 720,
+        "h": 900
+      },
+      "stageMetrics": {
+        "viewScale": 0.5625,
+        "stageX": 0,
+        "stageY": 225,
+        "stageW": 720,
+        "stageH": 450,
+        "headerTopY": null,
+        "headerLeftDx": null,
+        "headerRightDx": null,
+        "headerTopDy": null
+      },
+      "topBlankPx": 246,
+      "topBlankPct": 27.33,
+      "brandTopPx": 248,
+      "brandLeftPx": 24,
+      "navTopPx": 246,
+      "navRightMarginPx": 5,
+      "ringCenterScreen": {
+        "x": 360,
+        "y": 450
+      },
+      "ringCenterOffset": {
+        "dx": 0,
+        "dy": 0,
+        "dyPct": 0
+      },
+      "pixelRingCenter": {
+        "x": 359,
+        "y": 439.5
+      },
+      "pixelRingBBox": {
+        "minX": 238,
+        "maxX": 480,
+        "minY": 305,
+        "maxY": 574
+      },
+      "edgeMaxDeltas": {
+        "top": 0,
+        "bottom": 0,
+        "left": 0,
+        "right": 0
+      }
+    },
+    {
+      "key": "wide-1360x620",
+      "label": "1360x620 (宽扁)",
+      "w": 1360,
+      "h": 620,
+      "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-wide-1360x620.png",
+      "vpW": 1360,
+      "vpH": 620,
+      "canvasCss": {
+        "w": 1360,
+        "h": 620,
+        "left": 0,
+        "top": 0
+      },
+      "canvasBuf": {
+        "w": 1360,
+        "h": 620
+      },
+      "stageMetrics": {
+        "viewScale": 0.775,
+        "stageX": 184,
+        "stageY": 0,
+        "stageW": 992,
+        "stageH": 620,
+        "headerTopY": null,
+        "headerLeftDx": null,
+        "headerRightDx": null,
+        "headerTopDy": null
+      },
+      "topBlankPx": 28,
+      "topBlankPct": 4.52,
+      "brandTopPx": 31,
+      "brandLeftPx": 217,
+      "navTopPx": 28,
+      "navRightMarginPx": 191,
+      "ringCenterScreen": {
+        "x": 680,
+        "y": 310
+      },
+      "ringCenterOffset": {
+        "dx": 0,
+        "dy": 0,
+        "dyPct": 0
+      },
+      "pixelRingCenter": {
+        "x": 678.5,
+        "y": 296
+      },
+      "pixelRingBBox": {
+        "minX": 512,
+        "maxX": 845,
+        "minY": 111,
+        "maxY": 481
+      },
+      "edgeMaxDeltas": {
+        "top": 0,
+        "bottom": 0,
+        "left": 0,
+        "right": 0
+      }
+    },
+    {
+      "key": "min-720x450",
+      "label": "720x450 (最小)",
+      "w": 720,
+      "h": 450,
+      "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-min-720x450.png",
+      "vpW": 720,
+      "vpH": 450,
+      "canvasCss": {
+        "w": 720,
+        "h": 450,
+        "left": 0,
+        "top": 0
+      },
+      "canvasBuf": {
+        "w": 720,
+        "h": 450
+      },
+      "stageMetrics": {
+        "viewScale": 0.5537,
+        "stageX": 5.6,
+        "stageY": 7,
+        "stageW": 708.8,
+        "stageH": 443,
+        "headerTopY": null,
+        "headerLeftDx": null,
+        "headerRightDx": null,
+        "headerTopDy": null
+      },
+      "topBlankPx": 28,
+      "topBlankPct": 6.22,
+      "brandTopPx": 29,
+      "brandLeftPx": 29,
+      "navTopPx": 28,
+      "navRightMarginPx": 11,
+      "ringCenterScreen": {
+        "x": 360,
+        "y": 228.5
+      },
+      "ringCenterOffset": {
+        "dx": 0,
+        "dy": 3.5,
+        "dyPct": 0.78
+      },
+      "pixelRingCenter": {
+        "x": 359,
+        "y": 218.5
+      },
+      "pixelRingBBox": {
+        "minX": 240,
+        "maxX": 478,
+        "minY": 86,
+        "maxY": 351
+      },
+      "edgeMaxDeltas": {
+        "top": 0,
+        "bottom": 0,
+        "left": 0,
+        "right": 0
+      }
+    }
+  ],
+  "dragSequence": [
+    {
+      "targetW": 960,
+      "targetH": 600,
+      "innerW": 960,
+      "innerH": 600,
+      "canvasW": 960,
+      "canvasH": 600,
+      "cssW": 960,
+      "cssH": 600,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 960,
+      "vpH": 600
+    },
+    {
+      "targetW": 960,
+      "targetH": 660,
+      "innerW": 960,
+      "innerH": 660,
+      "canvasW": 960,
+      "canvasH": 660,
+      "cssW": 960,
+      "cssH": 660,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 960,
+      "vpH": 660
+    },
+    {
+      "targetW": 960,
+      "targetH": 740,
+      "innerW": 960,
+      "innerH": 740,
+      "canvasW": 960,
+      "canvasH": 740,
+      "cssW": 960,
+      "cssH": 740,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 960,
+      "vpH": 740
+    },
+    {
+      "targetW": 960,
+      "targetH": 820,
+      "innerW": 960,
+      "innerH": 820,
+      "canvasW": 960,
+      "canvasH": 820,
+      "cssW": 960,
+      "cssH": 820,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 960,
+      "vpH": 820
+    },
+    {
+      "targetW": 960,
+      "targetH": 900,
+      "innerW": 960,
+      "innerH": 900,
+      "canvasW": 960,
+      "canvasH": 900,
+      "cssW": 960,
+      "cssH": 900,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 960,
+      "vpH": 900
+    },
+    {
+      "targetW": 860,
+      "targetH": 900,
+      "innerW": 860,
+      "innerH": 900,
+      "canvasW": 860,
+      "canvasH": 900,
+      "cssW": 860,
+      "cssH": 900,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 860,
+      "vpH": 900
+    },
+    {
+      "targetW": 720,
+      "targetH": 900,
+      "innerW": 720,
+      "innerH": 900,
+      "canvasW": 720,
+      "canvasH": 900,
+      "cssW": 720,
+      "cssH": 900,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 720,
+      "vpH": 900
+    },
+    {
+      "targetW": 900,
+      "targetH": 720,
+      "innerW": 900,
+      "innerH": 720,
+      "canvasW": 900,
+      "canvasH": 720,
+      "cssW": 900,
+      "cssH": 720,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 900,
+      "vpH": 720
+    },
+    {
+      "targetW": 1160,
+      "targetH": 660,
+      "innerW": 1160,
+      "innerH": 660,
+      "canvasW": 1160,
+      "canvasH": 660,
+      "cssW": 1160,
+      "cssH": 660,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 1160,
+      "vpH": 660
+    },
+    {
+      "targetW": 1360,
+      "targetH": 620,
+      "innerW": 1360,
+      "innerH": 620,
+      "canvasW": 1360,
+      "canvasH": 620,
+      "cssW": 1360,
+      "cssH": 620,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 1360,
+      "vpH": 620
+    },
+    {
+      "targetW": 720,
+      "targetH": 450,
+      "innerW": 720,
+      "innerH": 450,
+      "canvasW": 720,
+      "canvasH": 450,
+      "cssW": 720,
+      "cssH": 450,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 720,
+      "vpH": 450
+    },
+    {
+      "targetW": 960,
+      "targetH": 600,
+      "innerW": 960,
+      "innerH": 600,
+      "canvasW": 960,
+      "canvasH": 600,
+      "cssW": 960,
+      "cssH": 600,
+      "cssLeft": 0,
+      "cssTop": 0,
+      "transform": "none",
+      "vpW": 960,
+      "vpH": 600
+    }
+  ],
+  "configTallCheck": {
+    "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-tall-960x900-config.png",
+    "stage": "config",
+    "overlayVisible": true,
+    "modelDom": {
+      "x": 411,
+      "y": 689.25,
+      "w": 109.5,
+      "h": 25.5
+    },
+    "keyDom": {
+      "x": 537,
+      "y": 689.25,
+      "w": 124.5,
+      "h": 25.5
+    },
+    "expectedModel": {
+      "x": 411,
+      "y": 689.25,
+      "w": 109.5,
+      "h": 25.5
+    },
+    "expectedKey": {
+      "x": 537,
+      "y": 689.25,
+      "w": 124.5,
+      "h": 25.5
+    },
+    "modelDiff": {
+      "dx": 0,
+      "dy": 0,
+      "dw": 0,
+      "dh": 0
+    },
+    "keyDiff": {
+      "dx": 0,
+      "dy": 0,
+      "dw": 0,
+      "dh": 0
+    },
+    "clickedKeyFocused": true,
+    "narrow720x900": {
+      "file": "D:\\ssssswiztree\\tauri-ui\\verify\\resizefix-before-narrow-tall-720x900-config.png",
+      "modelDom": {
+        "x": 308.25,
+        "y": 629.44,
+        "w": 82.13,
+        "h": 19.13
+      },
+      "keyDom": {
+        "x": 402.75,
+        "y": 629.44,
+        "w": 93.38,
+        "h": 19.13
+      },
+      "modelErr": 0,
+      "keyErr": 0
+    }
+  },
+  "interactionHitChecks": [
+    {
+      "size": "960x900",
+      "navTarget": {
+        "x": 937.5,
+        "y": 186
+      },
+      "navCursor": "pointer",
+      "pipTarget": {
+        "x": 897,
+        "y": 222
+      },
+      "pipCursor": "pointer"
+    },
+    {
+      "size": "1360x620",
+      "navTarget": {
+        "x": 1152.75,
+        "y": 37.2
+      },
+      "navCursor": "pointer",
+      "pipTarget": {
+        "x": 1110.9,
+        "y": 74.4
+      },
+      "pipCursor": "pointer"
+    }
+  ],
+  "exceptions": [],
+  "consoleErrors": [],
+  "ok": true
+}

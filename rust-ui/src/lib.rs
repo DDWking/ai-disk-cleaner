@@ -1,6 +1,8 @@
 pub mod ai;
 pub mod ai_config;
 pub mod ai_wire;
+pub mod archive_content_check;
+pub mod archive_evidence;
 pub mod basket;
 pub mod detail;
 pub mod discover;

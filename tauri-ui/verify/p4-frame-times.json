@@ -1,0 +1,32 @@
+{
+  "idleHome": {
+    "frames": 164,
+    "avgMs": 8.61,
+    "p50Ms": 6.2,
+    "p95Ms": 12.2,
+    "p99Ms": 12.3,
+    "maxMs": 12.6,
+    "gt25ms": 0,
+    "gt34ms": 0
+  },
+  "bladeHoverCycle": {
+    "frames": 159,
+    "avgMs": 8.84,
+    "p50Ms": 6.2,
+    "p95Ms": 12.2,
+    "p99Ms": 12.5,
+    "maxMs": 12.7,
+    "gt25ms": 0,
+    "gt34ms": 0
+  },
+  "warnDetailCycle": {
+    "frames": 120,
+    "avgMs": 11.72,
+    "p50Ms": 12.1,
+    "p95Ms": 18.3,
+    "p99Ms": 18.5,
+    "maxMs": 24.2,
+    "gt25ms": 0,
+    "gt34ms": 0
+  }
+}

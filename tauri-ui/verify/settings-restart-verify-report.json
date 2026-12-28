@@ -1,0 +1,148 @@
+{
+  "ok": true,
+  "primaryExePath": "D:\\ssssswiztree\\tauri-ui\\src-tauri\\target\\debug\\dashao-huo-tauri.exe",
+  "activeExePath": "D:\\ssssswiztree\\tauri-ui\\src-tauri\\target\\debug\\examples\\tauri_settings_restart_host.exe",
+  "exeMode": "non-elevated-lib-host (same dashao_huo_tauri_lib::run)",
+  "configDir": "C:\\Users\\32098\\AppData\\Local\\Temp\\tauri-ai-config-restart-dDirde",
+  "process1": {
+    "pid": 114476,
+    "init": {
+      "appInfo": {
+        "name": "大扫货",
+        "version": "0.1.0",
+        "scanMethod": "MFT 快速扫描"
+      },
+      "cfg": {
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "hasApiKey": false,
+        "apiKeyLen": 0,
+        "saved": false,
+        "configured": false,
+        "updatedAtMs": 0
+      },
+      "noKeyTest": {
+        "ok": false,
+        "message": "未配置 API 密钥，请先填写 API Key 后再测试连接",
+        "statusCode": null,
+        "elapsedMs": 0,
+        "endpoint": ""
+      }
+    },
+    "saved": {
+      "saveResult": {
+        "ok": true,
+        "persisted": true,
+        "config": {
+          "provider": "deepseek",
+          "model": "deepseek-reasoner",
+          "baseUrl": "https://api.deepseek.com/v1",
+          "hasApiKey": true,
+          "apiKeyLen": 23,
+          "saved": true,
+          "configured": true,
+          "updatedAtMs": 1798440307639
+        }
+      },
+      "aiConfig": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "hasApiKey": true,
+        "apiKeyLen": 23,
+        "saved": true,
+        "configured": true,
+        "updatedAtMs": 1798440307639,
+        "modelBadge": "DeepSeek · deepseek-reasoner"
+      },
+      "localConfig": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "keyLen": 0,
+        "hasApiKey": true,
+        "savedKeyLen": 23,
+        "test": "未测试",
+        "saved": true
+      },
+      "settingsDraft": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "keyLen": 0,
+        "hasSavedKey": true,
+        "savedKeyLen": 23,
+        "keyCleared": false
+      }
+    }
+  },
+  "process2": {
+    "pid": 94432,
+    "afterRestart": {
+      "directCfg": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "hasApiKey": true,
+        "apiKeyLen": 23,
+        "saved": true,
+        "configured": true,
+        "updatedAtMs": 1798440307639
+      },
+      "bootAiConfig": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "hasApiKey": true,
+        "apiKeyLen": 23,
+        "saved": true,
+        "configured": true,
+        "updatedAtMs": 1798440307639,
+        "modelBadge": "DeepSeek · deepseek-reasoner"
+      },
+      "settingsDraft": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "keyLen": 0,
+        "hasSavedKey": true,
+        "savedKeyLen": 23,
+        "keyCleared": false
+      },
+      "settingsOverlay": {
+        "modelValue": "deepseek-reasoner",
+        "keyType": "password",
+        "keyLen": 0,
+        "urlValue": "https://api.deepseek.com/v1"
+      },
+      "quickConfig": {
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "keyLen": 0,
+        "hasApiKey": true,
+        "savedKeyLen": 23,
+        "test": "未测试",
+        "saved": true
+      },
+      "completeBubbleLines": [
+        "扫完啦 · 目录扫描 · 用了 0.01 秒",
+        "已访问 1 项",
+        "DeepSeek · deepseek-reasoner"
+      ],
+      "readyBubbleLines": [
+        "配好啦，点我就开始",
+        "DeepSeek · deepseek-reasoner"
+      ]
+    }
+  },
+  "diskCheck": {
+    "exists": true,
+    "provider": "deepseek",
+    "model": "deepseek-reasoner",
+    "baseUrl": "https://api.deepseek.com/v1",
+    "keyLen": 23,
+    "saved": true
+  }
+}

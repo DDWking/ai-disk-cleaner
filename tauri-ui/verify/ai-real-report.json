@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "checks": [
+    "missing key opens guide without a request or demo",
+    "missing model blocks analysis",
+    "waiting event and double-click guard",
+    "response paragraphs and line breaks",
+    "reopen current result without rebilling",
+    "switch clears result and explains invalidation",
+    "configured blade starts analysis",
+    "401 message, configure and retry",
+    "response is plain text only",
+    "rescan drops in-flight reply"
+  ]
+}

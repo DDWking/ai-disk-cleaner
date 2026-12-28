@@ -1,6 +1,7 @@
 use super::*;
 use dashao_huo::tr;
 use dashao_huo::{
+    basket::Basket,
     duplicates,
     model::Entry,
     preflight::{self, Stamp},
@@ -373,38 +374,272 @@ fn process(
     run(items, previous, survivors, job, &hooks)
 }
 
+/// Whether a stored Preview still belongs to the current selection source
+/// and drive. A source switch (guide plan <-> file basket), drive switch or
+/// manual takeover invalidates the old preview instead of submitting it
+/// against another selection.
+pub(crate) fn preview_binding_matches(
+    stored_source: crate::flow::SelectionSource,
+    stored_drive: Option<&Path>,
+    live_source: crate::flow::SelectionSource,
+    live_drive: Option<PathBuf>,
+) -> bool {
+    stored_source == live_source
+        && stored_drive.is_none_or(|drive| live_drive.as_deref() == Some(drive))
+}
+
+/// The submitted/previewed item list must still match the live source
+/// selection by path identity, size, kind, completeness and modified stamp.
+/// A removed/undone item, a changed object or a different source snapshot
+/// therefore cannot reuse an older Ready preview.
+pub(crate) fn selection_matches_preview_items(items: &[Entry], selection: &Basket) -> bool {
+    items.len() == selection.len()
+        && items.iter().zip(selection.entries()).all(|(a, b)| {
+            a.path == b.path
+                && a.modified == b.modified
+                && a.size == b.size
+                && a.is_dir == b.is_dir
+                && a.complete == b.complete
+        })
+}
+
+/// Suspended picks that would delete every copy of a registered duplicate
+/// group (see `Basket::has_unresolved_conflict`). Empty when no unresolved
+/// conflict is known. The basket already excludes these from `entries()`,
+/// but every preview build and final submission must still refuse while
+/// this is non-empty: a preview snapshot taken before an async duplicate
+/// check registered the group must never be submitted from.
+pub(crate) fn suspended_conflict_picks(basket: &Basket) -> Vec<Entry> {
+    if basket.has_unresolved_conflict() {
+        basket.conflicted_picks()
+    } else {
+        Vec::new()
+    }
+}
+
+/// User notice for a suspended-conflict refusal: names the suspended
+/// selection(s), states that the pick was kept (not silently deleted) and
+/// the old preview is invalid, and how to resolve it. Resolving (unchecking
+/// the suspended pick) rebuilds and rechecks a fresh preview through
+/// `selection_changed`, which must then be confirmed again.
+pub(crate) fn suspended_conflict_notice(picks: &[Entry]) -> String {
+    let names = picks
+        .iter()
+        .map(|e| {
+            if e.name.is_empty() {
+                e.path.display().to_string()
+            } else {
+                e.name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+    tr!(
+        "{} 的勾选会删除整组相同副本，已暂停提交且旧预览已失效（勾选未被删除）。请取消对应勾选后重新检查，至少保留一份。",
+        names
+    )
+}
+
+/// Paths the user explicitly kept in the active walk ("留在原处"). Only an
+/// explicit user `Choice::Keep` counts: groups merely excluded or reordered
+/// by AI advice are not user keep decisions and stay on the ordinary path.
+pub(crate) fn kept_paths(tour: &crate::proactive::Tour) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for group in &tour.groups {
+        for entry in &group.items {
+            if tour.item_kept(group, entry) && !kept.contains(&entry.path) {
+                kept.push(entry.path.clone());
+            }
+        }
+    }
+    kept
+}
+
+/// Union of explicit user keeps across every drive's tour, so switching
+/// drives or pausing a walk never drops a kept item's guard over the
+/// still-global cleanup basket.
+pub(crate) fn all_kept_paths<'a>(
+    tours: impl Iterator<Item = &'a crate::proactive::Tour>,
+) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for tour in tours {
+        for path in kept_paths(tour) {
+            if !kept.contains(&path) {
+                kept.push(path);
+            }
+        }
+    }
+    kept
+}
+
+/// Remove basket picks that would put an explicitly kept item itself, a
+/// parent covering it, or content inside a kept folder into the effective
+/// cleanup selection. Unrelated manual picks stay untouched; suspended
+/// duplicate-conflict picks are checked too so a kept child cannot be
+/// covered by a hidden conflict pick. Whenever anything is removed the old
+/// cleanup preview/confirmation is reset, so callers rebuild and recheck a
+/// fresh preview from the returned basket instead of submitting a stale one.
+pub(crate) fn prune_kept_conflicts(
+    basket: &mut Basket,
+    cleanup: &mut Cleanup,
+    kept: &[PathBuf],
+) -> Vec<PathBuf> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let mut removed: Vec<PathBuf> = Vec::new();
+    loop {
+        let mut hit: Option<PathBuf> = None;
+        for entry in basket
+            .entries()
+            .iter()
+            .chain(basket.conflicted_picks().iter())
+        {
+            let conflicts = kept.iter().any(|path| {
+                crate::proactive::under_root(path, &entry.path)
+                    || crate::proactive::under_root(&entry.path, path)
+            });
+            if conflicts {
+                hit = Some(entry.path.clone());
+                break;
+            }
+        }
+        let Some(path) = hit else { break };
+        if removed.iter().any(|prior| prior == &path) {
+            break;
+        }
+        basket.remove(&path);
+        removed.push(path);
+    }
+    if !removed.is_empty() {
+        // A confirmation already running cannot be rewound, but stopping its
+        // token prevents remaining stale items from being processed; a
+        // preview/checking or ready state is reset and must be rechecked.
+        cleanup.stop();
+        cleanup.reset();
+    }
+    removed
+}
+
+/// Clear explanation for a keep-guard removal: states why the covering
+/// picks could not enter cleanup and that unrelated picks were not changed.
+pub(crate) fn kept_guard_notice(removed: &[PathBuf]) -> String {
+    tr!(
+        "已保留的项目及其上级目录不会进入清理；已移除覆盖它的 {} 项勾选，其他勾选保持不变。",
+        removed.len()
+    )
+}
+
 impl Browser {
     pub fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let kept = all_kept_paths(self.tours.values());
+        let removed = prune_kept_conflicts(&mut self.basket, &mut self.cleanup, &kept);
+        let removed_plan = self.explicit_plan.prune_kept(&kept);
+        let removed_rows = self.flow_prune_plan_against_current();
+        if !removed.is_empty() {
+            self.notify_briefly(kept_guard_notice(&removed), cx);
+        } else if !removed_plan.is_empty() {
+            self.notify_briefly(
+                tr!(
+                    "已保留的项目已移出清理方案（{} 项），其他选择保持不变。",
+                    removed_plan.len()
+                )
+                .to_owned(),
+                cx,
+            );
+        } else if removed_rows {
+            self.notify_briefly(tr!("项目已变化，已移出清理方案").to_owned(), cx);
+        }
         self.cleanup.reset();
         if self.panel_target && self.panel == Some(Panel::Preview) {
             self.begin_cleanup(false, cx);
         }
     }
     pub fn begin_cleanup(&mut self, execute: bool, cx: &mut Context<Self>) {
-        if self.page.sample()
-            || self.cleanup.busy()
-            || self.basket.is_empty()
-            || !self.keep_loaded
-            || self.keep_busy
+        if self.page.sample() || self.cleanup.busy() {
+            return;
+        }
+        if self.panel_target
+            && self.panel == Some(Panel::Preview)
+            && !preview_binding_matches(
+                self.preview_source,
+                self.preview_drive.as_deref(),
+                self.view_selection_source(),
+                self.current_drive_root(),
+            )
         {
+            if !self.cleanup.executing() {
+                self.cleanup.reset();
+            }
+            return;
+        }
+        // Keep guard at both preview-build and submission boundaries: a
+        // manual re-pick after an explicit Keep (or a stale preview that
+        // predates it) can never put the kept item / its covering parent
+        // into a submittable preview. The same guard applies to the
+        // independent explicit-plan snapshot. Removed picks invalidate the
+        // old preview; an execute attempt stops here and must preview again.
+        let kept = all_kept_paths(self.tours.values());
+        if !kept.is_empty() {
+            let removed = prune_kept_conflicts(&mut self.basket, &mut self.cleanup, &kept);
+            let removed_plan = self.explicit_plan.prune_kept(&kept);
+            if !removed.is_empty() || !removed_plan.is_empty() {
+                if !removed.is_empty() {
+                    self.notify_briefly(kept_guard_notice(&removed), cx);
+                } else {
+                    self.notify_briefly(
+                        tr!(
+                            "已保留的项目已移出清理方案（{} 项），其他选择保持不变。",
+                            removed_plan.len()
+                        )
+                        .to_owned(),
+                        cx,
+                    );
+                }
+                if execute {
+                    return;
+                }
+            }
+        }
+        if self.flow_prune_plan_against_current() {
+            self.cleanup.reset();
+            self.notify_briefly(tr!("项目已变化，请重新预览").to_owned(), cx);
+            if execute {
+                return;
+            }
+        }
+        // F1 guard: while a duplicate-group conflict is known, neither
+        // build a (submittable) preview nor execute a submission. This
+        // covers a preview opened before the async duplicate check
+        // suspended a pick (`inspect` also resets + notifies there), the
+        // retry/recheck button, the recycle-confirm button, and the
+        // selection-changed rebuild. The suspended pick stays in the
+        // basket (never auto-deleted, last copy never recyclable); the
+        // old preview is invalidated and the user is told which selection
+        // is suspended and to uncheck it, after which a fresh preview is
+        // rebuilt/rechecked and must be confirmed again (the execute
+        // path's items-vs-selection match below remains as a second line).
+        let selection = self.flow_selection_basket_for(self.preview_source);
+        let suspended = suspended_conflict_picks(&selection);
+        if !suspended.is_empty() {
+            self.cleanup.reset();
+            self.notify_briefly(suspended_conflict_notice(&suspended), cx);
+            return;
+        }
+        if selection.is_empty() || !self.keep_loaded || self.keep_busy {
             return;
         }
         if execute
             && (!self.cleanup.ready()
                 || !self.panel_target
                 || self.panel != Some(Panel::Preview)
-                || self.cleanup.items.len() != self.basket.len()
-                || self
-                    .cleanup
-                    .items
-                    .iter()
-                    .zip(self.basket.entries())
-                    .any(|(a, b)| {
-                        a.path != b.path
-                            || a.modified != b.modified
-                            || a.size != b.size
-                            || a.is_dir != b.is_dir
-                    })
+                || !preview_binding_matches(
+                    self.preview_source,
+                    self.preview_drive.as_deref(),
+                    self.view_selection_source(),
+                    self.current_drive_root(),
+                )
+                || !selection_matches_preview_items(self.cleanup.items.as_slice(), &selection)
                 // Sensitive locations require an explicit confirmation step
                 // before the recycle button becomes available.
                 || (self.cleanup.sensitive_count() > 0 && !self.cleanup.sensitive_ack))
@@ -416,8 +651,8 @@ impl Browser {
         self.prefs.start_allowed = false;
         self.jump = None;
         self.duplicate_check.reset();
-        let items = Arc::new(self.basket.entries().to_vec());
-        let survivors = self.basket.survivors();
+        let items = Arc::new(selection.entries().to_vec());
+        let survivors = selection.survivors();
         let previous = if execute {
             std::mem::take(&mut self.cleanup.notes)
         } else {
@@ -437,9 +672,19 @@ impl Browser {
         if !execute {
             self.start_reminders(cx);
         }
+        let baseline = if execute {
+            // 回收记录身份基线钩子：在系统回收开始前启动回收站现有承载
+            // 路径快照；工作线程先等基线枚举完成，再执行任何删除。
+            Some(self.recovery_start_cleanup_baseline())
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::channel();
         let worker = job.clone();
         std::thread::spawn(move || {
+            if let Some(baseline) = baseline {
+                baseline.wait();
+            }
             let _ = tx.send(process(&items, previous, survivors, worker));
         });
         cx.spawn(async move |this, cx| {
@@ -532,6 +777,7 @@ impl Browser {
         let mut refresh = false;
         let mut volumes = std::collections::HashSet::new();
         let mut parent = self.page.path.clone();
+        self.close_question();
         for (i, entry) in self.cleanup.items.iter().enumerate() {
             let note = self.cleanup.notes.get(i);
             let resolved = matches!(
@@ -543,6 +789,7 @@ impl Browser {
             // must not survive in the basket.
             if matches!(note, Some(Note::Recycled | Note::Uncertain(_))) {
                 self.basket.invalidate(&entry.path);
+                self.explicit_plan.invalidate_under(&entry.path);
                 if parent.starts_with(&entry.path) {
                     parent = entry.path.parent().unwrap_or(&parent).to_owned();
                 }
@@ -555,6 +802,7 @@ impl Browser {
             // A Shell error may still have changed part of the subtree.
             // Re-read affected branches even when final confirmation was lost.
             self.suggestions.invalidate(&entry.path);
+            self.tours.remove(&self.tour_drive_root(&entry.path));
             self.ai.invalidate(&entry.path);
             self.indexes.changed(&entry.path);
             for page in &self.cache {
@@ -563,6 +811,12 @@ impl Browser {
                 }
             }
             self.cache.retain(|p| !scan::overlaps(&p.path, &entry.path));
+            // Field-disjoint inline form: this loop immutably borrows
+            // `cleanup.items`, so a whole-`self` helper cannot run here.
+            let cancelled = self.preloads.drop_overlapping(&entry.path);
+            if !cancelled.is_empty() {
+                self.cache.retain(|p| !cancelled.contains(&p.path));
+            }
             refresh |= scan::overlaps(&self.page.path, &entry.path);
             if let Some(root) = entry.path.ancestors().last() {
                 volumes.insert(root.to_owned());
@@ -578,6 +832,7 @@ impl Browser {
                 }
             }
             self.cache.retain(|p| !scan::overlaps(&p.path, &bin));
+            self.drop_preloads_overlapping(&bin);
             refresh |= scan::overlaps(&self.page.path, &bin);
         }
         self.preview_page = 0;
@@ -601,12 +856,39 @@ impl Browser {
             let full_reload = self.indexes.find(&self.page.path).is_none();
             self.load(full_reload, cx);
         }
+        // 回收后记录钩子：仅把已确认回收（Note::Recycled）的项写入本机
+        // 回收记录（原路径/容量/时刻），供回收记录页单项还原。不确定项
+        // 不记，只保留在清理结果与系统回收站明细中核对。记录失败不
+        // 影响本次清理结果（回收岗内部提示）。
+        let recycled: Vec<crate::recovery::NewRecord> = self
+            .cleanup
+            .items
+            .iter()
+            .zip(self.cleanup.notes.iter())
+            .filter(|(_, note)| matches!(note, Note::Recycled))
+            .map(|(entry, _)| crate::recovery::NewRecord {
+                original_path: entry.path.clone(),
+                name: entry.name.clone(),
+                is_dir: entry.is_dir,
+                size: entry.size,
+                size_complete: entry.complete,
+            })
+            .collect();
+        // Confirmed cleanup success: recheck surviving explicit-plan
+        // identities so anything replaced/past its snapshot cannot stay
+        // silently submittable after the batch completes.
+        let _ = self.flow_prune_plan_against_current();
+        self.recovery_absorb_recycled(recycled, cx);
+        self.schedule_preloads(cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cleanup, Hooks, Note, Phase, Progress, ProgressReporter, run};
+    use super::{
+        Cleanup, Hooks, Note, Phase, Progress, ProgressReporter, kept_paths, prune_kept_conflicts,
+        run, suspended_conflict_notice, suspended_conflict_picks,
+    };
     use dashao_huo::model::{Advice, Entry, Kind};
     use dashao_huo::preflight::{self, Stamp};
     use std::{
@@ -871,7 +1153,83 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
+    fn conflict_after_preview_invalidates_old_preview_until_resolved_and_rechecked() {
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+        let sized = |path: &str, size: u64, is_dir: bool| {
+            let mut e = entry(path);
+            e.size = size;
+            e.is_dir = is_dir;
+            e
+        };
+        let keep = KeepList::default();
+        let u1 = sized(r"D:\Videos\movie.mkv", 400, false);
+        let p = sized(r"D:\Downloads", 230, true);
+        let i1 = sized(r"D:\Downloads\setup.zip", 100, false);
+        let i2 = sized(r"D:\Downloads\old\setup.zip", 100, false);
+        let mut basket = Basket::default();
+        basket.toggle(&u1, &keep);
+        basket.toggle(&p, &keep);
+        assert_eq!(basket.bytes(), 630);
+        // Preview snapshot built before the async duplicate check runs.
+        let stale_paths: Vec<PathBuf> = basket.entries().iter().map(|e| e.path.clone()).collect();
+        let mut preview = cleanup(
+            Phase::Ready,
+            basket.entries().to_vec(),
+            checked(stale_paths.len()),
+        );
+        assert!(preview.ready());
+        // Async inspect registers the group: the covering parent pick is
+        // suspended (kept, never silently deleted) and the guard in
+        // `begin_cleanup` refuses both rebuild and submission.
+        assert!(basket.remember_group([&i1, &i2].into_iter()));
+        let suspended = suspended_conflict_picks(&basket);
+        assert_eq!(suspended.len(), 1);
+        assert_eq!(suspended[0].path, p.path);
+        let notice = suspended_conflict_notice(&suspended);
+        assert!(notice.contains("Downloads"), "{notice}");
+        assert!(notice.contains("至少保留一份"), "{notice}");
+        preview.reset(); // the guard's invalidation of the old preview
+        assert!(!preview.ready() && preview.items.is_empty());
+        assert!(basket.contains(&p.path), "parent pick must not be deleted");
+        assert!(!basket.entries().iter().any(|e| e.path == p.path));
+        // The stale snapshot no longer matches the actual selection, so
+        // the execute path's items-vs-basket match would also refuse it.
+        let now_paths: Vec<PathBuf> = basket.entries().iter().map(|e| e.path.clone()).collect();
+        assert_ne!(stale_paths, now_paths);
+        assert_eq!(basket.bytes(), 400); // unrelated pick survives intact
+        // Resolution: uncheck the suspended pick. A fresh preview is then
+        // rebuilt/rechecked (Checked notes) and only that may be confirmed.
+        basket.toggle(&p, &keep);
+        assert!(suspended_conflict_picks(&basket).is_empty());
+        let fresh = basket.entries().to_vec();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].path, u1.path);
+        let preview2 = cleanup(Phase::Ready, fresh, checked(1));
+        assert!(preview2.ready());
+        // Cross-drive same-name group: only the C: copy is suspended; the
+        // D: copy and the unrelated pick stay submittable, and resolving
+        // by unpicking D: re-admits C: exactly as picked.
+        let c1 = sized(r"C:\DL\setup.zip", 100, false);
+        let d1 = sized(r"D:\DL\setup.zip", 100, false);
+        let mut b2 = Basket::default();
+        b2.toggle(&c1, &keep);
+        b2.toggle(&d1, &keep);
+        b2.toggle(&u1, &keep);
+        assert!(b2.remember_group([&c1, &d1].into_iter()));
+        let suspended2 = suspended_conflict_picks(&b2);
+        assert_eq!(suspended2.len(), 1);
+        assert_eq!(suspended2[0].path, c1.path);
+        assert_eq!(b2.bytes(), 500);
+        assert!(!b2.entries().iter().any(|e| e.path == c1.path));
+        b2.toggle(&d1, &keep);
+        assert!(suspended_conflict_picks(&b2).is_empty());
+        assert_eq!(b2.bytes(), 500);
+        assert!(b2.entries().iter().any(|e| e.path == c1.path));
+    }
+
+    #[core::prelude::v1::test]
     fn preview_breakdown_separates_selected_checked_and_skipped() {
         let items = sample_items();
         let total: u64 = items.iter().map(|e| e.size).sum();
@@ -905,7 +1263,7 @@ mod tests {
         assert_eq!(blocked.skipped_bytes(), total);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn check_mode_mixed_results_continue_after_inspection_error() {
         let job = job();
         let items = sample_items();
@@ -939,7 +1297,7 @@ mod tests {
         assert!(mock.calls("forget:").is_empty());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn check_mode_recycle_bin_error_skips_inspection() {
         let job = job();
         let items = sample_items();
@@ -969,7 +1327,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn execute_mode_mixed_results_continue_after_recycle_error() {
         let job = job();
         let items = sample_items();
@@ -1002,7 +1360,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn vanished_path_after_recycle_error_is_uncertain() {
         let job = job();
         let items = sample_items();
@@ -1022,7 +1380,7 @@ mod tests {
         assert_eq!(mock.calls("forget:"), strings(&[r"forget:D:\data\a"]));
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn shell_success_but_path_still_present_is_failed() {
         let job = job();
         let items = sample_items();
@@ -1041,7 +1399,7 @@ mod tests {
         assert_eq!(mock.calls("forget:"), strings(&[r"forget:D:\data\a"]));
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn execute_mode_requires_an_ok_previous_stamp_for_every_item() {
         let job = job();
         let items = sample_items();
@@ -1070,7 +1428,7 @@ mod tests {
         assert_eq!(mock.calls("recycle:"), strings(&[r"recycle:D:\data\a@0"]));
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn execute_mode_recheck_error_is_reported_without_recycling() {
         let job = job();
         let items = vec![entry(r"D:\data\a"), entry(r"D:\data\b")];
@@ -1095,7 +1453,7 @@ mod tests {
         assert_eq!(mock.calls("recycle:"), strings(&[r"recycle:D:\data\a@0"]));
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn mixed_batch_recycles_ready_items_and_skips_the_rest() {
         let job = job();
         let items = sample_items();
@@ -1129,7 +1487,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn cancelled_before_start_processes_nothing() {
         let job = job();
         job.stop.store(true, Ordering::Relaxed);
@@ -1144,7 +1502,7 @@ mod tests {
         assert!(mock.calls("forget:").is_empty());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn cancelled_before_start_execute_skips_forget_volume() {
         let job = job();
         job.stop.store(true, Ordering::Relaxed);
@@ -1158,7 +1516,7 @@ mod tests {
         assert!(mock.calls("forget:").is_empty());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn cancellation_during_recycle_stops_remaining_items() {
         let job = job();
         let items = sample_items();
@@ -1179,7 +1537,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn stop_message_is_kept_when_volume_forget_fails() {
         let job = job();
         let items = sample_items();
@@ -1202,7 +1560,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn hold_survivors_error_aborts_before_any_item() {
         let job = job();
         let mock = Mock::new(job.clone(), stamp());
@@ -1218,7 +1576,7 @@ mod tests {
         assert!(mock.calls("forget:").is_empty());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn execute_forgets_each_distinct_volume_once_in_first_appearance_order() {
         let job = job();
         let items = vec![
@@ -1239,7 +1597,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn stale_snapshot_after_forget_failure_reports_error() {
         for failing in [r"D:\data\a", r"C:\data\x"] {
             let job = job();
@@ -1269,7 +1627,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn check_mode_success_never_forgets_volumes() {
         let job = job();
         let items = vec![entry(r"D:\data\a"), entry(r"C:\data\x")];
@@ -1285,7 +1643,7 @@ mod tests {
         assert!(mock.calls("recycle:").is_empty());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn recycle_progress_is_forwarded_to_shell_and_index_tracks_item() {
         let job = job();
         let items = sample_items();
@@ -1309,7 +1667,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn shell_progress_resets_before_each_item() {
         let job = job();
         let items = sample_items();
@@ -1321,7 +1679,7 @@ mod tests {
         assert_eq!(job.index.load(Ordering::Relaxed), 2);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn summary_and_ready_reflect_mixed_notes() {
         let stamp = stamp();
         let items = sample_items();
@@ -1397,7 +1755,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn sensitive_count_only_counts_items_that_passed_the_check() {
         let items = vec![
             entry(r"C:\Users\Alice"),
@@ -1419,5 +1777,552 @@ mod tests {
         assert_eq!(state.sensitive_count(), 3);
         assert_eq!(state.executable(), 5);
         assert!(state.ready());
+    }
+
+    fn guard_entry(path: &str, size: u64, is_dir: bool, advice: Advice) -> Entry {
+        let mut e = entry(path);
+        e.size = size;
+        e.is_dir = is_dir;
+        e.advice = advice;
+        e
+    }
+
+    fn complete_decision(purpose: &str, advice: Advice) -> dashao_huo::ai::Decision {
+        dashao_huo::ai::Decision {
+            purpose: purpose.into(),
+            advice: Some(advice),
+            reason: "依据".into(),
+            impact: "无".into(),
+            ..Default::default()
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn keep_guard_invalidates_ready_preview_and_fresh_recheck_excludes_kept_cover() {
+        use crate::proactive::{Choice, build_tour, under_root};
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+        use dashao_huo::page::Page;
+        use dashao_huo::scan::Update;
+
+        let root = PathBuf::from(r"Q:\");
+        let parent = guard_entry(r"Q:\GPUCache", 300, true, Advice::Clean);
+        let child = guard_entry(r"Q:\GPUCache\GPUCache", 100, true, Advice::Clean);
+        let mut page = Page::new(root.clone());
+        page.apply(Update::Listed(vec![parent.clone(), child.clone()]));
+        page.apply(Update::Done);
+        let mut decisions = HashMap::new();
+        decisions.insert(
+            parent.path.clone(),
+            complete_decision("缓存", Advice::Clean),
+        );
+        decisions.insert(
+            child.path.clone(),
+            complete_decision("保留子项", Advice::Clean),
+        );
+        let keep_list = KeepList::default();
+        page.apply_recognition(&decisions, &keep_list);
+        let mut tour = build_tour(root, 1, &[&page]).expect("tour");
+        let child_key = tour
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|e| e.path == child.path))
+            .expect("child group")
+            .key
+            .clone();
+        assert!(
+            tour.plan_items().is_empty(),
+            "published Clean is not pre-added to the explicit plan"
+        );
+
+        let unrelated = guard_entry(r"Q:\Other\manual.tmp", 7, false, Advice::Review);
+        let mut basket = Basket::default();
+        basket.toggle(&parent, &keep_list);
+        basket.toggle(&unrelated, &keep_list);
+        assert_eq!((basket.len(), basket.bytes()), (2, 307));
+
+        // The old preview already passed its check and could be confirmed.
+        let mut preview = cleanup(
+            Phase::Ready,
+            basket.entries().to_vec(),
+            checked(basket.entries().len()),
+        );
+        assert!(preview.ready());
+
+        // User explicitly keeps the child; this is the production guard
+        // called from selection_changed / begin_cleanup.
+        tour.choose(&child_key, Choice::Keep);
+        let kept = kept_paths(&tour);
+        assert_eq!(kept, vec![child.path.clone()]);
+        let removed = prune_kept_conflicts(&mut basket, &mut preview, &kept);
+        assert_eq!(removed, vec![parent.path.clone()]);
+
+        // Old preview/confirmation is invalidated, not just its numbers.
+        assert!(!preview.ready());
+        assert!(preview.idle());
+        assert!(preview.items.is_empty());
+        assert!(!basket.contains(&parent.path));
+        assert!(basket.contains(&unrelated.path));
+        let fresh: Vec<PathBuf> = basket.entries().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(fresh, vec![unrelated.path.clone()]);
+        assert_eq!((basket.len(), basket.bytes()), (1, 7));
+        assert!(
+            fresh
+                .iter()
+                .all(|e| !under_root(e, &child.path) && !under_root(&child.path, e))
+        );
+        let fresh_preview = cleanup(Phase::Ready, basket.entries().to_vec(), checked(1));
+        assert!(fresh_preview.ready());
+        assert!(
+            fresh_preview
+                .items
+                .iter()
+                .all(|e| !under_root(&e.path, &child.path))
+        );
+
+        // A manual re-pick of the parent after Keep is rejected at preview
+        // again (and still leaves the unrelated pick alone).
+        basket.toggle(&parent, &keep_list);
+        assert!(basket.contains(&parent.path));
+        let mut stale2 = cleanup(Phase::Ready, basket.entries().to_vec(), checked(2));
+        assert!(stale2.ready());
+        let removed_again = prune_kept_conflicts(&mut basket, &mut stale2, &kept);
+        assert_eq!(removed_again, vec![parent.path.clone()]);
+        assert!(stale2.idle() && stale2.items.is_empty());
+        assert_eq!(
+            basket
+                .entries()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>(),
+            vec![unrelated.path.clone()]
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn keep_guard_distinguishes_explicit_keep_from_ai_reclassification() {
+        use crate::proactive::{Choice, build_tour, under_root};
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+        use dashao_huo::page::Page;
+        use dashao_huo::scan::Update;
+
+        let root = PathBuf::from(r"Q:\");
+        let parent = guard_entry(r"Q:\Cache", 300, true, Advice::Clean);
+        let child = guard_entry(r"Q:\Cache\kept", 100, true, Advice::Suggested);
+        let mut page = Page::new(root.clone());
+        page.apply(Update::Listed(vec![parent.clone(), child.clone()]));
+        page.apply(Update::Done);
+        let mut decisions = HashMap::new();
+        decisions.insert(
+            parent.path.clone(),
+            complete_decision("缓存", Advice::Clean),
+        );
+        decisions.insert(
+            child.path.clone(),
+            complete_decision("AI 改判", Advice::Suggested),
+        );
+        let keep_list = KeepList::default();
+        page.apply_recognition(&decisions, &keep_list);
+        let mut tour = build_tour(root, 1, &[&page]).expect("tour");
+        let child_key = tour
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|e| e.path == child.path))
+            .expect("child group")
+            .key
+            .clone();
+        let mut basket = Basket::default();
+        basket.toggle(&parent, &keep_list);
+        let unrelated = guard_entry(r"Q:\Other\manual.tmp", 7, false, Advice::Review);
+        basket.toggle(&unrelated, &keep_list);
+        let mut preview = cleanup(Phase::Ready, basket.entries().to_vec(), checked(2));
+        assert!(preview.ready());
+
+        // Pure AI reclassification (no explicit user Keep) does not activate
+        // the user-keep guard and does not silently clear manual picks.
+        assert!(kept_paths(&tour).is_empty());
+        let mut untouched = Basket::default();
+        let keep_list2 = KeepList::default();
+        untouched.toggle(&parent, &keep_list2);
+        untouched.toggle(&unrelated, &keep_list2);
+        let mut p2 = cleanup(Phase::Ready, untouched.entries().to_vec(), checked(2));
+        let removed = prune_kept_conflicts(&mut untouched, &mut p2, &[]);
+        assert!(removed.is_empty());
+        assert!(p2.ready());
+        assert!(untouched.contains(&parent.path));
+        assert!(untouched.contains(&unrelated.path));
+
+        // Once the user actively chooses Keep, the same parent is removed.
+        tour.choose(&child_key, Choice::Keep);
+        let kept = kept_paths(&tour);
+        assert_eq!(kept, vec![child.path.clone()]);
+        let removed = prune_kept_conflicts(&mut basket, &mut preview, &kept);
+        assert_eq!(removed, vec![parent.path.clone()]);
+        assert!(!preview.ready());
+        assert!(!basket.contains(&parent.path));
+        assert!(basket.contains(&unrelated.path));
+        assert!(
+            basket
+                .entries()
+                .iter()
+                .all(|e| !under_root(&e.path, &child.path) && !under_root(&child.path, &e.path))
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn keep_guard_handles_path_boundaries_same_name_and_suspended_conflicts() {
+        use crate::proactive::{Choice, build_tour};
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+        use dashao_huo::page::Page;
+        use dashao_huo::scan::Update;
+
+        let root = PathBuf::from(r"Q:\");
+        let parent = guard_entry(r"Q:\Cache", 300, true, Advice::Clean);
+        let child = guard_entry(r"Q:\Cache\kept", 100, true, Advice::Clean);
+        let mut page = Page::new(root.clone());
+        page.apply(Update::Listed(vec![parent.clone(), child.clone()]));
+        page.apply(Update::Done);
+        let mut decisions = HashMap::new();
+        decisions.insert(
+            parent.path.clone(),
+            complete_decision("缓存", Advice::Clean),
+        );
+        decisions.insert(
+            child.path.clone(),
+            complete_decision("保留子组", Advice::Clean),
+        );
+        let keep_list = KeepList::default();
+        page.apply_recognition(&decisions, &keep_list);
+        let mut tour = build_tour(root, 1, &[&page]).expect("tour");
+        let child_key = tour
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|e| e.path == child.path))
+            .expect("child group")
+            .key
+            .clone();
+        tour.choose(&child_key, Choice::Keep);
+        let kept = kept_paths(&tour);
+        assert_eq!(kept, vec![child.path.clone()]);
+
+        let mut basket = Basket::default();
+        let boundary = guard_entry(r"Q:\Cache-other", 11, true, Advice::Review);
+        let same_name = guard_entry(r"Q:\Elsewhere\Cache", 13, true, Advice::Review);
+        let kept_sibling = guard_entry(r"Q:\Cache\kept2", 17, true, Advice::Review);
+        let child_inside = guard_entry(r"Q:\Cache\kept\sub", 19, true, Advice::Review);
+        for e in [&parent, &boundary, &same_name, &kept_sibling, &child_inside] {
+            basket.toggle(e, &keep_list);
+        }
+        let mut preview = cleanup(
+            Phase::Ready,
+            basket.entries().to_vec(),
+            checked(basket.entries().len()),
+        );
+        assert!(preview.ready());
+        let removed = prune_kept_conflicts(&mut basket, &mut preview, &kept);
+        assert_eq!(removed.len(), 2, "{removed:?}");
+        assert!(!basket.contains(&parent.path));
+        assert!(!basket.contains(&child_inside.path));
+        assert!(basket.contains(&boundary.path));
+        assert!(basket.contains(&same_name.path));
+        assert!(basket.contains(&kept_sibling.path));
+        assert!(!preview.ready());
+
+        // Suspended duplicate-conflict picks: the one covering the kept child
+        // is removed; the unrelated suspended pick stays suspended (not
+        // silently deselected and not converted to a submittable pick).
+        let mut b = Basket::default();
+        let c_parent = guard_entry(r"Q:\Cache", 300, true, Advice::Clean);
+        let o_parent = guard_entry(r"Q:\Other", 200, true, Advice::Clean);
+        let c1 = guard_entry(r"Q:\Cache\a.zip", 50, false, Advice::Review);
+        let c2 = guard_entry(r"Q:\Cache\b.zip", 50, false, Advice::Review);
+        let o1 = guard_entry(r"Q:\Other\a.zip", 40, false, Advice::Review);
+        let o2 = guard_entry(r"Q:\Other\b.zip", 40, false, Advice::Review);
+        for e in [&c_parent, &o_parent] {
+            b.toggle(e, &keep_list);
+        }
+        // A submittable preview snapshot from before the async duplicate
+        // check registered the groups (frozen items, checked stamps).
+        let mut c_preview = cleanup(Phase::Ready, b.entries().to_vec(), checked(2));
+        assert!(c_preview.ready());
+        assert!(b.remember_group([&c1, &c2].into_iter()));
+        assert!(b.remember_group([&o1, &o2].into_iter()));
+        let suspended_before = b.conflicted_picks();
+        assert!(
+            suspended_before.iter().any(|e| e.path == c_parent.path)
+                && suspended_before.iter().any(|e| e.path == o_parent.path)
+        );
+        let removed_suspended = prune_kept_conflicts(&mut b, &mut c_preview, &kept);
+        assert_eq!(removed_suspended, vec![c_parent.path.clone()]);
+        assert!(!b.contains(&c_parent.path));
+        assert!(b.contains(&o_parent.path));
+        let suspended_after = b.conflicted_picks();
+        assert_eq!(suspended_after.len(), 1);
+        assert_eq!(suspended_after[0].path, o_parent.path);
+        assert!(b.has_unresolved_conflict());
+        assert!(!c_preview.ready());
+        assert_eq!(
+            b.entries()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>(),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn explicit_keep_guard_normalizes_verbatim_paths_and_undo_does_not_reselect() {
+        use crate::proactive::{Choice, build_tour};
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+        use dashao_huo::page::Page;
+        use dashao_huo::scan::Update;
+
+        let root = PathBuf::from(r"Q:\");
+        let parent = guard_entry(r"Q:\Cache", 300, true, Advice::Clean);
+        let child = guard_entry(r"\\?\Q:\Cache\kept", 100, true, Advice::Clean);
+        let mut page = Page::new(root.clone());
+        page.apply(Update::Listed(vec![parent.clone(), child.clone()]));
+        page.apply(Update::Done);
+        let mut decisions = HashMap::new();
+        decisions.insert(
+            parent.path.clone(),
+            complete_decision("缓存", Advice::Clean),
+        );
+        decisions.insert(
+            child.path.clone(),
+            complete_decision("保留子组", Advice::Clean),
+        );
+        let keep_list = KeepList::default();
+        page.apply_recognition(&decisions, &keep_list);
+        let mut tour = build_tour(root, 1, &[&page]).expect("tour");
+        let child_key = tour
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|e| e.path == child.path))
+            .expect("child group")
+            .key
+            .clone();
+        let unrelated = guard_entry(r"Q:\Other\manual.tmp", 7, false, Advice::Review);
+        let mut basket = Basket::default();
+        basket.toggle(&parent, &keep_list);
+        basket.toggle(&unrelated, &keep_list);
+
+        tour.choose(&child_key, Choice::Keep);
+        let kept = kept_paths(&tour);
+        assert_eq!(kept, vec![child.path.clone()]);
+        let mut old = cleanup(Phase::Ready, basket.entries().to_vec(), checked(2));
+        assert!(old.ready());
+        let removed = prune_kept_conflicts(&mut basket, &mut old, &kept);
+        assert_eq!(removed, vec![parent.path.clone()]);
+        assert!(!basket.contains(&parent.path));
+        assert!(basket.contains(&unrelated.path));
+        assert!(!old.ready());
+
+        // Undo returns the plan to the original choice, but must not silently
+        // re-check the parent that the explicit Keep had removed.
+        assert!(tour.undo());
+        assert!(kept_paths(&tour).is_empty());
+        let mut after_undo = cleanup(Phase::Ready, basket.entries().to_vec(), checked(1));
+        let removed_after_undo = prune_kept_conflicts(&mut basket, &mut after_undo, &[]);
+        assert!(removed_after_undo.is_empty());
+        assert!(!basket.contains(&parent.path));
+        assert!(basket.contains(&unrelated.path));
+        assert_eq!(
+            basket
+                .entries()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>(),
+            vec![unrelated.path.clone()]
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn keep_guard_unions_paused_and_other_drive_tours_for_preview_and_submit() {
+        use crate::proactive::{Choice, build_tour};
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+        use dashao_huo::page::Page;
+        use dashao_huo::scan::Update;
+
+        let keep_list = KeepList::default();
+        let build = |root: PathBuf,
+                     parent_path: &str,
+                     child_path: &str,
+                     parent_size: u64,
+                     child_size: u64,
+                     keep_list: &KeepList|
+         -> (crate::proactive::Tour, Entry, Entry) {
+            let parent = guard_entry(parent_path, parent_size, true, Advice::Clean);
+            let child = guard_entry(child_path, child_size, true, Advice::Clean);
+            let mut page = Page::new(root.clone());
+            page.apply(Update::Listed(vec![parent.clone(), child.clone()]));
+            page.apply(Update::Done);
+            let mut decisions = HashMap::new();
+            decisions.insert(
+                parent.path.clone(),
+                complete_decision("缓存", Advice::Clean),
+            );
+            decisions.insert(
+                child.path.clone(),
+                complete_decision("保留子项", Advice::Clean),
+            );
+            page.apply_recognition(&decisions, keep_list);
+            let mut tour = build_tour(root, 1, &[&page]).expect("tour");
+            let child_key = tour
+                .groups
+                .iter()
+                .find(|g| g.items.iter().any(|e| e.path == child.path))
+                .expect("child group")
+                .key
+                .clone();
+            tour.choose(&child_key, Choice::Keep);
+            (tour, parent, child)
+        };
+        let (mut q_tour, q_parent, q_child) = build(
+            PathBuf::from(r"Q:\"),
+            r"Q:\Cache",
+            r"Q:\Cache\kept",
+            300,
+            100,
+            &keep_list,
+        );
+        // Manual takeover pauses the walk, but its explicit Keep must keep
+        // guarding the shared basket.
+        q_tour.paused = true;
+        let (r_tour, r_parent, r_child) = build(
+            PathBuf::from(r"R:\"),
+            r"R:\Cache",
+            r"R:\Cache\kept",
+            200,
+            50,
+            &keep_list,
+        );
+        let kept = crate::cleanup::all_kept_paths([&q_tour, &r_tour].into_iter());
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&q_child.path));
+        assert!(kept.contains(&r_child.path));
+
+        let unrelated = guard_entry(r"Q:\Other\manual.tmp", 7, false, Advice::Review);
+        let mut basket = Basket::default();
+        for entry in [&q_parent, &r_parent, &unrelated] {
+            basket.toggle(entry, &keep_list);
+        }
+        let mut preview = cleanup(Phase::Ready, basket.entries().to_vec(), checked(3));
+        assert!(preview.ready());
+        let removed = prune_kept_conflicts(&mut basket, &mut preview, &kept);
+        assert_eq!(removed.len(), 2, "{removed:?}");
+        assert!(!basket.contains(&q_parent.path));
+        assert!(!basket.contains(&r_parent.path));
+        assert!(basket.contains(&unrelated.path));
+        assert!(!preview.ready());
+        assert!(preview.idle() && preview.items.is_empty());
+        assert_eq!((basket.len(), basket.bytes()), (1, 7));
+    }
+
+    #[test]
+    fn preview_rejects_identity_expiry_source_switch_and_drive_switch() {
+        use crate::cleanup::{preview_binding_matches, selection_matches_preview_items};
+        use crate::flow::SelectionSource;
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+
+        let keep = KeepList::default();
+        let installer = guard_entry(r"Q:\Downloads\setup.msi", 17, false, Advice::Suggested);
+        let selection =
+            Basket::default().isolated_snapshot(std::slice::from_ref(&installer), &keep);
+        let old_items = selection.entries().to_vec();
+        assert!(selection_matches_preview_items(&old_items, &selection));
+
+        // Object replacement expires the identity snapshot; the old Ready
+        // item list can no longer satisfy the execute comparison.
+        let replaced = guard_entry(r"Q:\Downloads\setup.msi", 18, false, Advice::Suggested);
+        let expired = Basket::default().isolated_snapshot(&[replaced], &keep);
+        assert!(!selection_matches_preview_items(&old_items, &expired));
+
+        // Undo/removal leaves an empty plan snapshot: the old items fail.
+        let removed = Basket::default().isolated_snapshot(&[], &keep);
+        assert!(!selection_matches_preview_items(&old_items, &removed));
+
+        // Source or drive changes invalidate the preview binding even when
+        // path strings/items happen to look similar.
+        let drive = Path::new(r"Q:\");
+        assert!(preview_binding_matches(
+            SelectionSource::Plan,
+            Some(drive),
+            SelectionSource::Plan,
+            Some(PathBuf::from(r"Q:\")),
+        ));
+        assert!(!preview_binding_matches(
+            SelectionSource::Plan,
+            Some(drive),
+            SelectionSource::Manual,
+            Some(PathBuf::from(r"Q:\")),
+        ));
+        assert!(!preview_binding_matches(
+            SelectionSource::Manual,
+            Some(drive),
+            SelectionSource::Plan,
+            Some(PathBuf::from(r"Q:\")),
+        ));
+        assert!(!preview_binding_matches(
+            SelectionSource::Plan,
+            Some(drive),
+            SelectionSource::Plan,
+            Some(PathBuf::from(r"R:\")),
+        ));
+    }
+
+    #[test]
+    fn plan_preview_rejects_known_duplicate_conflict_and_protected_rows() {
+        use crate::flow::SelectionSource;
+        use dashao_huo::basket::Basket;
+        use dashao_huo::keep::KeepList;
+
+        let keep = KeepList::default();
+        let a = guard_entry(r"Q:\Downloads\a.zip", 100, false, Advice::Suggested);
+        let b = guard_entry(r"Q:\Downloads\b.zip", 100, false, Advice::Suggested);
+        let mut manual = Basket::default();
+        manual.toggle(&b, &keep);
+        assert!(!manual.remember_group([&a, &b].into_iter()));
+
+        // The isolated plan snapshot keeps the known duplicate-group
+        // registry instead of starting blind from an empty Basket: picking
+        // every copy (or their covering folder) suspends and blocks submit.
+        let plan = manual.isolated_snapshot(&[a.clone(), b.clone()], &keep);
+        assert!(plan.has_unresolved_conflict());
+        let suspended = suspended_conflict_picks(&plan);
+        assert_eq!(
+            suspended.first().map(|e| e.path.clone()),
+            Some(a.path.clone())
+        );
+        let mut stale_preview = cleanup(Phase::Ready, plan.entries().to_vec(), checked(1));
+        assert!(stale_preview.ready());
+        stale_preview.reset();
+        assert!(!stale_preview.ready());
+
+        let dir = guard_entry(r"Q:\Downloads", 200, true, Advice::Suggested);
+        let covering = manual.isolated_snapshot(std::slice::from_ref(&dir), &keep);
+        assert!(covering.has_unresolved_conflict());
+        assert!(covering.is_empty());
+        assert_eq!(
+            suspended_conflict_picks(&covering)
+                .first()
+                .map(|e| e.path.clone()),
+            Some(dir.path)
+        );
+        assert_eq!((manual.len(), manual.bytes()), (1, 100));
+
+        let protected = guard_entry(r"Q:\Downloads\protected.dat", 50, false, Advice::Protected);
+        let mut incomplete = guard_entry(r"Q:\Downloads\partial.bin", 50, false, Advice::Review);
+        incomplete.complete = false;
+        let filtered = manual.isolated_snapshot(&[protected.clone(), incomplete.clone()], &keep);
+        assert!(filtered.is_empty());
+        assert!(!filtered.contains(&protected.path));
+        assert!(!filtered.contains(&incomplete.path));
+        let _ = SelectionSource::Plan;
     }
 }

@@ -214,6 +214,17 @@ impl Index {
         &self.root
     }
 
+    /// The binary crate cannot see `root()`/`get()`; these are the two
+    /// facts projection needs: is this a whole-volume snapshot, and does
+    /// it cleanly cover `path`?
+    pub fn is_volume(&self) -> bool {
+        self.root.parent().is_none()
+    }
+
+    pub fn covers(&self, path: &Path) -> bool {
+        self.get(path).is_some()
+    }
+
     pub(crate) fn snapshot_fresh(&self) -> bool {
         self.snapshot.is_some_and(|stamp| {
             snapshot::Stamp::capture(&self.root).is_some_and(|now| stamp.valid(now))

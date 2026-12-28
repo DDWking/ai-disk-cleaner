@@ -1,0 +1,100 @@
+{
+  "generatedAt": "2026-12-28T17:18:51.986Z",
+  "demoBaseline": {
+    "source": "D:\\dashaohuo-motion-lab\\minimax-astra-fusion\\src\\scene.js",
+    "strip": "verify/driveanim-demo-strip.png",
+    "frameCount": 12
+  },
+  "s1_coldSwitchAndDualGate": {
+    "pass": true,
+    "peakYawC": -34,
+    "peakYawD": 34,
+    "peakScaleD": 0.255,
+    "preparingCreep": {
+      "from": 0.9033,
+      "to": 0.9438
+    },
+    "midRollValueGb": 346.2,
+    "finalD": "412.6 GB"
+  },
+  "s2_stopUnlocksAndStaleDropped": {
+    "pass": true,
+    "staleEventsDropped": 7,
+    "stopDuringPreparingVerified": true
+  },
+  "s3_cacheHitReturnZeroStartScan": {
+    "pass": true,
+    "startCallsBefore": 2,
+    "startCallsAfter": 2,
+    "cacheHitCount": 2,
+    "restoredEvidenceReady": true
+  },
+  "s4_volumeSwapTriggersRescan": {
+    "pass": true,
+    "oldVolumeSerial": "2222BBBB",
+    "newVolumeSerial": "9999ZZZZ",
+    "startCallsBeforeSwap": 2,
+    "startCallsAfterSwap": 3,
+    "newVolumeTotalGb": "528.4"
+  },
+  "s5_switchDuringSettlingPreservesCache": {
+    "pass": true,
+    "startCallsUnchanged": true,
+    "restoredD": "412.6 GB"
+  },
+  "s6_midFlightReverseAndTripleClick": {
+    "twoDrive_C_D_C_D": {
+      "pass": true,
+      "retargetCount": 2,
+      "maxJumpPx": 0,
+      "finalDisk": "D",
+      "finalCenter": "412.6 GB"
+    },
+    "threeDrive_C_D_E_C": {
+      "pass": true,
+      "retargetCount": 2,
+      "maxJumpPx": 0,
+      "finalDisk": "C",
+      "finalCenter": "284.5 GB"
+    }
+  },
+  "s7_aiSessionLocksSwitchUntilCancel": {
+    "pass": true,
+    "lockedWhileRunning": true,
+    "lockedWhilePaused": true,
+    "unlockedAfterCancel": true
+  },
+  "s8_evidenceFailedTruncatedAndMissingIndex": {
+    "pass": true,
+    "truncated": {
+      "autoRebuildCount": 0,
+      "aiCallsForTruncScan": 0,
+      "readOnlyCacheReturnZeroStartScan": true
+    },
+    "missingIndex": {
+      "autoRebuildCount": 1,
+      "lockedDuringRebuild": true,
+      "settledTo": "412.6 GB"
+    }
+  },
+  "sE_scanErrorRecovery": {
+    "pass": true,
+    "errorBubble": "scanError",
+    "recoveredTo": "C: 284.5 GB (cache hit)"
+  },
+  "sF_stretchedWide": {
+    "pass": true,
+    "pinnedPipLogicalX": -177.42,
+    "midFlightPoseDCx": 185.53,
+    "finalCenter": "412.6 GB"
+  },
+  "video": {
+    "path": "verify/driveanim-app.mp4",
+    "frames": 108,
+    "fps": 30,
+    "bytes": 357161
+  },
+  "exceptions": [],
+  "consoleErrors": [],
+  "allPassed": true
+}

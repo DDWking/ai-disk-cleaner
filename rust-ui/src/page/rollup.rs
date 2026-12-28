@@ -209,6 +209,7 @@ mod tests {
         ]));
         root.apply(Update::Insights(vec![(docs, facts)]));
         root.apply(Update::Done);
+        root.mark_ai_analyzed();
         root.filter = Filter::Advice(Advice::Protected);
         root.rebuild();
         assert_eq!(root.visible, [0]);
@@ -224,6 +225,7 @@ mod tests {
             entry("Q:/文档/.git", 1, true),
         ]));
         docs.apply(Update::Done);
+        docs.mark_ai_analyzed();
         assert_eq!(docs.totals[&ORANGE], 14 * GIB);
         assert_eq!(root.totals[&ORANGE], 10 * GIB);
         docs.query = "no match".into();
@@ -233,7 +235,10 @@ mod tests {
         history.remember(&mut docs);
         for _ in 0..2 {
             history.apply(&mut root, &keep);
-            assert!(root.visible.is_empty());
+            // Protected view lists the mixed folder itself (its
+            // unclaimed remainder is in the Protected total) instead
+            // of an empty list under a nonzero total.
+            assert_eq!(root.visible, [0]);
             assert!(root.mixed_folder(0));
             assert_eq!(root.entries[0].advice, Advice::Protected);
             assert_eq!(root.suggested_inside(0), 14 * GIB);
@@ -242,12 +247,24 @@ mod tests {
         }
         root.filter = ORANGE;
         root.rebuild();
-        assert_eq!(root.visible.len(), 3);
-        assert!(root.visible.iter().all(|&i| !root.entries[i].is_dir));
-        assert_eq!(
-            root.relative_parent(root.visible[1]),
-            Some(Path::new("文档"))
-        );
+        // Flattened: the shared suggestion files themselves list at the
+        // drive beside the direct other.zip row, each with its source
+        // parent (文档); the mixed 文档 folder stays Protected.
+        assert_eq!(root.visible, [1, 2, 3]);
+        assert!(root.visible.iter().all(|&i| !root.browse_only(i)));
+        assert_eq!(root.relative_parent(2), Some(Path::new("文档")));
+        assert_eq!(root.relative_parent(3), Some(Path::new("文档")));
+        root.query = "a.zip".into();
+        root.rebuild();
+        let shared = root
+            .visible
+            .iter()
+            .find(|&&i| root.entries[i].name == "a.zip")
+            .unwrap();
+        assert_eq!(root.relative_parent(*shared), Some(Path::new("文档")));
+        root.query.clear();
+        root.rebuild();
+        assert_eq!(root.visible, [1, 2, 3]);
         root.apply_duplicates(&[], &keep);
         history.apply(&mut root, &keep);
         assert_eq!(root.totals[&ORANGE], 24 * GIB);
@@ -271,6 +288,7 @@ mod tests {
         let groups = vec![copies.clone()];
         docs.apply(Update::Listed(copies.clone()));
         docs.apply(Update::Done);
+        docs.mark_ai_analyzed();
         let keep = KeepList::default();
         docs.apply_duplicates(&groups, &keep);
         let mut history = SuggestionHistory::default();
@@ -284,7 +302,27 @@ mod tests {
         root.rebuild();
         history.apply(&mut root, &keep);
         assert_eq!(root.totals[&ORANGE], 24 * GIB);
+        // Flattened at the drive: the two verified copies fold into one
+        // copies group beside the direct other.zip row, and expansion
+        // reveals both real paths without double-charging (24 GiB total).
         assert_eq!(root.group_count(), 1);
+        assert_eq!(root.visible, [1, 2, 3]);
+        assert!(root.visible.iter().all(|&i| !root.browse_only(i)));
+        assert_eq!(root.suggested_inside(0), 14 * GIB);
+        let group_pos = (0..root.row_count())
+            .find(|&n| matches!(root.row_at(n), Some(TableRow::Group(_))))
+            .expect("copies group");
+        let Some(TableRow::Group(group_id)) = root.row_at(group_pos) else {
+            panic!("group row");
+        };
+        assert_eq!(root.result_group(group_id).unwrap().members, [2, 3]);
+        assert!(root.toggle_group(group_pos));
+        assert_eq!(root.row_at(group_pos + 1), Some(TableRow::Child(2)));
+        assert_eq!(root.row_at(group_pos + 2), Some(TableRow::Child(3)));
+        // On the 文档 page itself the same-layer copies still fold.
+        docs.filter = ORANGE;
+        docs.rebuild();
+        assert_eq!(docs.group_count(), 1);
         root.apply_duplicates(&groups, &keep);
         history.apply(&mut root, &keep);
         assert_eq!(root.totals[&ORANGE], 24 * GIB);

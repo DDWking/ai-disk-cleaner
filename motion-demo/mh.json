@@ -1,0 +1,82 @@
+{
+  "version": 3,
+  "projectType": "standard",
+  "runtimeVersion": 1,
+  "entry": "src/scene.js",
+  "width": 1280,
+  "height": 800,
+  "duration": 21,
+  "fps": 60,
+  "parameters": {
+    "initialHold": {
+      "kind": "number",
+      "label": "启动停顿 (s)",
+      "group": "Logo 启动",
+      "default": 0.16,
+      "min": 0,
+      "max": 0.6,
+      "step": 0.02
+    },
+    "sweepDuration": {
+      "kind": "number",
+      "label": "扫圈时长 (s)",
+      "group": "Logo 启动",
+      "default": 2.0,
+      "min": 1.0,
+      "max": 3.0,
+      "step": 0.05
+    },
+    "sweepGamma": {
+      "kind": "number",
+      "label": "扫圈曲线指数",
+      "group": "Logo 启动",
+      "default": 0.74,
+      "min": 0.5,
+      "max": 1.2,
+      "step": 0.02
+    },
+    "logoScale": {
+      "kind": "number",
+      "label": "开场 Logo 缩放",
+      "group": "视觉",
+      "default": 1.25,
+      "min": 0.9,
+      "max": 1.8,
+      "step": 0.05
+    },
+    "backdrop": {
+      "kind": "select",
+      "label": "空间光影氛围",
+      "group": "视觉",
+      "default": "ceramic",
+      "options": [
+        { "label": "暖白陶瓷呼吸感", "value": "ceramic" },
+        { "label": "冷雾桌面质感", "value": "desktop" },
+        { "label": "深炭工业实验室", "value": "dark" }
+      ]
+    },
+    "accentStyle": {
+      "kind": "select",
+      "label": "核心生命色",
+      "group": "视觉",
+      "default": "vermilion",
+      "options": [
+        { "label": "大扫货朱砂橙", "value": "vermilion" },
+        { "label": "脉冲钴蓝", "value": "cobalt" },
+        { "label": "松石青绿", "value": "jade" }
+      ]
+    },
+    "showCursor": {
+      "kind": "boolean",
+      "label": "显示交互指针",
+      "group": "演示辅助",
+      "default": true
+    },
+    "showChapterPill": {
+      "kind": "boolean",
+      "label": "底部节拍导览",
+      "group": "演示辅助",
+      "default": true
+    }
+  }
+}

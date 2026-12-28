@@ -1,0 +1,22 @@
+[package]
+name = "dashao-huo"
+version = "0.1.0-b.a408a05"
+edition = "2024"
+publish = false
+
+# Library dependencies of rust-ui@a408a05. No GPUI, executable or Windows resource build.
+[dependencies]
+base64 = "0.22"
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+url = "2.5"
+crc32fast = "1"
+chrono = "0.4"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_ProcessStatus", "Win32_System_RestartManager", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+windows-core = "0.62.2"
+
+[lib]
+test = false
+doctest = false

@@ -117,7 +117,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::{Advice, Kind, Page, Path, PathBuf, Update, find, model};
-    #[test]
+    #[core::prelude::v1::test]
     fn reveal_respects_sort_and_avoids_ambiguous_case_fallback() {
         let mut page = Page::new(PathBuf::new());
         let rows = ["Photo", "Other", "PHOTO"]

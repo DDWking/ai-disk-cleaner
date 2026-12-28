@@ -53,15 +53,9 @@ public partial class App : Application
             base.OnStartup(e);
             return;
         }
-        // Only the elevated process may load settings, open a window or scan a drive.
-        if (!ElevationHelper.IsAdministrator())
-        {
-            bool started = ElevationHelper.TryElevateOnStartup(true, false, e.Args, false,
-                () => ElevationHelper.TryRestartAsAdministrator(out _));
-            Shutdown(started ? 0 : 1);
-            return;
-        }
-
+        // The application is usable as a standard user. MFT is attempted first
+        // by the scanner and falls back to the safe recursive reader when the
+        // current token cannot access it; startup never adds an elevation page.
         Settings = AppSettings.Load();
         if (!ThemeService.IsAvailable(Settings.Theme)) Settings.Theme = AppTheme.Light;
         Loc.Lang = Settings.Lang;

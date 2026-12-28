@@ -1,0 +1,221 @@
+{
+  "ok": true,
+  "checks": [
+    "canvas confirming before P4 run",
+    "running has only progress",
+    "protected local item blocked, no preselection",
+    "real source and evidence refs",
+    "local why",
+    "local impact, no request",
+    "one explicit IPC and double rings",
+    "inline retry",
+    "inline answer, selection unchanged",
+    "plain text only",
+    "late answer discarded on card switch",
+    "kept child shields parent",
+    "server rejection does not animate or select",
+    "card list sector and orb agree",
+    "badge on the selected sector",
+    "orb responds to pointer",
+    "orb opens review-only plan",
+    "row removal ejects and clears total",
+    "hover leave returns to zero",
+    "dock and summary agree",
+    "reopen via sector",
+    "rescan restores no selections",
+    "compact viewport fits question and orb",
+    "switch version resets backend and UI choices"
+  ],
+  "geometries": [],
+  "network": [],
+  "calls": [
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 1
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-3",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-1"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_ask",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "questionId": "impact"
+      }
+    },
+    {
+      "cmd": "ai_ask",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "questionId": "impact"
+      }
+    },
+    {
+      "cmd": "ai_ask",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "questionId": "why"
+      }
+    },
+    {
+      "cmd": "ai_ask",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "questionId": "impact"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id1",
+        "action": "keep"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id1",
+        "action": "unkeep"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "add"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "add"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "remove"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "add"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "remove"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "add"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 2
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 3
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "add"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "",
+        "action": "reset"
+      }
+    }
+  ],
+  "targets": []
+}

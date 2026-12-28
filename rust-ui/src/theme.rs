@@ -62,20 +62,20 @@ pub struct Palette {
 }
 
 pub const LIGHT: Palette = Palette {
-    ink: 0x161615,
-    muted: 0x73716e,
-    orange: 0xff4d00,
+    ink: 0x1d2028,
+    muted: 0x697281,
+    orange: 0xff5000,
     rust: 0xc43b08,
-    tint: 0xfff1eb,
-    side: 0xf7f6f4,
-    line: 0xe9e8e5,
+    tint: 0xffede2,
+    side: 0xf8f8f7,
+    line: 0xe6e8ec,
     white: 0xffffff,
     body: 0x575651,
     border_soft: 0xf2f1ef,
     control_hover: 0xecebe8,
     control_active: 0xe5e4e1,
     subtle_hover: 0xf9f8f6,
-    row_hover: 0xefeeeb,
+    row_hover: 0xf6f7f9,
     surface: 0xfafaf9,
     ready: 0x29936f,
     action_muted: 0xb8b6b2,
@@ -113,7 +113,7 @@ pub fn palette() -> &'static Palette {
 mod tests {
     use super::{LIGHT, Theme, active, palette, set_active};
 
-    #[test]
+    #[core::prelude::v1::test]
     fn only_the_light_theme_is_available_and_dark_falls_back() {
         assert!(Theme::Light.available());
         assert!(!Theme::Dark.available());

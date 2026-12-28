@@ -11,6 +11,10 @@ use std::{
 const PARALLEL: usize = 4;
 const LARGE: u64 = 500 * 1024 * 1024;
 
+fn item_stamp(item: &Entry) -> ObjectStamp {
+    evidence::live_object_stamp(item).unwrap_or_else(|| ObjectStamp::from_entry(item))
+}
+
 fn generic(item: &Entry, decision: &Decision) -> bool {
     decision.purpose.eq_ignore_ascii_case(&item.name)
         || matches!(
@@ -93,17 +97,7 @@ impl Plan<'_> {
         self.stop.load(Ordering::Acquire)
     }
 
-    pub(super) fn cached<'a>(
-        &self,
-        cache: &'a Cache,
-        key: &str,
-        item: &Entry,
-        privacy: &Privacy,
-        card: &Value,
-    ) -> Option<&'a Decision> {
-        self.cached_inner(cache, key, item, privacy, card, false)
-    }
-
+    #[cfg(test)]
     pub(super) fn cached_display<'a>(
         &self,
         cache: &'a Cache,
@@ -113,6 +107,21 @@ impl Plan<'_> {
         card: &Value,
     ) -> Option<&'a Decision> {
         self.cached_inner(cache, key, item, privacy, card, true)
+            .map(|(decision, _)| decision)
+    }
+
+    /// Like `cached`, also returning the deeper-fingerprint key the
+    /// record expects (if it was refined) so publication can preserve
+    /// the exact verification identity.
+    fn cached_match<'a>(
+        &self,
+        cache: &'a Cache,
+        key: &str,
+        item: &Entry,
+        privacy: &Privacy,
+        card: &Value,
+    ) -> Option<(&'a Decision, Option<String>)> {
+        self.cached_inner(cache, key, item, privacy, card, false)
     }
 
     fn cached_inner<'a>(
@@ -123,12 +132,12 @@ impl Plan<'_> {
         privacy: &Privacy,
         card: &Value,
         allow_protected: bool,
-    ) -> Option<&'a Decision> {
+    ) -> Option<(&'a Decision, Option<String>)> {
         if self.cancelled() {
             return None;
         }
         if let Some(decision) = self.cached_at(cache, key, item, privacy, allow_protected) {
-            return Some(decision);
+            return Some((decision, cache.deep_key(key).map(str::to_owned)));
         }
         let scope = self.scope?;
         let legacy = evidence::legacy_card(scope, item, privacy, card)?;
@@ -137,6 +146,7 @@ impl Plan<'_> {
             return None;
         }
         self.cached_at(cache, &legacy_key, item, privacy, allow_protected)
+            .map(|decision| (decision, cache.deep_key(&legacy_key).map(str::to_owned)))
     }
 
     fn cached_at<'a>(
@@ -149,6 +159,11 @@ impl Plan<'_> {
     ) -> Option<&'a Decision> {
         let decision = cache.get(key)?;
         if stale_decision(item, decision) {
+            return None;
+        }
+        if let Some(object) = cache.object(key)
+            && !object.matches_live(item)
+        {
             return None;
         }
         if let Some(expected) = cache.deep_key(key) {
@@ -190,10 +205,20 @@ impl Plan<'_> {
         reuse: Reuse,
         request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
     ) {
-        self.execute_internal(items, send, path, reuse, &HashSet::new(), request);
+        let mut ignore = |_: &Path, _: &str, _: Option<&str>| {};
+        self.execute_internal(
+            items,
+            send,
+            path,
+            reuse,
+            &HashSet::new(),
+            request,
+            &mut ignore,
+        );
     }
 
-    pub(super) fn execute_checkpointed(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_checkpointed_recording(
         &self,
         items: &[Entry],
         send: impl FnMut(Event),
@@ -201,10 +226,12 @@ impl Plan<'_> {
         reuse: Reuse,
         skip_requests: &HashSet<PathBuf>,
         request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
+        on_key: &mut dyn FnMut(&Path, &str, Option<&str>),
     ) {
-        self.execute_internal(items, send, path, reuse, skip_requests, request);
+        self.execute_internal(items, send, path, reuse, skip_requests, request, on_key);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_internal(
         &self,
         items: &[Entry],
@@ -213,11 +240,22 @@ impl Plan<'_> {
         reuse: Reuse,
         skip_requests: &HashSet<PathBuf>,
         request: impl Fn(&[Pending<'_>]) -> Result<Reply, String> + Sync,
+        on_key: &mut dyn FnMut(&Path, &str, Option<&str>),
     ) {
         let targets: Vec<_> = items
             .iter()
             .take_while(|_| !self.cancelled())
-            .filter(|item| evidence::eligible(item, self.keep))
+            .filter(|item| {
+                evidence::eligible(item, self.keep)
+                    || evidence::eligible_labelled(
+                        item,
+                        self.keep,
+                        self.scope
+                            .and_then(|scope| scope.index.as_deref())
+                            .and_then(|index| index.get(&item.path))
+                            .is_some_and(|total| total.facts.labelled_protection()),
+                    )
+            })
             .collect();
         if self.cancelled() {
             return;
@@ -266,19 +304,24 @@ impl Plan<'_> {
             if let Some(mut card) = card {
                 let key = cache::fingerprint(self.config, item, &card);
                 if reuse == Reuse::Allowed
-                    && let Some(decision) = self.cached(&cache, &key, item, &privacy, &card)
+                    && let Some((decision, matched_deep)) =
+                        self.cached_match(&cache, &key, item, &privacy, &card)
                 {
-                    let deep_key = cache.deep_key(&key);
-                    if self.scope.is_some() && deep_key.is_none() {
+                    let deep_key = matched_deep.as_deref();
+                    if self.scope.is_some() && item.is_dir && deep_key.is_none() {
                         uncertain.consider(item, id, &key, Some(decision));
-                    } else if deep_key.is_some() && self.scope.is_some() {
+                    } else if deep_key.is_some() && self.scope.is_some() && item.is_dir {
                         refined_parents.push(*item);
                     }
+                    on_key(&item.path, &key, deep_key);
+                    let stamp = evidence::live_object_stamp(item)
+                        .or_else(|| Some(ObjectStamp::from_entry(item)));
                     send(Event::Identified {
                         path: item.path.clone(),
                         decision: decision.clone(),
                         cached: true,
                         entry: (*item).clone(),
+                        stamp,
                     });
                     identified.insert(item.path.clone());
                     done += 1;
@@ -287,7 +330,19 @@ impl Plan<'_> {
                 }
                 if skip_requests.contains(&item.path) {
                     // Already identified/failed in the checkpoint: never
-                    // silently re-request it during a normal/continue run.
+                    // silently re-request it during a normal/continue run,
+                    // and never drop it silently either -- with no valid
+                    // cached decision the item is an honest, retryable
+                    // pending result, not an analysis recommendation.
+                    failed.insert(item.path.clone());
+                    send(Event::Failed {
+                        count: 1,
+                        reason: tr!("本机缓存已失效，未取得分析结果，可重新识别").into(),
+                        paths: vec![item.path.clone()],
+                        entries: vec![(*item).clone()],
+                        paid: false,
+                        stamps: vec![evidence::live_object_stamp(item)],
+                    });
                     done += 1;
                     send(Event::Progress { done, total });
                     continue;
@@ -298,8 +353,18 @@ impl Plan<'_> {
                     id,
                     key,
                     card,
+                    stamp: item_stamp(item),
                 });
             } else if skip_requests.contains(&item.path) {
+                failed.insert(item.path.clone());
+                send(Event::Failed {
+                    count: 1,
+                    reason: tr!("本机缓存已失效，未取得分析结果，可重新识别").into(),
+                    paths: vec![item.path.clone()],
+                    entries: vec![(*item).clone()],
+                    paid: false,
+                    stamps: vec![evidence::live_object_stamp(item)],
+                });
                 done += 1;
                 send(Event::Progress { done, total });
             } else {
@@ -311,6 +376,7 @@ impl Plan<'_> {
                     paths: vec![item.path.clone()],
                     entries: vec![(*item).clone()],
                     paid: false,
+                    stamps: vec![evidence::live_object_stamp(item)],
                 });
                 send(Event::Progress { done, total });
             }
@@ -334,6 +400,8 @@ impl Plan<'_> {
                         done += batch.len();
                         let entries: Vec<_> = batch.iter().map(|row| row.item.clone()).collect();
                         let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+                        let stamps: Vec<_> =
+                            entries.iter().map(evidence::live_object_stamp).collect();
                         for path in &paths {
                             failed.insert(path.clone());
                         }
@@ -343,6 +411,7 @@ impl Plan<'_> {
                             paths,
                             entries,
                             paid: false,
+                            stamps,
                         });
                         send(Event::Progress { done, total });
                         return;
@@ -363,6 +432,8 @@ impl Plan<'_> {
                         done += batch.len();
                         let entries: Vec<_> = batch.iter().map(|row| row.item.clone()).collect();
                         let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+                        let stamps: Vec<_> =
+                            entries.iter().map(evidence::live_object_stamp).collect();
                         for path in &paths {
                             failed.insert(path.clone());
                         }
@@ -372,6 +443,7 @@ impl Plan<'_> {
                             paths,
                             entries,
                             paid: true,
+                            stamps,
                         });
                         send(Event::Progress { done, total });
                         return;
@@ -383,31 +455,59 @@ impl Plan<'_> {
                         break;
                     }
                     let decision = answers.remove(&row.id);
-                    if self.scope.is_some() {
-                        uncertain.consider(row.item, row.id, &row.key, decision.as_ref());
-                        if let Some(decision) = decision {
-                            cache.insert(row.key.clone(), decision.clone());
+                    let live = evidence::live_object_stamp(row.item);
+                    if let Some(decision) = decision {
+                        // The answer was produced from a card sampled before
+                        // the request. If the local object changed meanwhile
+                        // (type/size/time/identity), never attach the old
+                        // answer to the new object.
+                        if !row.stamp.still_current(row.item, live.as_ref()) {
+                            failed.insert(row.item.path.clone());
+                            missing_entries.remove(&row.item.path);
+                            send(Event::Failed {
+                                count: 1,
+                                reason: tr!("项目已变化，请刷新后重新选择").into(),
+                                paths: vec![row.item.path.clone()],
+                                entries: vec![row.item.clone()],
+                                paid: true,
+                                stamps: vec![live],
+                            });
+                            continue;
+                        }
+                        let stamp = live.or_else(|| Some(row.stamp.clone()));
+                        if self.scope.is_some() {
+                            if row.item.is_dir {
+                                uncertain.consider(row.item, row.id, &row.key, Some(&decision));
+                            }
+                            cache.insert(row.key.clone(), decision.clone(), stamp);
                             updated = true;
+                            on_key(&row.item.path, &row.key, None);
                             send(Event::Identified {
                                 path: row.item.path.clone(),
                                 decision,
                                 cached: false,
                                 entry: row.item.clone(),
+                                stamp: Some(row.stamp.clone()),
                             });
                             identified.insert(row.item.path.clone());
                         } else {
-                            missing_entries.insert(row.item.path.clone(), row.item.clone());
+                            cache.insert(row.key.clone(), decision.clone(), stamp);
+                            updated = true;
+                            on_key(&row.item.path, &row.key, None);
+                            send(Event::Identified {
+                                path: row.item.path.clone(),
+                                decision,
+                                cached: false,
+                                entry: row.item.clone(),
+                                stamp: Some(row.stamp.clone()),
+                            });
+                            identified.insert(row.item.path.clone());
                         }
-                    } else if let Some(decision) = decision {
-                        cache.insert(row.key.clone(), decision.clone());
-                        updated = true;
-                        send(Event::Identified {
-                            path: row.item.path.clone(),
-                            decision,
-                            cached: false,
-                            entry: row.item.clone(),
-                        });
-                        identified.insert(row.item.path.clone());
+                    } else if self.scope.is_some() {
+                        if row.item.is_dir {
+                            uncertain.consider(row.item, row.id, &row.key, None);
+                        }
+                        missing_entries.insert(row.item.path.clone(), row.item.clone());
                     } else {
                         missing_rows.push(row.item.clone());
                         failed.insert(row.item.path.clone());
@@ -456,10 +556,12 @@ impl Plan<'_> {
                     })
                     .map(|entry| (*entry).clone())
                     .collect();
+                let stamps = remaining.iter().map(evidence::live_object_stamp).collect();
                 send(Event::NotStarted {
                     count: remaining.len(),
                     paths: remaining.iter().map(|e| e.path.clone()).collect(),
                     entries: remaining,
+                    stamps,
                 });
                 send(Event::Progress { done, total });
                 return;
@@ -496,6 +598,7 @@ impl Plan<'_> {
                     id,
                     key,
                     card,
+                    stamp: item_stamp(item),
                 });
             }
             let mut child_seen: HashSet<PathBuf> = HashSet::new();
@@ -524,13 +627,18 @@ impl Plan<'_> {
                 };
                 let key = cache::fingerprint(self.config, item, &card);
                 if reuse == Reuse::Allowed
-                    && let Some(decision) = self.cached(&cache, &key, item, &privacy, &card)
+                    && let Some((decision, matched_deep)) =
+                        self.cached_match(&cache, &key, item, &privacy, &card)
                 {
+                    on_key(&item.path, &key, matched_deep.as_deref());
+                    let stamp = evidence::live_object_stamp(item)
+                        .or_else(|| Some(ObjectStamp::from_entry(item)));
                     send(Event::Identified {
                         path: item.path.clone(),
                         decision: decision.clone(),
                         cached: true,
                         entry: item.clone(),
+                        stamp,
                     });
                     identified.insert(item.path.clone());
                     continue;
@@ -542,6 +650,7 @@ impl Plan<'_> {
                     id,
                     key,
                     card,
+                    stamp: item_stamp(item),
                 });
             }
             if !extra.is_empty() && !self.cancelled() {
@@ -560,6 +669,8 @@ impl Plan<'_> {
                                     .filter(|row| !identified.contains(&row.item.path))
                                     .map(|row| row.item.clone())
                                     .collect();
+                                let stamps: Vec<_> =
+                                    entries.iter().map(evidence::live_object_stamp).collect();
                                 for entry in &entries {
                                     failed.insert(entry.path.clone());
                                 }
@@ -570,6 +681,7 @@ impl Plan<'_> {
                                         entries,
                                         reason,
                                         paid: false,
+                                        stamps,
                                     });
                                 }
                             }
@@ -591,6 +703,8 @@ impl Plan<'_> {
                                         .filter(|row| !identified.contains(&row.item.path))
                                         .map(|row| row.item.clone())
                                         .collect();
+                                    let stamps: Vec<_> =
+                                        entries.iter().map(evidence::live_object_stamp).collect();
                                     for entry in &entries {
                                         failed.insert(entry.path.clone());
                                     }
@@ -601,6 +715,7 @@ impl Plan<'_> {
                                             entries,
                                             reason: reason.into(),
                                             paid: true,
+                                            stamps,
                                         });
                                     }
                                     refined += batch.len();
@@ -615,31 +730,59 @@ impl Plan<'_> {
                                 if self.cancelled() {
                                     break;
                                 }
+                                let live = evidence::live_object_stamp(row.item);
                                 if let Some(mut decision) = answers.remove(&row.id) {
-                                    if let Some((deep, prior)) = parents.remove(&row.id) {
-                                        if let Some(old) = prior {
-                                            // A second response must not downgrade a useful
-                                            // label to just a category or remove a known kind.
-                                            if generic(row.item, &decision)
-                                                || (decision.kind.is_none()
-                                                    && !generic(row.item, &old))
-                                            {
-                                                decision = old;
-                                            } else if decision.kind.is_none() {
-                                                decision.kind = old.kind;
-                                            }
-                                        }
-                                        cache.refine(row.key.clone(), deep, decision.clone());
+                                    if !row.stamp.still_current(row.item, live.as_ref()) {
+                                        failed.insert(row.item.path.clone());
                                         missing_entries.remove(&row.item.path);
-                                    } else {
-                                        cache.insert(row.key.clone(), decision.clone());
-                                        missing_entries.remove(&row.item.path);
+                                        send(Event::Failed {
+                                            count: 1,
+                                            reason: tr!("项目已变化，请刷新后重新选择").into(),
+                                            paths: vec![row.item.path.clone()],
+                                            entries: vec![row.item.clone()],
+                                            paid: true,
+                                            stamps: vec![live],
+                                        });
+                                        continue;
                                     }
+                                    let deep_key =
+                                        if let Some((deep, prior)) = parents.remove(&row.id) {
+                                            if let Some(old) = prior {
+                                                // A second response must not downgrade a useful
+                                                // label to just a category or remove a known kind.
+                                                if generic(row.item, &decision)
+                                                    || (decision.kind.is_none()
+                                                        && !generic(row.item, &old))
+                                                {
+                                                    decision = old;
+                                                } else if decision.kind.is_none() {
+                                                    decision.kind = old.kind;
+                                                }
+                                            }
+                                            cache.refine(
+                                                row.key.clone(),
+                                                deep.clone(),
+                                                decision.clone(),
+                                                Some(row.stamp.clone()),
+                                            );
+                                            missing_entries.remove(&row.item.path);
+                                            Some(deep)
+                                        } else {
+                                            cache.insert(
+                                                row.key.clone(),
+                                                decision.clone(),
+                                                Some(row.stamp.clone()),
+                                            );
+                                            missing_entries.remove(&row.item.path);
+                                            None
+                                        };
+                                    on_key(&row.item.path, &row.key, deep_key.as_deref());
                                     send(Event::Identified {
                                         path: row.item.path.clone(),
                                         decision,
                                         cached: false,
                                         entry: row.item.clone(),
+                                        stamp: Some(row.stamp.clone()),
                                     });
                                     identified.insert(row.item.path.clone());
                                 } else if row.id > total
@@ -708,6 +851,7 @@ fn incomplete(entries: &[Entry]) -> Event {
         count: entries.len(),
         reason: tr!("部分目录未返回有效用途，可重新识别").into(),
         paths: entries.iter().map(|e| e.path.clone()).collect(),
+        stamps: entries.iter().map(evidence::live_object_stamp).collect(),
         entries: entries.to_vec(),
         paid: true,
     }

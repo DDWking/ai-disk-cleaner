@@ -1,0 +1,190 @@
+{
+  "expectedCargoVersion": "0.1.0",
+  "assertions": [
+    {
+      "name": "启动期保护：splash 阶段拒绝打开设置页，启动状态不受影响",
+      "ok": true,
+      "detail": {
+        "beforeStage": "splash",
+        "openOk": false,
+        "settingsOpen": false,
+        "afterStage": "splash",
+        "hasStartup": true
+      }
+    },
+    {
+      "name": "左上角设置齿轮按钮零重叠 + 弹簧悬浮动效 + cursor=pointer + 未配置气泡不显假模型名",
+      "ok": true,
+      "detail": {
+        "gearScreen": {
+          "x": 312,
+          "y": 33.38,
+          "w": 21,
+          "h": 21
+        },
+        "hoverP": 1,
+        "cursor": "pointer",
+        "unconfiguredBubbleLines": [
+          "扫完啦 · NTFS 快速扫描 · 用了 0.14 秒",
+          "已访问 15 项"
+        ]
+      }
+    },
+    {
+      "name": "设置页 960×600 弹簧展开 + 原生 input 覆盖层定位与 clip-path 裁切",
+      "ok": true,
+      "detail": {
+        "openP": 1,
+        "clipPath": "inset(9.245% 10.935% 8.000% 10.935% round 16.5px)",
+        "urlValue": "https://api.deepseek.com/v1"
+      }
+    },
+    {
+      "name": "设置页最小尺寸 720×450 零溢出且原生输入框精确贴合缩放",
+      "ok": true,
+      "detail": {
+        "sheet": {
+          "x": 82.5,
+          "y": 47.07,
+          "w": 555,
+          "h": 367.41
+        },
+        "modelDom": {
+          "x": 124.671875,
+          "y": 196.90625,
+          "w": 470.625,
+          "h": 23.296875
+        },
+        "keyDom": {
+          "x": 124.671875,
+          "y": 244.640625,
+          "w": 470.625,
+          "h": 23.296875
+        },
+        "urlDom": {
+          "x": 124.671875,
+          "y": 292.375,
+          "w": 470.625,
+          "h": 23.296875
+        },
+        "expectedModel": {
+          "x": 124.68,
+          "y": 196.92,
+          "w": 470.64,
+          "h": 23.31
+        }
+      }
+    },
+    {
+      "name": "测试连接无 API Key 时明确给出中文人话错误提示",
+      "ok": true,
+      "detail": {
+        "kind": "error",
+        "message": "未配置 API 密钥，请先填写 API Key 后再测试连接"
+      }
+    },
+    {
+      "name": "设置页真实原生输入（模型中文 IME + 退格 + Tab 跳焦 + 密钥 password 掩码）通过",
+      "ok": true,
+      "detail": {
+        "visible": true,
+        "clipPath": "inset(9.250% 10.938% 8.000% 10.938% round 16.5px)",
+        "opacity": 1,
+        "modelRect": {
+          "x": 162,
+          "y": 258,
+          "w": 636,
+          "h": 31.5
+        },
+        "keyRect": {
+          "x": 162,
+          "y": 322.5,
+          "w": 636,
+          "h": 31.5
+        },
+        "urlRect": {
+          "x": 162,
+          "y": 387,
+          "w": 636,
+          "h": 31.5
+        },
+        "urlReadOnly": true,
+        "modelValue": "deepseek-chat-中文模型",
+        "keyLen": 24,
+        "keyType": "password",
+        "modelType": "text",
+        "urlValue": "https://api.deepseek.com/v1",
+        "urlType": "text",
+        "activeField": "key"
+      }
+    },
+    {
+      "name": "服务商胶囊切换（DeepSeek/Gemini 预设地址只读锁定，自定义解锁可填）通过",
+      "ok": true,
+      "detail": {
+        "geminiUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "customUnlocked": true
+      }
+    },
+    {
+      "name": "关于页展示完整（大扫货/Cargo版本/一句话介绍/MFT快速扫描/本机存储/不预选安全口径）且切页自动隐藏输入框",
+      "ok": true,
+      "detail": {
+        "name": "大扫货",
+        "version": "0.1.0",
+        "scanMethod": "MFT 快速扫描"
+      }
+    },
+    {
+      "name": "保存配置后返回空间概览：设置页失焦隐藏 + 完成气泡显示「DeepSeek · deepseek-chat」",
+      "ok": true,
+      "detail": {
+        "bubbleLines": [
+          "扫完啦 · NTFS 快速扫描 · 用了 0.14 秒",
+          "已访问 15 项",
+          "DeepSeek · deepseek-chat"
+        ]
+      }
+    },
+    {
+      "name": "快速配置栏保存后「开始 AI 分析」气泡即时显示「Gemini · gemini-2.5-pro」",
+      "ok": true,
+      "detail": {
+        "bubbleLines": [
+          "配好啦，点我就开始",
+          "Gemini · gemini-2.5-pro"
+        ]
+      }
+    },
+    {
+      "name": "两处配置双向互通断言通过（设置页 ↔ 快速配置栏共用同一持久化配置源）",
+      "ok": true,
+      "detail": {
+        "fromSettingsToQuick": {
+          "provider": "deepseek",
+          "model": "deepseek-chat",
+          "savedKeyLen": 26
+        },
+        "fromQuickToSettings": {
+          "provider": "gemini",
+          "model": "gemini-2.5-pro",
+          "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+          "savedKeyLen": 25
+        }
+      }
+    }
+  ],
+  "screenshots": [
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-01-ai-960x600.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-02-ai-min720x450.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-05-test-no-key-error.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-04-real-input-chinese-mask-tab.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-03-about-960x600.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-06-bubble-model-complete.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\settings-07-bubble-model-ready.png"
+  ],
+  "details": {},
+  "ok": true,
+  "exceptions": [],
+  "consoleErrors": []
+}

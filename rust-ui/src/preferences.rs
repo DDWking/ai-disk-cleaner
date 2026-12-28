@@ -429,7 +429,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn inherits_request_admin_from_original_settings() {
         let dir = isolated("inherit");
         assert!(preferences_in(&dir, None).values.request_admin);
@@ -454,7 +454,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn toggling_admin_off_persists_and_keeps_unrelated_settings() {
         let dir = isolated("toggle");
         fs::write(
@@ -482,7 +482,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn corrupt_settings_are_reported_and_never_overwritten() {
         for raw in [
             "{\"RequestAdminOnStartup\":false",
@@ -506,7 +506,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn background_preference_round_trips_and_bad_file_is_preserved() {
         let dir = isolated("background");
         assert!(!preferences_in(&dir, None).values.background);
@@ -526,7 +526,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn inherits_language_and_theme_from_original_settings() {
         let dir = isolated("ui-inherit");
         let loaded = preferences_in(&dir, None);
@@ -574,7 +574,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn changing_language_persists_and_keeps_other_settings() {
         let dir = isolated("ui-save");
         fs::write(
@@ -608,7 +608,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn corrupt_language_or_theme_blocks_language_save() {
         for raw in [
             r#"{"Lang":7}"#,

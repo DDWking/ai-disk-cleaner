@@ -1,0 +1,123 @@
+{
+  "ok": true,
+  "cdpPort": 9237,
+  "pid": 47604,
+  "pageUrl": "about:blank",
+  "bridgeSnapshot": {
+    "mode": "replay",
+    "stage": "replay",
+    "t": 0.3547999999999999,
+    "tRel": -1.8052000000000001,
+    "viewScale": 1,
+    "canvasSize": {
+      "width": 1600,
+      "height": 1000
+    },
+    "bridge": {
+      "mode": "tauri",
+      "ok": true,
+      "real": true,
+      "error": null,
+      "drives": [
+        {
+          "key": "C",
+          "letter": "C:",
+          "label": "OS",
+          "kind": "固定盘",
+          "root": "C:\\",
+          "totalBytes": 480405426176,
+          "freeBytes": 31912898560,
+          "availableBytes": 31912898560
+        },
+        {
+          "key": "D",
+          "letter": "D:",
+          "label": "新加卷",
+          "kind": "固定盘",
+          "root": "D:\\",
+          "totalBytes": 1000186310656,
+          "freeBytes": 34803933184,
+          "availableBytes": 34803933184
+        }
+      ],
+      "mapping": {
+        "applied": true,
+        "otherIsReal": true,
+        "primaryLetter": "C:",
+        "otherLetter": "D:"
+      }
+    },
+    "disk": {
+      "key": "C",
+      "letter": "C:",
+      "name": "OS"
+    },
+    "otherDisk": {
+      "key": "D",
+      "letter": "D:",
+      "name": "新加卷"
+    },
+    "ovA": 1,
+    "logoAlpha": 1,
+    "center": [],
+    "bubble": null,
+    "fixedAction": null,
+    "ai": {
+      "model": "",
+      "keyLen": 0,
+      "test": "未测试",
+      "progress": 0
+    }
+  },
+  "directInvokeListDrives": [
+    {
+      "key": "C",
+      "letter": "C:",
+      "root": "C:\\",
+      "label": "OS",
+      "kind": "固定盘",
+      "totalBytes": 480405426176,
+      "freeBytes": 31912894464,
+      "availableBytes": 31912894464
+    },
+    {
+      "key": "D",
+      "letter": "D:",
+      "root": "D:\\",
+      "label": "新加卷",
+      "kind": "固定盘",
+      "totalBytes": 1000186310656,
+      "freeBytes": 34803933184,
+      "availableBytes": 34803933184
+    }
+  ],
+  "staticHome": {
+    "t": 3.5100000000000002,
+    "center": [
+      {
+        "A": "当前文件夹",
+        "B": "762",
+        "U": "GB",
+        "C": "C: OS · 5 类",
+        "alpha": 1
+      }
+    ],
+    "bubbleKind": "unconfigured",
+    "disk": {
+      "key": "C",
+      "letter": "C:",
+      "name": "OS"
+    },
+    "otherDisk": {
+      "key": "D",
+      "letter": "D:",
+      "name": "新加卷"
+    },
+    "canvasSize": {
+      "width": 1600,
+      "height": 1000
+    }
+  },
+  "shellCommandCheck": "rejected: shell.open not allowed. Plugin not found",
+  "exceptions": []
+}

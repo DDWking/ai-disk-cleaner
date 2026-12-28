@@ -278,13 +278,16 @@ public static class Program
             {
                 Check("启动：已有缓存时，扫描到 49% 仍只显示进度窗口",
                     PumpUntil(() => Fld<ProgressBar>(win, "LaunchProgress").Value == 49) &&
+                    Fld<Grid>(win, "LaunchSteps").Children.OfType<StackPanel>().Count() == 3 && Fld<int>(win, "_launchIndex") == 0 &&
                     Fld<FrameworkElement>(win, "LaunchPanel").Visibility == Visibility.Visible &&
                     Fld<FrameworkElement>(win, "AppRootDock").Visibility == Visibility.Collapsed &&
                     Fld<FrameworkElement>(win, "ScanProgressPanel").Visibility == Visibility.Collapsed);
+                CaptureWindow(win, "launch", 420, 178);
             }
             finally { scan.Resume.Set(); }
             Check("启动：本次扫描完成后才展开，显示新目录且不二次扫描",
                 PumpUntil(() => Fld<FrameworkElement>(win, "LaunchPanel").Visibility == Visibility.Collapsed) &&
+                Fld<int>(win, "_launchIndex") == 3 && Fld<ProgressBar>(win, "LaunchProgress").Value == 100 &&
                 win.Width >= win.MinWidth && win.MinWidth == 800 && Fld<FrameworkElement>(win, "AppRootDock").IsHitTestVisible &&
                 scan.Calls == 1 && !Fld<bool>(win, "_scanning") &&
                 Fld<DataGrid>(win, "OrganizeGrid").ItemsSource.Cast<OrganizeNode>().Select(n => n.Name).SequenceEqual(new[] { "NewFolder" }));
@@ -314,8 +317,12 @@ public static class Program
                 drives.SelectedItem = second;
                 Check("按需扫描：首次点击第二盘时显示旧目录并发起一次更新", PumpUntil(() => scan.Calls == 2) &&
                     Fld<bool>(win, "_scanning") && Fld<FileEntry>(win, "_root").ChildList.Any(n => n.Name == "OldFolder"));
+                Check("更新中的状态胶囊标明磁盘", Fld<Grid>(win, "TaskPill").Visibility == Visibility.Visible &&
+                    Fld<TextBlock>(win, "TaskPillText").Text.Contains(second.TrimEnd('\\')));
+                CaptureWindow(win, "updating", 1040, 640);
                 drives.SelectedItem = drive;
                 Check("按需扫描：更新途中切回首盘会取消第二盘且保留首盘结果", PumpUntil(() => scan.Canceled == 1) &&
+                    Fld<Grid>(win, "TaskPill").Visibility == Visibility.Collapsed &&
                     Ready(drive) && ReferenceEquals(firstRoot, NamedField(win, "_root")));
             }
             finally { scan.Resume.Set(); }
@@ -325,6 +332,7 @@ public static class Program
             drives.SelectedItem = drive;
             drives.SelectedItem = second;
             Check("按需扫描：已完成的第二盘直接复用本次结果", Ready(second) && scan.Calls == 3 &&
+                Fld<Grid>(win, "TaskPill").Visibility == Visibility.Collapsed &&
                 ReferenceEquals(secondRoot, NamedField(win, "_root")));
             var rescan = Fld<Button>(win, "ScanButton");
             rescan.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rescan));
@@ -332,6 +340,49 @@ public static class Program
                 !ReferenceEquals(secondRoot, NamedField(win, "_root")));
             drives.SelectedItem = third;
             Check("按需扫描：无历史快照的盘首次打开只扫描一次", PumpUntil(() => Ready(third)) && scan.Calls == 5);
+            win.UpdateLayout();
+            var motionGrid = Fld<DataGrid>(win, "OrganizeGrid");
+            var sample = motionGrid.ItemsSource.Cast<OrganizeNode>().First();
+            var drawer = Fld<FrameworkElement>(win, "OrganizeItemDetailPanel");
+            var slide = Fld<System.Windows.Media.TranslateTransform>(win, "DetailSlide");
+            Call(win, "ShowOrganizeItemDetail", sample);
+            win.UpdateLayout();
+            Check("详情动效：首次展开到位", PumpUntil(() => slide.X == 0) && drawer.IsHitTestVisible);
+            Call(win, "CloseOrganizeItemDetail");
+            Call(win, "ShowOrganizeItemDetail", sample);
+            Check("详情动效：关闭途中重开仍可操作，内容与选择保持一致", PumpUntil(() => slide.X == 0) &&
+                drawer.IsVisible && drawer.IsHitTestVisible && NamedField(win, "_detailTargetNode") == sample && !sample.IsChecked);
+            Call(win, "CloseOrganizeItemDetail");
+            Check("详情动效：退出后不遮住列表", PumpUntil(() => drawer.Visibility == Visibility.Collapsed) && !drawer.IsHitTestVisible);
+            var rowContent = motionGrid.Columns[0].GetCellContent(sample);
+            var rowCheck = rowContent == null ? null : FindRowCheck(rowContent);
+            Check("圆形勾选：取得当前列表中绑定的复选框", rowCheck is { IsVisible: true } && ReferenceEquals(rowCheck.DataContext, sample));
+            if (rowCheck != null)
+            {
+                var fill = (Grid)rowCheck.Template.FindName("selectionFill", rowCheck);
+                void ToggleRow()
+                {
+                    rowCheck.SetCurrentValue(CheckBox.IsCheckedProperty, rowCheck.IsChecked != true);
+                    rowCheck.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent, rowCheck));
+                }
+                Check("圆形勾选：初始不填充", fill.Opacity == 0 && !sample.IsChecked);
+                ToggleRow();
+                Check("圆形勾选：点选后橙色填满，数据已选中", PumpUntil(() => fill.Opacity == 1 && !fill.HasAnimatedProperties) && sample.IsChecked,
+                    $"data={sample.IsChecked} box={rowCheck.IsChecked} fill={fill.Opacity} enabled={rowCheck.IsEnabled}");
+                ToggleRow();
+                ToggleRow();
+                ToggleRow();
+                Check("圆形勾选：连续反向点击后不留底色或选中状态", PumpUntil(() => fill.Opacity == 0 && !fill.HasAnimatedProperties) && !sample.IsChecked,
+                    $"data={sample.IsChecked} box={rowCheck.IsChecked} fill={fill.Opacity}");
+            }
+
+            static CheckBox? FindRowCheck(DependencyObject element)
+            {
+                if (element is CheckBox check) return check;
+                for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(element); i++)
+                    if (FindRowCheck(System.Windows.Media.VisualTreeHelper.GetChild(element, i)) is { } found) return found;
+                return null;
+            }
             Check("日期不含分钟", new FileEntry { Modified = new DateTime(2026, 1, 2, 14, 43, 0) }.ModifiedDate == "2026-01-02");
         }
 
@@ -689,10 +740,24 @@ public static class Program
             layout.Arrange(new Rect(0, 0, 1400, 880));
             layout.UpdateLayout();
             var rect = detailCard.TransformToAncestor(layout).TransformBounds(new Rect(detailCard.RenderSize));
-            Check("项目详情居中，不改变表格宽度和行高",
-                rect.Width >= 440 && rect.Height > 200 && Math.Abs(rect.Left * 2 + rect.Width - layout.ActualWidth) <= 2 &&
-                Math.Abs(rect.Top * 2 + rect.Height - layout.ActualHeight) <= 2 && Math.Abs(gridWidth - grid.ActualWidth) <= 1 &&
+            Check("项目详情贴右，不改变表格宽度和行高",
+                rect.Width >= 440 && rect.Height > 200 && Math.Abs(rect.Right - layout.ActualWidth) <= 2 &&
+                Math.Abs(rect.Height - layout.ActualHeight) <= 2 && Math.Abs(gridWidth - grid.ActualWidth) <= 1 &&
                 Math.Abs(container.ActualHeight - before) < 1.5, $"panel={rect} row={container.ActualHeight}");
+            var grip = Fld<System.Windows.Controls.Primitives.Thumb>(win, "DetailResizeGrip");
+            void DragDetail(double delta)
+            {
+                grip.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(delta, 0)
+                    { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
+                layout.UpdateLayout();
+            }
+            DragDetail(-60);
+            Check("拖动详情左侧向左加宽，底层表格宽度不变", Math.Abs(detailCard.Width - rect.Width - 60) < 1 &&
+                Math.Abs(gridWidth - grid.ActualWidth) <= 1);
+            DragDetail(2000);
+            Check("详情拖拽不会越过最小宽度", detailCard.Width == detailCard.MinWidth);
+            DragDetail(-2000);
+            Check("详情放大后留出可关闭的空白", detailCard.Width <= layout.ActualWidth - 120);
             Check("完整路径放在名称提示与弹窗内", Equals(nameText.ToolTip, dir.FullPath) &&
                 Fld<TextBlock>(win, "DetailPathText").Text == dir.FullPath);
             var contents = Fld<ItemsControl>(win, "DetailEntriesList");
@@ -1272,6 +1337,13 @@ public static class Program
             grid.SelectedItem = video;
             grid.UpdateLayout();
             CaptureWindow(win, "protected-folder", 1040, 640);
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DSH_SCREENSHOT_DIR")))
+            {
+                Call(win, "ShowOrganizeItemDetail", video);
+                CaptureWindow(win, "drawer", 1040, 640);
+                CaptureWindow(win, "drawer-small", 800, 500);
+                Call(win, "CloseOrganizeItemDetail");
+            }
             var row = grid.ItemContainerGenerator.ContainerFromItem(video) as DataGridRow;
             Check("目录范围：受保护的目录可在列表上双击", row != null);
             if (row == null) return;
@@ -1318,7 +1390,25 @@ public static class Program
             WaitForScope();
             Check("目录范围：移出白名单后能直接找到七层以下的临时文件，不默认勾选",
                 Rows().Any(n => n.Name == "preview.tmp" && !n.IsChecked) && Rows().All(n => n.FullPath.StartsWith(sibling.FullPath + @"\")));
-            Click(Fld<Button>(win, "FolderBack"));
+            Click(Filter("all"));
+            for (int i = 0; i < 7; i++)
+                Call(win, "OpenFolderEntry", Rows().Single(n => n.Name == "Part" + i));
+            var page = (FrameworkElement)win.Content;
+            page.Measure(new Size(800, 500));
+            page.Arrange(new Rect(0, 0, 800, 500));
+            page.UpdateLayout();
+            CaptureWindow(win, "deep-path", 800, 500);
+            var visible = Fld<StackPanel>(win, "FolderPath").Children.OfType<Button>().ToList();
+            var folded = Fld<StackPanel>(win, "HiddenPaths").Children.OfType<Button>().ToList();
+            Check("长路径：窄窗口折叠中间层，保留盘符和当前目录", folded.Count > 0 &&
+                Equals(visible.First().Content, drive.TrimEnd('\\')) && Equals(visible.Last().Content, "Part6") &&
+                visible.Last().ActualWidth > 12 && visible.Any(b => Equals(b.Content, "…")));
+            if (folded.Count > 0)
+            {
+                Click(folded[0]);
+                Check("长路径：点击折叠的目录可回到该层", Rows().Any(n => n.Name == "Part0"));
+            }
+            Click(Fld<StackPanel>(win, "FolderPath").Children.OfType<Button>().First());
         }
         finally
         {

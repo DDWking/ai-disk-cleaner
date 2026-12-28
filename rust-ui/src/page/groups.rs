@@ -1163,6 +1163,7 @@ mod tests {
         page.apply(Update::Identities(roles));
         page.apply(Update::Insights(rows));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
         page.filter = Filter::Advice(Advice::Clean);
         page.rebuild();
         page
@@ -1178,6 +1179,10 @@ mod tests {
             item.size = size;
             page.entries.push(item);
         }
+        // Same-layer candidates: the folded leaves and the loose singles
+        // are direct rows of this page, as they are on the page that lists
+        // them (Clean/Suggested no longer flatten deeper levels into it).
+        page.direct = page.entries.len();
         page.ordered_by = None;
         page.rebuild();
         assert_eq!(
@@ -1226,6 +1231,7 @@ mod tests {
     fn merge_divider_appears_only_for_mixed_results_and_never_shifts_keyboard_entries() {
         use TableRow::{Child, Entry, Group, MergeDivider};
         let mut page = example();
+        page.direct = page.entries.len();
         page.ascending = true;
         page.rebuild();
         // Only groups are visible here: no loose/group boundary is inserted.
@@ -1238,6 +1244,7 @@ mod tests {
             item.size = size;
             page.entries.push(item);
         }
+        page.direct = page.entries.len();
         page.ordered_by = None;
         page.rebuild();
         assert_eq!(
@@ -1275,6 +1282,8 @@ mod tests {
     #[test]
     fn collapsed_group_preserves_real_candidates_and_selection_through_search_and_sort() {
         let mut page = example();
+        page.direct = page.entries.len();
+        page.rebuild();
         let keep = KeepList::default();
         let mut basket = Basket::default();
         assert_eq!(page.row_count(), 2);
@@ -1297,6 +1306,7 @@ mod tests {
         assert_eq!(page.row_at(0), Some(TableRow::Entry(2)));
         page.query.clear();
         page.rebuild();
+        page.publish_test_caches();
         page.batch_clean(&mut basket, &keep);
         assert_eq!((basket.len(), basket.bytes()), (4, 100));
         assert!(page.toggle_group(0));
@@ -1339,6 +1349,7 @@ mod tests {
         .collect();
         page.apply(Update::Insights(rows));
         page.apply(Update::Done);
+        page.direct = page.entries.len();
         assert_eq!(page.entries[5].kind, Kind::Dev);
         page.entries[6].kind = Kind::Cache;
         page.identified(page.entries[6].path.clone(), "Python 模块缓存".into());
@@ -1409,6 +1420,7 @@ mod tests {
                 page.entries[12].complete = false;
             }
         }
+        page.direct = page.entries.len();
         page.filter = Filter::Advice(Advice::Suggested);
         page.ordered_by = None;
         page.rebuild();
@@ -1463,6 +1475,7 @@ mod tests {
         .collect();
         page.apply(Update::Insights(rows));
         page.apply(Update::Done);
+        page.direct = page.entries.len();
         for (i, kind) in [
             (5, Kind::Media),
             (6, Kind::Docs),
@@ -1484,6 +1497,8 @@ mod tests {
                     } else {
                         Advice::Suggested
                     }),
+                    reason: "包含已整理的课程资料".into(),
+                    impact: "整理前先核对是否仍在使用".into(),
                     ..Default::default()
                 },
             );
@@ -1504,7 +1519,9 @@ mod tests {
         assert!(page.toggle_group(1));
         assert_eq!(page.row_at(2), Some(TableRow::Child(6)));
         assert_eq!(page.purpose(6).unwrap().0, "资料 6");
-        assert_eq!(page.relative_parent(6), Some(Path::new("Studio/02")));
+        // A direct row has no relative parent label (deep rows keep
+        // theirs; see the search assertions in the scope/rollup tests).
+        assert_eq!(page.relative_parent(6), None);
         page.query = "refs".into();
         page.rebuild();
         assert_eq!((page.group_count(), page.row_count()), (0, 2));
@@ -1574,6 +1591,7 @@ mod tests {
             rows.iter().map(|e| (e.clone(), Facts::default())).collect(),
         ));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
         page.identified(rows[5].path.clone(), "浏览器缓存数据".into());
         page.identified(rows[6].path.clone(), "浏览器缓存数据".into());
         page.identified(rows[7].path.clone(), "不明资源缓存".into());
@@ -1698,6 +1716,7 @@ mod tests {
         .collect();
         page.apply(Update::Listed(rows));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
         // UI grouping tests use a synthetic Clean set; classification of
         // Codex temp repositories is covered by the rules tests.
         for entry in &mut page.entries {
@@ -1754,6 +1773,7 @@ mod tests {
                 .collect(),
         ));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
         page
     }
     fn group_titles(page: &Page) -> Vec<String> {
@@ -1885,9 +1905,12 @@ mod tests {
         let mut rows = page.entries.clone();
         rows.reverse();
         let mut restored = Page::new(page.path.clone());
-        restored.restore_view(original);
         restored.apply(Update::Listed(rows));
         restored.apply(Update::Done);
+        // Reopening a published scope restores its analysis gate before
+        // the saved view (with its advice filter) is applied again.
+        restored.mark_ai_analyzed();
+        restored.restore_view(original);
         for entry in &mut restored.entries {
             entry.advice = Advice::Clean;
         }
@@ -1918,37 +1941,38 @@ mod tests {
     }
     #[test]
     fn only_verified_content_folds_and_variant_paths_survive_sort_and_search() {
-        let mut page = Page::new(PathBuf::from("Q:/"));
-        let mut top = Entry {
-            name: "SteamLibrary".into(),
-            path: page.path.join("SteamLibrary"),
-            size: 100_000_000,
+        // The verified copies are direct rows of the page listing them
+        // (the layer at which copies fold under the layered views); the
+        // installed-game variant path stays absent and ineligible.
+        let mut page = Page::new(PathBuf::from("Q:/Library"));
+        let root = page.path.clone();
+        let file = |dir: &str| Entry {
+            path: root.join("Clips/Example").join(dir).join("recording.mp4"),
+            name: "recording.mp4".into(),
+            size: 9 * 1024 * 1024,
             complete: true,
             modified: None,
-            is_dir: true,
+            is_dir: false,
             kind: Kind::Games,
             advice: Advice::Review,
         };
-        page.apply(Update::Listed(vec![top.clone()]));
-        page.apply(Update::Done);
-        top.is_dir = false;
-        top.name = "recording.mp4".into();
-        top.size = 9 * 1024 * 1024;
-        let file = |dir: &str| Entry {
-            path: top.path.join("Clips/Example").join(dir).join(&top.name),
-            ..top.clone()
-        };
         let a = vec![file("Alpha/audio"), file("Beta/audio"), file("Gamma/audio")];
         let b = vec![file("Delta/audio"), file("Epsilon/audio")];
+        let size = a[0].size;
+        let mut listed = a.clone();
+        listed.extend(b.iter().cloned());
+        page.apply(Update::Listed(listed));
+        page.apply(Update::Done);
+        page.mark_ai_analyzed();
         page.filter = Filter::Advice(Advice::Suggested);
         let mut installed = file("unused");
-        installed.path = top.path.join("steamapps/common/Example/recording.mp4");
+        installed.path = page.path.join("steamapps/common/Example/recording.mp4");
         page.apply_duplicates(
             &[vec![installed.clone(), a[0].clone()]],
             &KeepList::default(),
         );
         assert_eq!(page.group_count(), 0);
-        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries.len(), 5);
         let mut mixed = a.clone();
         mixed.push(installed.clone());
         page.apply_duplicates(&[mixed, b], &KeepList::default());
@@ -1958,7 +1982,7 @@ mod tests {
             panic!("largest group first")
         };
         let group = page.result_group(id).unwrap();
-        assert_eq!(group.bytes, top.size * 3);
+        assert_eq!(group.bytes, size * 3);
         let info = group.copies.as_ref().unwrap();
         assert_eq!(info.context.as_deref(), Some("Example"));
         assert_eq!(
@@ -1979,7 +2003,7 @@ mod tests {
         page.query.clear();
         page.filter = Filter::All;
         page.rebuild();
-        assert_eq!(page.row_count(), 1);
+        assert_eq!(page.row_count(), 5);
         assert!(page.copy_location(id).is_none());
     }
     #[test]
@@ -2000,6 +2024,7 @@ mod tests {
             .collect();
         page.apply(Update::Listed(files.clone()));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
         page.filter = Filter::Advice(Advice::Suggested);
         page.apply_duplicates(&[files], &KeepList::default());
         assert_eq!(page.row_count(), 1);
@@ -2068,6 +2093,10 @@ mod tests {
             entry.kind = Kind::Media;
             entry.advice = Advice::Suggested;
         }
+        // The chapters are direct rows of the course folder page; this
+        // listing stands in for that page so series folding is exercised
+        // at the same layer where it now applies.
+        page.direct = page.entries.len();
         // A Clean/Suggested Studio would mask-cover its descendants; the
         // course container itself is only being browsed here.
         page.entries[0].advice = Advice::Review;

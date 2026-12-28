@@ -68,7 +68,7 @@ mod tests {
     use super::*;
     use dashao_huo::ai::Decision;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn refinement_replaces_cached_result_without_free_text() {
         let mut session = Session::default();
         for (name, cached) in [(r"\\?\X:\Test\", true), ("x:/test", false)] {
@@ -89,6 +89,7 @@ mod tests {
                     purpose: "private-example Python 虚拟环境".into(),
                     ..Default::default()
                 },
+                stamp: None,
             });
         }
         assert_eq!(session.rows.len(), 1);

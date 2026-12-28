@@ -1,0 +1,47 @@
+[package]
+name = "dashao-huo-tauri"
+version = "0.1.0"
+description = "大扫货 Tauri v2 试水（无边框自定义标题栏 + 复用 dashao-huo MFT 扫描引擎与五桶归类）"
+authors = ["dashaohuo"]
+edition = "2021"
+publish = false
+
+[lib]
+name = "dashao_huo_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+url = "2.5"
+# One engine for browse + evidence. The adapter reads the pinned Git object, never the worktree.
+dashao-huo = { path = "frozen-engine", version = "=0.1.0-b.a408a05" }
+base64 = "0.22"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Cryptography",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_UI_Controls",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# 独立 crate 工作区，避免被父目录 Cargo 配置影响
+[workspace]
+
+# 注：rust-ui/src/insight.rs:263 在文件名长度 5..=7 字节时会执行 `name.len() - 8`（release 下回绕被 `.get()` 吞掉，
+# 但 dev 默认 overflow-checks=true 会 panic）。按约束 rust-ui/src/** 只读不可改，此处仅对 dashao-huo 依赖包关闭
+# dev 溢出检查并开启 opt-level=2（兼顾 MFT 扫描与目录遍历在 debug 构建下的真实速度）；dashao-huo-tauri 自身仍保留默认 debug 检查。
+[profile.dev.package.dashao-huo]
+overflow-checks = false
+opt-level = 2

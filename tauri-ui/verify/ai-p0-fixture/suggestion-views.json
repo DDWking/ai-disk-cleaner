@@ -1,0 +1,121 @@
+[
+  {
+    "source": "ai",
+    "allowedActions": [
+      "locate",
+      "ask",
+      "keep",
+      "add"
+    ],
+    "selected": false,
+    "objectId": "d01",
+    "bucket": "cache",
+    "displayName": "松塔 (123456)",
+    "displayPath": "演示卷 › 下载 › 松塔 (123456)",
+    "bytes": 83886080,
+    "purpose": "驱动安装包集合",
+    "facts": {
+      "context": "downloads",
+      "mix": {
+        "installers": 3
+      },
+      "dirs": [
+        "驱动",
+        "组件",
+        "手册",
+        "安装说明",
+        "旧版"
+      ],
+      "below": [
+        "docs",
+        "installers"
+      ]
+    },
+    "reason": "下载区含安装包和驱动子目录",
+    "impact": "可能失去离线重装所需的安装包",
+    "verdict": "suggested"
+  },
+  {
+    "source": "ai",
+    "allowedActions": [
+      "locate",
+      "ask",
+      "keep"
+    ],
+    "selected": false,
+    "objectId": "d02",
+    "bucket": "data",
+    "displayName": "光谱",
+    "displayPath": "演示卷 › 项目 › 光谱",
+    "bytes": 83886080,
+    "purpose": "影像素材",
+    "facts": {
+      "context": "projects",
+      "mix": {
+        "media": 4
+      },
+      "dirs": [
+        "底片"
+      ],
+      "below": [
+        "media"
+      ]
+    },
+    "reason": "项目区有媒体和底片子目录",
+    "impact": "可能影响后续剪辑",
+    "verdict": "review"
+  },
+  {
+    "source": "ai",
+    "allowedActions": [
+      "locate",
+      "ask",
+      "keep"
+    ],
+    "selected": false,
+    "objectId": "d03",
+    "bucket": "other",
+    "displayName": "石桥",
+    "displayPath": "演示卷 › 研习 › 石桥",
+    "bytes": 25165824,
+    "purpose": "源码与文档草稿",
+    "facts": {
+      "markers": [
+        "source"
+      ],
+      "mix": {
+        "docs": 2
+      },
+      "dirs": [
+        "草稿"
+      ]
+    },
+    "reason": "有源码标记和草稿子目录",
+    "impact": "可能失去尚未归档的工作成果",
+    "verdict": "protected"
+  },
+  {
+    "source": "ai",
+    "allowedActions": [
+      "locate",
+      "ask",
+      "keep"
+    ],
+    "selected": false,
+    "objectId": "d05",
+    "bucket": "other",
+    "displayName": "萤石",
+    "displayPath": "演示卷 › 萤石",
+    "bytes": 2097152,
+    "purpose": "临时记录",
+    "facts": {
+      "types": {
+        "log": 3,
+        "tmp": 2
+      }
+    },
+    "reason": "含日志和临时类型",
+    "impact": "可能缺少排查问题的记录",
+    "verdict": "review"
+  }
+]

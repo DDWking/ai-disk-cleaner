@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-abandon-failed"
+description = "Enables the ai_abandon_failed command without any pre-configured scope."
+commands.allow = ["ai_abandon_failed"]
+
+[[permission]]
+identifier = "deny-ai-abandon-failed"
+description = "Denies the ai_abandon_failed command without any pre-configured scope."
+commands.deny = ["ai_abandon_failed"]

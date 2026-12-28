@@ -68,10 +68,26 @@ impl Browser {
                         this.suggestions.apply(&mut this.page, &this.keep);
                         this.cursor = None;
                         this.locations.hovered = None;
-                        if conflict {
+                        let manual_conflict = conflict && this.basket.has_unresolved_conflict();
+                        let source = this.active_selection_source();
+                        let suspended = match source {
+                            crate::flow::SelectionSource::Manual if manual_conflict => {
+                                this.basket.conflicted_picks()
+                            }
+                            crate::flow::SelectionSource::Plan => {
+                                this.flow_plan_suspended_conflicts()
+                            }
+                            _ => Vec::new(),
+                        };
+                        if !suspended.is_empty() {
+                            // Async check finished after a preview may already
+                            // be open: invalidate only the affected source's
+                            // preview and name its suspended pick. The pick is
+                            // kept (see Basket suspend semantics), never
+                            // silently deleted or moved into the other source.
                             this.cleanup.reset();
                             this.notify_briefly(
-                                tr!("已撤销会选中整组副本的勾选，至少保留一份。").into(),
+                                crate::cleanup::suspended_conflict_notice(&suspended),
                                 cx,
                             );
                         }

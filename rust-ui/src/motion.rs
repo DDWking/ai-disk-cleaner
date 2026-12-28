@@ -104,7 +104,7 @@ pub fn navigation(from: &Path, to: &Path) -> Reveal {
 mod tests {
     use super::*;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn entering_and_returning_follow_hierarchy_even_across_multiple_levels() {
         let root = Path::new("work");
         let nested = root.join("photos").join("archive");

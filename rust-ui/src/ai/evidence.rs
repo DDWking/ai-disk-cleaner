@@ -1,6 +1,7 @@
 //! Build a small outbound card from one directory. The model never receives
 //! the local path, the raw file list, or any file contents.
 use crate::{
+    ai::ObjectStamp,
     keep::KeepList,
     model::{self, Advice, Entry},
     scan,
@@ -217,10 +218,62 @@ fn allowed(c: char) -> bool {
     c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c)
 }
 
-pub(super) fn eligible(item: &Entry, keep: &KeepList) -> bool {
-    item.is_dir
+const MIN_FILE_SIZE: u64 = 1024 * 1024;
+
+/// Fixed, privacy-safe type tag for a standalone installer/archive candidate.
+/// Arbitrary extensions are never sent to the model.
+pub(crate) fn file_marker(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "exe" | "msi" | "msix" | "msixbundle" | "appx" | "appxbundle" | "apk" | "cab" => {
+            Some("installer")
+        }
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "tgz" | "bz2" | "zst" | "torrent" => {
+            Some("archive")
+        }
+        "iso" | "img" | "wim" | "esd" => Some("disk_image"),
+        "crdownload" | "qkdownloading" | "part" | "bc!" | "aria2" | "xltd" => {
+            Some("partial_download")
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn file_candidate(item: &Entry, keep: &KeepList) -> bool {
+    !item.is_dir
         && item.complete
+        && item.size >= MIN_FILE_SIZE
         && item.advice != Advice::Protected
+        && item.path.is_absolute()
+        && item.path.file_name().is_some()
+        && file_marker(&item.path).is_some()
+        && !keep.covers(&item.path)
+        && model::analyze(item).1 != Advice::Protected
+}
+
+pub(super) fn eligible(item: &Entry, keep: &KeepList) -> bool {
+    if item.is_dir {
+        item.complete
+            && item.advice != Advice::Protected
+            && item.path.is_absolute()
+            && item.path.file_name().is_some()
+            && !keep.covers(&item.path)
+            && model::analyze(item).1 != Advice::Protected
+    } else {
+        file_candidate(item, keep)
+    }
+}
+
+/// A folder whose tier is locked only by high-risk content markers
+/// (database/virtual disk/model/save) may still be sent for a purpose
+/// label. The label is display-only: publication never lowers the tier.
+pub(super) fn eligible_labelled(item: &Entry, keep: &KeepList, labelled: bool) -> bool {
+    labelled
+        && item.is_dir
+        && item.complete
         && item.path.is_absolute()
         && item.path.file_name().is_some()
         && !keep.covers(&item.path)
@@ -234,6 +287,83 @@ pub(super) fn sample(
     stop: &AtomicBool,
 ) -> Option<Value> {
     sample_scoped(item, keep, privacy, stop, |_| true)
+}
+
+fn live_file(path: &Path, size: u64, modified: Option<std::time::SystemTime>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    // A file card can only be reused or answered while the live object still
+    // has the exact type, size and modification time of the scanned entry.
+    // Missing time evidence is rejected conservatively.
+    if !meta.is_file()
+        || scan::is_link(&meta)
+        || meta.len() != size
+        || modified.is_none()
+        || meta.modified().ok() != modified
+    {
+        return false;
+    }
+    path.ancestors().skip(1).all(|dir| {
+        std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !scan::is_link(&meta))
+    })
+}
+
+/// Local object snapshot for a background job or cache/ledger validation.
+/// Reads only metadata / local handle identity; never file contents.
+pub(super) fn live_object_stamp(item: &Entry) -> Option<ObjectStamp> {
+    ObjectStamp::probe(&item.path)
+}
+
+/// Redacted metadata card for one standalone file candidate. It never carries
+/// the full path, exact size/time, raw extension or file contents.
+pub(super) fn file_sample(
+    scope: &crate::ai::Scope,
+    item: &Entry,
+    keep: &KeepList,
+    privacy: &Privacy,
+    stop: &AtomicBool,
+    allow_protected: bool,
+) -> Option<Value> {
+    if stop.load(Ordering::Relaxed)
+        || item.is_dir
+        || !item.path.is_absolute()
+        || item.path.file_name().is_none()
+        || !indexed::permitted(scope, &item.path)
+        || keep.covers(&item.path)
+        || !live_file(&item.path, item.size, item.modified)
+    {
+        return None;
+    }
+    let marker = file_marker(&item.path)?;
+    let local = model::analyze(item);
+    if !allow_protected && (item.advice == Advice::Protected || local.1 == Advice::Protected) {
+        return None;
+    }
+    let name = privacy.name(&item.path)?;
+    let mut card = json!({"kind": "file", "name": name, "type": marker});
+    if let Some(hint) = indexed::context(scope, &item.path) {
+        card["context"] = hint.into();
+    }
+    if let Some(age) = item.modified.and_then(|t| t.elapsed().ok())
+        && let Some(bucket) = [(90u64, "90d+"), (30, "30d+"), (1, "recent")]
+            .into_iter()
+            .find_map(|(days, label)| (age.as_secs() >= days * 86_400).then_some(label))
+    {
+        card["age"] = bucket.into();
+    }
+    if let Some(stem) = item.path.file_stem()
+        && let Some(parent) = item.path.parent()
+    {
+        let sibling = parent.join(stem);
+        if std::fs::symlink_metadata(&sibling)
+            .is_ok_and(|meta| meta.is_dir() && !scan::is_link(&meta))
+            && !keep.covers(&sibling)
+        {
+            card["same_stem_dir"] = true.into();
+        }
+    }
+    Some(card)
 }
 
 fn sample_scoped(

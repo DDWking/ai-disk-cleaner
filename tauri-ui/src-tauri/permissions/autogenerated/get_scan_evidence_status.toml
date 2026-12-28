@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-scan-evidence-status"
+description = "Enables the get_scan_evidence_status command without any pre-configured scope."
+commands.allow = ["get_scan_evidence_status"]
+
+[[permission]]
+identifier = "deny-get-scan-evidence-status"
+description = "Denies the get_scan_evidence_status command without any pre-configured scope."
+commands.deny = ["get_scan_evidence_status"]

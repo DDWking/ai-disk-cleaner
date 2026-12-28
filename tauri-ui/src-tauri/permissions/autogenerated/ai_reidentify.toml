@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-reidentify"
+description = "Enables the ai_reidentify command without any pre-configured scope."
+commands.allow = ["ai_reidentify"]
+
+[[permission]]
+identifier = "deny-ai-reidentify"
+description = "Denies the ai_reidentify command without any pre-configured scope."
+commands.deny = ["ai_reidentify"]

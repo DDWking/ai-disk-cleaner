@@ -22,6 +22,23 @@ pub enum Event {
         visited: u64,
         skipped: u64,
     },
+    /// Determinate stage work (MFT records read / total records).
+    Work {
+        drive: usize,
+        done: u64,
+        total: u64,
+    },
+    /// Root branches known after listing; each later `BranchDone`
+    /// completes one of them. This is the fixed real work unit for
+    /// directory measuring, snapshot reuse and incremental refreshes,
+    /// none of which knows a file total ahead of time.
+    Branches {
+        drive: usize,
+        total: u64,
+    },
+    BranchDone {
+        drive: usize,
+    },
     Ready {
         drive: usize,
         page: Box<Page>,
@@ -65,18 +82,29 @@ pub fn scan_all(
             if cancelled() {
                 return;
             }
-            match update {
-                Update::Indexed(value) => index = Some(value),
-                Update::Progress(visited, skipped) => {
-                    page.apply_with_keep(update, keep);
-                    send(Event::Progress {
-                        drive,
-                        visited,
-                        skipped,
-                    });
-                }
-                other => page.apply_with_keep(other, keep),
+            match &update {
+                Update::Indexed(value) => index = Some(value.clone()),
+                Update::Progress(visited, skipped) => send(Event::Progress {
+                    drive,
+                    visited: *visited,
+                    skipped: *skipped,
+                }),
+                Update::Work(done, total) => send(Event::Work {
+                    drive,
+                    done: *done,
+                    total: *total,
+                }),
+                Update::Listed(rows) => send(Event::Branches {
+                    drive,
+                    total: rows.iter().filter(|row| row.is_dir).count() as u64,
+                }),
+                Update::Size(..) => send(Event::BranchDone { drive }),
+                _ => {}
             }
+            if cancelled() {
+                return;
+            }
+            page.apply_with_keep(update, keep);
         });
         if cancelled() {
             break;
@@ -178,13 +206,26 @@ mod tests {
             },
         );
         fs::remove_dir(dir).unwrap();
+        // Branch/Work events may interleave; the cancellation contract is
+        // that no further drive starts and the run reports cancelled.
+        let kinds: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Started(_) => Some("started"),
+                Event::Progress { .. } => Some("progress"),
+                Event::Finished { .. } => Some("finished"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, ["started", "progress", "finished"]);
         assert!(matches!(
-            events.as_slice(),
-            [
-                Event::Started(0),
-                Event::Progress { drive: 0, .. },
-                Event::Finished { cancelled: true }
-            ]
+            events.last(),
+            Some(Event::Finished { cancelled: true })
         ));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Branches { drive: 0, total: 0 }))
+        );
     }
 }

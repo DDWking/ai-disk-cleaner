@@ -1,0 +1,718 @@
+{
+  "mode": "mock IPC in headless Chrome against dist/ (non-elevated, simulated scan events)",
+  "constants": {
+    "initialHold": 0.16,
+    "sweepDuration": 2,
+    "sweepGamma": 0.74,
+    "t0": 2.16,
+    "logoScale": 1.25,
+    "minAnimDuration": 1,
+    "fastAnimTarget": 1.15,
+    "fastAvgRateCap": 2.4,
+    "slowAvgRateRef": 1.2,
+    "minAnimCatchupBudget": 0.35,
+    "maxAnimCatchupBudget": 2,
+    "minCatchupDuration": 0.08,
+    "nominalRate": 1,
+    "maxTrackRate": 4,
+    "trackTauVirtual": 0.2,
+    "rateSmoothTau": 0.09,
+    "orbitCruiseDegPerVt": 180,
+    "orbitRampVirtual": 0.35,
+    "orbitBadgeFadeVt": 0.25,
+    "lapMinDuration": 0.2,
+    "lapMaxDuration": 2,
+    "lapAvgSpeedRatio": 0.75,
+    "morph": 1.1
+  },
+  "assertions": [
+    {
+      "name": "扫圈 25/50/75% 刻度 Logo 区域与原 demo 逐像素 diff = 0（几何/颜色/位置差异全为 0，差异仅限下方真实文案区）",
+      "ok": true,
+      "detail": [
+        {
+          "tick": 25,
+          "diffLogoBox": 0,
+          "diffOutsideCaption": 0
+        },
+        {
+          "tick": 50,
+          "diffLogoBox": 0,
+          "diffOutsideCaption": 0
+        },
+        {
+          "tick": 75,
+          "diffLogoBox": 0,
+          "diffOutsideCaption": 0
+        }
+      ]
+    },
+    {
+      "name": "四个扫圈刻度（25/50/75/100%）Logo 与原 demo paintLogoSplash 同刻度帧逐像素 diff = 0、几何差异 = 0",
+      "ok": true,
+      "detail": {
+        "ticks": [
+          {
+            "tick": 25,
+            "diffLogoBox": 0,
+            "diffOutsideCaption": 0,
+            "sceneRefDiffOutsideCaption": 0
+          },
+          {
+            "tick": 50,
+            "diffLogoBox": 0,
+            "diffOutsideCaption": 0,
+            "sceneRefDiffOutsideCaption": 0
+          },
+          {
+            "tick": 75,
+            "diffLogoBox": 0,
+            "diffOutsideCaption": 0,
+            "sceneRefDiffOutsideCaption": 0
+          },
+          {
+            "tick": 100,
+            "diffLogoBox": 0,
+            "diffOutsideCaption": 0,
+            "sceneRefDiffOutsideCaption": 4699
+          }
+        ]
+      }
+    },
+    {
+      "name": "morph open=0 交接对比完成（记录精确像素差与几何差异数值）",
+      "ok": true,
+      "detail": {
+        "tick100": {
+          "diffAll": 866,
+          "diffOutsideCaption": 0,
+          "diffLogoBox": 0,
+          "geomDelta": {
+            "orangeCountDiff": 0,
+            "orangeCenterShiftPx": 0,
+            "orangeBoxMaxDiffPx": 0,
+            "blackCountDiff": 0,
+            "blackCenterShiftPx": 0
+          }
+        },
+        "morphOpen0": {
+          "diffAll": 2703,
+          "diffOutsideCaption": 974,
+          "diffLogoBox": 974,
+          "maxDeltaLogo": 245,
+          "vsPureLogoDiffBox": 2439,
+          "vsPureLogoMaxDelta": 231,
+          "vsPureLogoDiffOutsideCaption": 4597,
+          "pureBox": [
+            535,
+            295,
+            753,
+            504
+          ],
+          "pureSamples": [
+            {
+              "x": 631,
+              "y": 295,
+              "g": [
+                120,
+                120,
+                119
+              ],
+              "t": [
+                112,
+                112,
+                111
+              ]
+            },
+            {
+              "x": 632,
+              "y": 295,
+              "g": [
+                102,
+                102,
+                101
+              ],
+              "t": [
+                89,
+                88,
+                88
+              ]
+            },
+            {
+              "x": 633,
+              "y": 295,
+              "g": [
+                85,
+                85,
+                83
+              ],
+              "t": [
+                70,
+                70,
+                68
+              ]
+            },
+            {
+              "x": 634,
+              "y": 295,
+              "g": [
+                73,
+                73,
+                73
+              ],
+              "t": [
+                61,
+                60,
+                60
+              ]
+            },
+            {
+              "x": 635,
+              "y": 295,
+              "g": [
+                63,
+                63,
+                63
+              ],
+              "t": [
+                53,
+                53,
+                53
+              ]
+            },
+            {
+              "x": 636,
+              "y": 295,
+              "g": [
+                54,
+                54,
+                53
+              ],
+              "t": [
+                46,
+                46,
+                45
+              ]
+            },
+            {
+              "x": 637,
+              "y": 295,
+              "g": [
+                45,
+                45,
+                44
+              ],
+              "t": [
+                40,
+                40,
+                38
+              ]
+            },
+            {
+              "x": 638,
+              "y": 295,
+              "g": [
+                36,
+                36,
+                35
+              ],
+              "t": [
+                33,
+                33,
+                32
+              ]
+            }
+          ],
+          "radius": 105,
+          "cx": 640,
+          "cy": 400,
+          "arc": 1
+        }
+      }
+    },
+    {
+      "name": "快照秒回（mock complete@50ms）完整播放：动画段 ≥1.0s（约1.15s）且满圈后才 morph，速率连续无突跳",
+      "ok": true,
+      "detail": {
+        "completeAtAge": 0.05,
+        "animationSegmentDuration": 1.1500000000000008,
+        "minAnimDurationConstant": 1,
+        "morphNominalDuration": 1.1,
+        "morphDurationMeasured": 1.1166666666666667,
+        "morphStart": {
+          "vt": 2.16,
+          "arc": 1,
+          "percent": 100,
+          "radius": 105,
+          "cx": 640,
+          "cy": 400,
+          "open": 0
+        },
+        "smoothness": {
+          "maxFrameRateDelta": 0.18347050754458172,
+          "maxRateDerivPerSec": 11.008230452674903,
+          "maxFrameBladeAngleDeltaDeg": 10.942308284190176,
+          "minDvt": 0,
+          "minDarc": 0
+        },
+        "homeCenter": {
+          "A": "当前文件夹",
+          "B": "0.6",
+          "U": "GB",
+          "C": "C: OS · 4 类",
+          "D": "",
+          "alpha": 1
+        }
+      }
+    },
+    {
+      "name": "快照秒回在抖动帧间隔（8~33ms）下仍完整播放 1.0~1.3s 且速度平滑",
+      "ok": true,
+      "detail": {
+        "morphAtAge": 1.1505073711492768,
+        "arc": 1,
+        "normalizedMaxFrameRateDelta": 0.18339339337040927,
+        "minDvt": 0
+      }
+    },
+    {
+      "name": "无总量列举→低 MFT 比例切换：虚拟时间不回退、中心 % 收敛真实 1%",
+      "ok": true,
+      "detail": {
+        "preVt": 1,
+        "endVt": 1,
+        "percent": 1,
+        "maxFrameRateDelta": 0.169049610098708
+      }
+    },
+    {
+      "name": "确定性 MFT：中心 % 与记录比例一致、γ 曲线映射、延迟样本不回退、100% 等 complete、满圈后 morph",
+      "ok": true,
+      "detail": {
+        "samples": [
+          {
+            "done": 2,
+            "total": 20,
+            "percent": 10,
+            "vt": 0.36,
+            "arc": 0,
+            "bladeMid": 350.4237321003845
+          },
+          {
+            "done": 13,
+            "total": 20,
+            "percent": 65,
+            "vt": 1.46,
+            "arc": 0.7967979298872625,
+            "bladeMid": 613.1735097084832
+          },
+          {
+            "done": 13,
+            "total": 20,
+            "percent": 65,
+            "vt": 1.46,
+            "arc": 0.7967979298872625,
+            "bladeMid": 613.1735097084832
+          }
+        ],
+        "morphAtAge": 6.05,
+        "morphArc": 1
+      }
+    },
+    {
+      "name": "MFT 15% 早完成：中心 % 不回退，整段曲线 ≥1.0s 播满后 morph",
+      "ok": true,
+      "detail": {
+        "minPctSeen": 15,
+        "morphAtAge": 1.1500000000000008
+      }
+    },
+    {
+      "name": "无总量扫描：名义节奏满圈→匀速绕行且 Logo 完整无假百分比→无人区 complete 平滑正向补完当圈（≤名义 sweep 时长）再 morph",
+      "ok": true,
+      "detail": {
+        "orbitStart": {
+          "vt": 3.9999999999999907,
+          "arc": 1,
+          "badgeAlpha": 0,
+          "captionLine2": "已访问 1,234 项"
+        },
+        "orbitUniformSpeedDegPerSec": 179.99999999999955,
+        "preComplete": {
+          "age": 5.416666666666653,
+          "headDeg": 914.6999999999974,
+          "fracInLapDeg": 194.69999999999743
+        },
+        "lapCatchupDuration": 1.233333333333329,
+        "smoothness": {
+          "minDHead": 0,
+          "maxFrameOmegaDelta": 10.349008396697045,
+          "maxFrameBladeStepDeg": 2.9975191777314194
+        },
+        "morphStart": {
+          "age": 6.649999999999982,
+          "headDegMod360": 0,
+          "arc": 1,
+          "percent": 100,
+          "open": 0
+        }
+      }
+    },
+    {
+      "name": "启动幕停止出口：stop_scan → scan-cancelled → 部分弧长不补齐交接首页已停止态 + 重新扫描气泡可重扫",
+      "ok": true,
+      "detail": {
+        "preStopArc": 0.37755755852700823,
+        "cancelArc": 0.37755755852700823
+      }
+    },
+    {
+      "name": "启动幕错误出口与 start_scan 拒绝均到达可重试错误态",
+      "ok": true,
+      "detail": {
+        "errorBubble": "scanError",
+        "rejectBubble": "scanError"
+      }
+    }
+  ],
+  "ticks": [
+    {
+      "tickPercent": 25,
+      "vt": 0.66,
+      "diffAll": 866,
+      "diffOutsideCaption": 0,
+      "diffLogoBox": 0,
+      "maxDeltaAll": 173,
+      "maxDeltaLogo": 0,
+      "geomDelta": {
+        "orangeCountDiff": 0,
+        "orangeCenterShiftPx": 0,
+        "orangeBoxMaxDiffPx": 0,
+        "blackCountDiff": 0,
+        "blackCenterShiftPx": 0
+      },
+      "sceneDiffAll": 1975,
+      "sceneDiffOutsideCaption": 0
+    },
+    {
+      "tickPercent": 50,
+      "vt": 1.16,
+      "diffAll": 866,
+      "diffOutsideCaption": 0,
+      "diffLogoBox": 0,
+      "maxDeltaAll": 173,
+      "maxDeltaLogo": 0,
+      "geomDelta": {
+        "orangeCountDiff": 0,
+        "orangeCenterShiftPx": 0,
+        "orangeBoxMaxDiffPx": 0,
+        "blackCountDiff": 0,
+        "blackCenterShiftPx": 0
+      },
+      "sceneDiffAll": 2072,
+      "sceneDiffOutsideCaption": 0
+    },
+    {
+      "tickPercent": 75,
+      "vt": 1.66,
+      "diffAll": 866,
+      "diffOutsideCaption": 0,
+      "diffLogoBox": 0,
+      "maxDeltaAll": 173,
+      "maxDeltaLogo": 0,
+      "geomDelta": {
+        "orangeCountDiff": 0,
+        "orangeCenterShiftPx": 0,
+        "orangeBoxMaxDiffPx": 0,
+        "blackCountDiff": 0,
+        "blackCenterShiftPx": 0
+      },
+      "sceneDiffAll": 2076,
+      "sceneDiffOutsideCaption": 0
+    },
+    {
+      "tickPercent": 100,
+      "vt": 2.16,
+      "diffAll": 866,
+      "diffOutsideCaption": 0,
+      "diffLogoBox": 0,
+      "maxDeltaAll": 173,
+      "maxDeltaLogo": 0,
+      "geomDelta": {
+        "orangeCountDiff": 0,
+        "orangeCenterShiftPx": 0,
+        "orangeBoxMaxDiffPx": 0,
+        "blackCountDiff": 0,
+        "blackCenterShiftPx": 0
+      },
+      "sceneDiffAll": 6503,
+      "sceneDiffOutsideCaption": 4699
+    }
+  ],
+  "morphOpen0": {
+    "diffAll": 2703,
+    "diffOutsideCaption": 974,
+    "diffLogoBox": 974,
+    "maxDeltaLogo": 245,
+    "vsPureLogoDiffBox": 2439,
+    "vsPureLogoMaxDelta": 231,
+    "vsPureLogoDiffOutsideCaption": 4597,
+    "pureBox": [
+      535,
+      295,
+      753,
+      504
+    ],
+    "pureSamples": [
+      {
+        "x": 631,
+        "y": 295,
+        "g": [
+          120,
+          120,
+          119
+        ],
+        "t": [
+          112,
+          112,
+          111
+        ]
+      },
+      {
+        "x": 632,
+        "y": 295,
+        "g": [
+          102,
+          102,
+          101
+        ],
+        "t": [
+          89,
+          88,
+          88
+        ]
+      },
+      {
+        "x": 633,
+        "y": 295,
+        "g": [
+          85,
+          85,
+          83
+        ],
+        "t": [
+          70,
+          70,
+          68
+        ]
+      },
+      {
+        "x": 634,
+        "y": 295,
+        "g": [
+          73,
+          73,
+          73
+        ],
+        "t": [
+          61,
+          60,
+          60
+        ]
+      },
+      {
+        "x": 635,
+        "y": 295,
+        "g": [
+          63,
+          63,
+          63
+        ],
+        "t": [
+          53,
+          53,
+          53
+        ]
+      },
+      {
+        "x": 636,
+        "y": 295,
+        "g": [
+          54,
+          54,
+          53
+        ],
+        "t": [
+          46,
+          46,
+          45
+        ]
+      },
+      {
+        "x": 637,
+        "y": 295,
+        "g": [
+          45,
+          45,
+          44
+        ],
+        "t": [
+          40,
+          40,
+          38
+        ]
+      },
+      {
+        "x": 638,
+        "y": 295,
+        "g": [
+          36,
+          36,
+          35
+        ],
+        "t": [
+          33,
+          33,
+          32
+        ]
+      }
+    ],
+    "radius": 105,
+    "cx": 640,
+    "cy": 400,
+    "arc": 1
+  },
+  "timing": {
+    "snapshot50": {
+      "completeAtAge": 0.05,
+      "animationSegmentDuration": 1.1500000000000008,
+      "minAnimDurationConstant": 1,
+      "morphNominalDuration": 1.1,
+      "morphDurationMeasured": 1.1166666666666667,
+      "morphStart": {
+        "vt": 2.16,
+        "arc": 1,
+        "percent": 100,
+        "radius": 105,
+        "cx": 640,
+        "cy": 400,
+        "open": 0
+      },
+      "smoothness": {
+        "maxFrameRateDelta": 0.18347050754458172,
+        "maxRateDerivPerSec": 11.008230452674903,
+        "maxFrameBladeAngleDeltaDeg": 10.942308284190176,
+        "minDvt": 0,
+        "minDarc": 0
+      },
+      "homeCenter": {
+        "A": "当前文件夹",
+        "B": "0.6",
+        "U": "GB",
+        "C": "C: OS · 4 类",
+        "D": "",
+        "alpha": 1
+      }
+    },
+    "snapshot50Jitter": {
+      "morphAtAge": 1.1505073711492768,
+      "arc": 1,
+      "normalizedMaxFrameRateDelta": 0.18339339337040927,
+      "minDvt": 0
+    },
+    "mftDeterminate": {
+      "samples": [
+        {
+          "done": 2,
+          "total": 20,
+          "percent": 10,
+          "vt": 0.36,
+          "arc": 0,
+          "bladeMid": 350.4237321003845
+        },
+        {
+          "done": 13,
+          "total": 20,
+          "percent": 65,
+          "vt": 1.46,
+          "arc": 0.7967979298872625,
+          "bladeMid": 613.1735097084832
+        },
+        {
+          "done": 13,
+          "total": 20,
+          "percent": 65,
+          "vt": 1.46,
+          "arc": 0.7967979298872625,
+          "bladeMid": 613.1735097084832
+        }
+      ],
+      "morphAtAge": 6.05,
+      "morphArc": 1
+    },
+    "indeterminateOrbitAndLap": {
+      "orbitStart": {
+        "vt": 3.9999999999999907,
+        "arc": 1,
+        "badgeAlpha": 0,
+        "captionLine2": "已访问 1,234 项"
+      },
+      "orbitUniformSpeedDegPerSec": 179.99999999999955,
+      "preComplete": {
+        "age": 5.416666666666653,
+        "headDeg": 914.6999999999974,
+        "fracInLapDeg": 194.69999999999743
+      },
+      "lapCatchupDuration": 1.233333333333329,
+      "smoothness": {
+        "minDHead": 0,
+        "maxFrameOmegaDelta": 10.349008396697045,
+        "maxFrameBladeStepDeg": 2.9975191777314194
+      },
+      "morphStart": {
+        "age": 6.649999999999982,
+        "headDegMod360": 0,
+        "arc": 1,
+        "percent": 100,
+        "open": 0
+      }
+    }
+  },
+  "screenshots": [
+    "verify/tick-25pct-tauri.png",
+    "verify/tick-25pct-tauri.png",
+    "verify/tick-25pct-compare.png",
+    "verify/tick-25pct-gold.png",
+    "verify/tick-50pct-tauri.png",
+    "verify/tick-50pct-tauri.png",
+    "verify/tick-50pct-compare.png",
+    "verify/tick-50pct-gold.png",
+    "verify/tick-75pct-tauri.png",
+    "verify/tick-75pct-tauri.png",
+    "verify/tick-75pct-compare.png",
+    "verify/tick-75pct-gold.png",
+    "verify/tick-100pct-tauri.png",
+    "verify/tick-100pct-tauri.png",
+    "verify/tick-100pct-compare.png",
+    "verify/tick-100pct-gold.png",
+    "verify/morph-open0-compare.png",
+    "verify/snapshot-catchup-mid-sweep.png",
+    "verify/snapshot-catchup-mid-sweep.png",
+    "verify/snapshot-catchup-last-sweep.png",
+    "verify/snapshot-catchup-last-sweep.png",
+    "verify/snapshot-morph-mid.png",
+    "verify/snapshot-morph-mid.png",
+    "verify/snapshot-home.png",
+    "verify/snapshot-home.png",
+    "verify/mft-65pct-demo-curve.png",
+    "verify/mft-65pct-demo-curve.png",
+    "verify/mft-100pct-await-complete.png",
+    "verify/mft-100pct-await-complete.png",
+    "verify/orbit-indeterminate-waiting.png",
+    "verify/orbit-indeterminate-waiting.png",
+    "verify/startup-stopped-home.png",
+    "verify/startup-stopped-home.png",
+    "verify/startup-error-home.png",
+    "verify/startup-error-home.png"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "dashao-huo-tauri-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "大扫货 Tauri v2 路线试水前端（静态 ES Modules，无打包器）",
+  "scripts": {
+    "serve": "node tools/serve.mjs",
+    "prepare:frontend": "node tools/prepare-dist.mjs",
+    "check:js": "node --check js/app.js && node --check js/stage.js && node --check js/flow.js && node --check js/bridge.js && node --check js/hover.js && node --check js/driveSwitch.js && node --check js/aiAnalysis.js && node --check js/aiConfigStore.js && node --check js/settingsPage.js"
+  }
+}

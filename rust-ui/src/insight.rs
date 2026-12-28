@@ -50,6 +50,12 @@ const DESC_DEPENDENCIES: u32 = 1 << 25;
 // child directory. Direct only; never absorbed upward, so a grandparent
 // named Cache cannot borrow the evidence of a nested cache.
 const CHROMIUM_CACHE: u32 = 1 << 26;
+// Direct-child evidence only: this directory itself contains a database or
+// virtual-disk file. Never absorbed upward, so an ancestor that merely
+// contains such a folder lower down is a mixed container (browse-only),
+// not a proven database/virtual-machine folder itself.
+const DIRECT_DATABASE: u32 = 1 << 27;
+const DIRECT_VIRTUAL_DISK: u32 = 1 << 28;
 const HIGH_RISK: u32 = SAVE_DATA | DATABASE | MODEL_WEIGHTS | VIRTUAL_DISK | DISK_IMAGE;
 pub(crate) const FACTS_SIZE: usize = 24;
 
@@ -237,12 +243,28 @@ impl Facts {
         self.flags |= match ext {
             "safetensors" | "gguf" | "onnx" | "pt" | "pth" | "ckpt" | "tflite" => MODEL_WEIGHTS,
             "psd" | "prproj" | "aep" | "blend" => CREATIVE_PROJECT,
-            "vhdx" | "vhd" | "vdi" | "vmdk" | "qcow2" | "vmx" | "vmsd" | "vmsn" => VIRTUAL_DISK,
+            "vhdx" | "vhd" | "vdi" | "vmdk" | "qcow2" | "qcow" | "hdd" | "vpc" | "vmx" | "vmsd"
+            | "vmsn" | "vbox" | "nvram" | "vmem" | "ova" | "ovf" => {
+                VIRTUAL_DISK | DIRECT_VIRTUAL_DISK
+            }
             "sav" | "save" | "srm" | "dsv" | "sl2" => SAVE_DATA,
-            "db" | "sqlite" | "sqlite3" | "mdb" | "accdb" => DATABASE,
+            "db" | "sqlite" | "sqlite3" | "db3" | "sqlite2" | "mdb" | "accdb" => {
+                DATABASE | DIRECT_DATABASE
+            }
             "img" | "iso" | "wim" | "esd" => DISK_IMAGE,
             _ => 0,
         };
+        // SQLite sidecars carry the base name plus -wal/-shm/-journal; the
+        // extension read above ("db-wal") misses them, so check the suffix.
+        if name.len() > 4
+            && (name[name.len() - 4..].eq_ignore_ascii_case(b"-wal")
+                || name[name.len() - 4..].eq_ignore_ascii_case(b"-shm")
+                || name
+                    .get(name.len() - 8..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(b"-journal")))
+        {
+            self.flags |= DATABASE | DIRECT_DATABASE;
+        }
         match model::file_kind(ext) {
             Kind::Media => self.media = self.media.saturating_add(1),
             Kind::Docs => self.docs = self.docs.saturating_add(1),
@@ -301,6 +323,21 @@ impl Facts {
 
     pub(crate) fn database(self) -> bool {
         self.has(DATABASE)
+    }
+
+    /// Content markers that lock a folder's tier (database, virtual disk,
+    /// model weights, saves, disk images). Such folders may still receive
+    /// a purpose label; the label never unlocks their tier.
+    pub(crate) fn labelled_protection(self) -> bool {
+        self.has(HIGH_RISK)
+    }
+
+    pub(crate) fn direct_database(self) -> bool {
+        self.has(DIRECT_DATABASE)
+    }
+
+    pub(crate) fn direct_virtual_disk(self) -> bool {
+        self.has(DIRECT_VIRTUAL_DISK)
     }
 
     pub(crate) fn disk_image(self) -> bool {
@@ -406,7 +443,7 @@ impl Facts {
         self.flags |= DESC_EXECUTABLE | DESC_LIBRARY;
     }
 
-    fn project(&self) -> bool {
+    pub(crate) fn project(&self) -> bool {
         self.has(PROJECT | DEPENDENCIES) || self.has(ASSETS) && self.has(SETTINGS)
     }
 
@@ -608,12 +645,21 @@ fn classify_inner(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) 
         return base;
     }
     if facts.virtual_disk() {
+        // A folder holding virtual-disk files itself is locked whole; a
+        // higher ancestor is only a mixed container — locked as a whole,
+        // but its ordinary children stay independently handleable.
         return (
             Kind::Dev,
-            Advice::Review,
-            tr!(
-                "包含虚拟机磁盘或运行镜像，可能保存完整系统和个人文件。请先核对备份，再决定是否处理。"
-            ),
+            Advice::Protected,
+            if facts.direct_virtual_disk() {
+                tr!(
+                    "此文件夹直接包含虚拟磁盘或虚拟机文件，不能整夹删除，可能保存完整系统和个人文件。请通过对应虚拟机软件导出备份或管理。"
+                )
+            } else {
+                tr!(
+                    "子目录中包含虚拟机磁盘或镜像，不能整夹删除。请进入后单独核对，缓存等正常子项仍可独立处理。"
+                )
+            },
         );
     }
     if facts.model_weights() {
@@ -624,23 +670,20 @@ fn classify_inner(entry: &Entry, facts: &Facts) -> (Kind, Advice, &'static str) 
         );
     }
     if facts.database() {
-        let app_data = entry.path.ancestors().filter_map(Path::file_name).any(|s| {
-            matches!(
-                s.to_string_lossy().to_ascii_lowercase().as_str(),
-                "appdata" | "programdata" | "database" | "databases" | "storage" | "knowledgebase"
-            )
-        });
+        // Same split as virtual disks: the direct container is locked as a
+        // database folder; higher ancestors are mixed containers whose
+        // other children (a neighbouring Crashpad or Cache) stay usable.
         return (
             Kind::Apps,
-            if app_data {
-                Advice::Protected
+            Advice::Protected,
+            if facts.direct_database() {
+                tr!(
+                    "此文件夹直接包含数据库文件（含日志或边车文件），不能整夹删除，删除可能丢失用户数据。请进入后单独核对其他子项。"
+                )
             } else {
-                Advice::Review
-            },
-            if app_data {
-                tr!("包含应用或知识库数据库，删除可能丢失用户数据。请通过所属软件备份或管理。")
-            } else {
-                tr!("可能是应用或项目数据库，请先核对备份和所属程序。")
+                tr!(
+                    "子目录中包含数据库文件，不能整夹删除。请进入后单独核对，缓存等正常子项仍可独立处理。"
+                )
             },
         );
     }

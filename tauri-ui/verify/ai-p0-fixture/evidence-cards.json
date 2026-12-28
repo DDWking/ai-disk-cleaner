@@ -1,0 +1,62 @@
+{
+  "items": [
+    {
+      "id": 1,
+      "name": "松塔",
+      "context": "downloads",
+      "mix": {
+        "installers": 3
+      },
+      "dirs": [
+        "驱动",
+        "组件",
+        "手册",
+        "安装说明",
+        "旧版"
+      ],
+      "below": [
+        "docs",
+        "installers"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "光谱",
+      "context": "projects",
+      "mix": {
+        "media": 4
+      },
+      "dirs": [
+        "底片"
+      ],
+      "below": [
+        "media"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "石桥",
+      "markers": [
+        "source"
+      ],
+      "mix": {
+        "docs": 2
+      },
+      "dirs": [
+        "草稿"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "雾屿"
+    },
+    {
+      "id": 5,
+      "name": "萤石",
+      "types": {
+        "log": 3,
+        "tmp": 2
+      }
+    }
+  ]
+}

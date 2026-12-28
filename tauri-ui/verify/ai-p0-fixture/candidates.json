@@ -1,0 +1,331 @@
+{
+  "privateTerms": [
+    "MockPilot",
+    "MockTerminal",
+    "MockCredential",
+    "MockProfile"
+  ],
+  "keep": [
+    [
+      "琥珀"
+    ]
+  ],
+  "corrected": [
+    [
+      "风塔"
+    ]
+  ],
+  "folders": [
+    {
+      "objectId": "d01",
+      "name": "松塔 (123456)",
+      "bytes": 83886080,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "下载"
+      ],
+      "dirs": [
+        {
+          "name": "MockPilot副本",
+          "bytes": 950
+        },
+        {
+          "name": "MockTerminal",
+          "bytes": 900
+        },
+        {
+          "name": "token副本",
+          "bytes": 850
+        },
+        {
+          "name": "安装说明",
+          "bytes": 200
+        },
+        {
+          "name": "驱动",
+          "bytes": 500,
+          "tags": [
+            "installers"
+          ]
+        },
+        {
+          "name": "旧版",
+          "bytes": 100
+        },
+        {
+          "name": "图标",
+          "bytes": 50
+        },
+        {
+          "name": "手册",
+          "bytes": 300,
+          "tags": [
+            "docs"
+          ]
+        },
+        {
+          "name": "组件",
+          "bytes": 400
+        }
+      ],
+      "markers": [],
+      "mix": {
+        "installers": 3
+      },
+      "bucket": "cache",
+      "local": "suggested",
+      "identity": "none",
+      "expect": "admit",
+      "fileNames": [
+        "MockSetup.msi",
+        "MockReadme.txt"
+      ]
+    },
+    {
+      "objectId": "d02",
+      "name": "光谱",
+      "bytes": 83886080,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "项目"
+      ],
+      "dirs": [
+        {
+          "name": "底片",
+          "bytes": 300,
+          "tags": [
+            "media"
+          ]
+        },
+        {
+          "name": "备份",
+          "bytes": 600
+        }
+      ],
+      "markers": [],
+      "mix": {
+        "media": 4
+      },
+      "bucket": "data",
+      "local": "review",
+      "identity": "none",
+      "expect": "admit",
+      "fileNames": [
+        "MockShot.png"
+      ]
+    },
+    {
+      "objectId": "d03",
+      "name": "石桥",
+      "bytes": 25165824,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "研习"
+      ],
+      "dirs": [
+        {
+          "name": "草稿",
+          "bytes": 80
+        }
+      ],
+      "markers": [
+        "source"
+      ],
+      "mix": {
+        "docs": 2
+      },
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "admit"
+    },
+    {
+      "objectId": "d04",
+      "name": "雾屿",
+      "bytes": 10485760,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "星野",
+        "外环",
+        "工具"
+      ],
+      "dirs": [],
+      "markers": [],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "admit"
+    },
+    {
+      "objectId": "d05",
+      "name": "萤石",
+      "bytes": 2097152,
+      "isDir": true,
+      "complete": true,
+      "parents": [],
+      "dirs": [],
+      "markers": [],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "admit",
+      "sampleExtensions": [
+        "log",
+        "tmp",
+        "log",
+        "tmp",
+        "log",
+        "mockext"
+      ],
+      "fileNames": [
+        "MockTrace.log"
+      ]
+    },
+    {
+      "objectId": "d06",
+      "name": "MockPilot笔记",
+      "bytes": 18874368,
+      "isDir": true,
+      "complete": true,
+      "parents": [],
+      "dirs": [],
+      "markers": [],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "privacy-empty"
+    },
+    {
+      "objectId": "d07",
+      "name": "寒星",
+      "bytes": 28311552,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "琥珀"
+      ],
+      "dirs": [],
+      "markers": [],
+      "mix": {
+        "media": 3
+      },
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "keep"
+    },
+    {
+      "objectId": "d08",
+      "name": "纸船",
+      "bytes": 20971520,
+      "isDir": true,
+      "complete": true,
+      "parents": [],
+      "dirs": [],
+      "markers": [],
+      "mix": {
+        "docs": 3
+      },
+      "bucket": "other",
+      "local": "protected",
+      "identity": "none",
+      "expect": "protected"
+    },
+    {
+      "objectId": "d09",
+      "name": "竹影",
+      "bytes": 33554432,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "风塔"
+      ],
+      "dirs": [],
+      "markers": [
+        "source"
+      ],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "corrected"
+    },
+    {
+      "objectId": "d10",
+      "name": "白沙",
+      "bytes": 50331648,
+      "isDir": true,
+      "complete": false,
+      "parents": [],
+      "dirs": [],
+      "markers": [],
+      "mix": {
+        "docs": 1
+      },
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "incomplete"
+    },
+    {
+      "objectId": "d11",
+      "name": "飞絮",
+      "bytes": 9437184,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "远山"
+      ],
+      "dirs": [],
+      "markers": [],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "size"
+    },
+    {
+      "objectId": "d12",
+      "name": "积雪",
+      "bytes": 12582912,
+      "isDir": true,
+      "complete": true,
+      "parents": [
+        "远山",
+        "山腰",
+        "云海"
+      ],
+      "dirs": [],
+      "markers": [],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "none",
+      "expect": "depth"
+    },
+    {
+      "objectId": "d13",
+      "name": "蓝羽",
+      "bytes": 62914560,
+      "isDir": true,
+      "complete": true,
+      "parents": [],
+      "dirs": [],
+      "markers": [
+        "app"
+      ],
+      "mix": {},
+      "bucket": "other",
+      "local": "review",
+      "identity": "specific",
+      "expect": "known"
+    }
+  ]
+}

@@ -1,8 +1,23 @@
 use super::*;
 mod ai_panel;
 pub(crate) mod detail;
+mod flow_bar;
+mod growth;
+mod guide;
+#[allow(dead_code)]
+mod studio;
+pub(crate) use studio::VisualState;
+use studio::*;
+#[allow(dead_code)]
+mod atlas;
+mod overview;
 mod paths;
 mod purpose;
+mod recovery;
+pub(crate) mod ai_dial;
+mod ai_dial_view;
+pub(crate) mod spatial_ring;
+mod topbar;
 use crate::theme::LIGHT;
 use cleanup::{Note, Phase};
 use dashao_huo::preflight;
@@ -26,9 +41,23 @@ const SIDE: u32 = LIGHT.side;
 const LINE: u32 = LIGHT.line;
 const WHITE: u32 = LIGHT.white;
 const TAB_HEIGHT: f32 = 30.;
+/// Uniform list row heights. `uniform_list` measures row 0 once per
+/// render and requires one height for every row, so a page whose
+/// tallest row carries all three stacked hints (Clean/Suggested/
+/// Review, 3 x 15px lines) uses the taller row for the whole page
+/// instead of letting that one row's hints paint over its neighbors.
+const ROW_HEIGHT: f32 = 38.;
+const ROW_HEIGHT_TALL: f32 = 49.;
 const HEADING_HEIGHT: f32 = 38.;
-const DISK_WIDTH: f32 = 68.;
-const DISK_GAP: f32 = 4.;
+const RAIL: f32 = 202.;
+const RAIL_COMPACT: f32 = 70.;
+const RAIL_BREAKPOINT: f32 = 960.;
+fn compact_window(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < RAIL_BREAKPOINT
+}
+fn rail_width(compact: bool) -> f32 {
+    if compact { RAIL_COMPACT } else { RAIL }
+}
 struct GroupDisplay {
     key: &'static str,
     arrow: IconName,
@@ -91,6 +120,23 @@ fn label(text: impl Into<SharedString>) -> Div {
 fn display_path(path: &std::path::Path) -> String {
     // Give the text layout a break point between path components.
     path.to_string_lossy().replace('\\', "\\\u{200b}")
+}
+/// Count label with English singular/plural agreement (Chinese keeps `项`).
+pub(super) fn items_label(count: usize) -> String {
+    if count == 1 {
+        tr!("1 项").to_owned()
+    } else {
+        tr!("{} 项", count)
+    }
+}
+/// Cleanup list header label with singular/plural agreement for items and groups.
+pub(super) fn items_groups_label(items: usize, groups: usize) -> String {
+    match (items == 1, groups == 1) {
+        (true, true) => tr!("1 项 · 1 组").to_owned(),
+        (true, false) => tr!("1 项 · {} 组", groups),
+        (false, true) => tr!("{} 项 · 1 组", items),
+        (false, false) => tr!("{} 项 · {} 组", items, groups),
+    }
 }
 fn heading(text: &'static str) -> Div {
     div()
@@ -272,12 +318,7 @@ impl Browser {
                     .on_click(cx.listener(|this, _, _, cx| this.diagnostics(false, cx)));
                 body = body
                     .child(row().child(back))
-                    .child(
-                        row()
-                            .gap(px(10.))
-                            .child(img(self.logo.clone()).size(px(36.)))
-                            .child(name),
-                    )
+                    .child(row().gap(px(10.)).child(spark(ORANGE, 28.)).child(name))
                     .child(detail(tr!("版本"), env!("CARGO_PKG_VERSION").to_owned()))
                     .child(detail(tr!("平台"), "Windows x64 · Rust / GPUI".to_owned()))
                     .child(
@@ -293,7 +334,7 @@ impl Browser {
             }
             Panel::Ai => {
                 body = body.child(self.ai_panel(cx));
-                tr!("AI 用途识别")
+                tr!("AI 分析")
             }
             Panel::Keep => {
                 body = body
@@ -457,6 +498,7 @@ impl Browser {
             Panel::Item(i) => {
                 let e = &self.page.entries[i];
                 let checked = self.basket.contains(&e.path);
+                let browse_only = self.page.browse_only(i);
                 body = body
                     .child(
                         row()
@@ -497,9 +539,30 @@ impl Browser {
                             |s| s.child(self.purpose_panel(i, cx)),
                         )
                         .child(detail(tr!("用途分类"), e.kind.label().into()))
-                        .child(detail(tr!("清理建议"), self.page.advice_label(i).into()))
+                        .when(self.page.published_tier(i).is_some(),|s|s.child(detail(tr!("清理建议"),self.page.advice_label(i).into())))
+                        .child(detail(
+                            tr!("分类来源"),
+                            self.page.advice_source_label(i).into(),
+                        ))
                         .child(detail(tr!("最近修改"), date(e.modified)))
                         .child(detail(tr!("大小"), self.amount(i)))
+                        .when(
+                            self.page.published_tier(i).is_some() && e.is_dir && e.complete && self.page.category_bytes(i) < e.size,
+                            |s| {
+                                s.child(detail(
+                                    tr!("本类计入"),
+                                    bytes(self.page.category_bytes(i)),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(MUTED))
+                                        .child(tr!(
+                                            "文件夹行显示整夹占用；内部其他类别的子项各自计入本类，父子不重复计算。"
+                                        )),
+                                )
+                            },
+                        )
                         .when_some(self.drill.used.filter(|_| e.complete), |s, n| {
                             s.child(detail(
                                 tr!("占磁盘已用空间"),
@@ -508,15 +571,81 @@ impl Browser {
                         })
                         .when_some(self.page.decision(i), |s, decision| {
                             s.when(!decision.reason.is_empty(), |s| {
-                                s.child(div().pt(px(8.)).child(tr!("AI 判断：{}", decision.reason)))
+                                s.child(div().pt(px(8.)).child(tr!("AI 判断依据：{}", decision.reason)))
                             })
-                            .when(!decision.risk.is_empty(), |s| {
+                            .when(!decision.impact_text().is_empty(), |s| {
                                 s.child(
                                     div()
                                         .text_color(rgb(RUST))
-                                        .child(tr!("风险：{}", decision.risk)),
+                                        .child(tr!("清理影响：{}", decision.impact_text())),
                                 )
                             })
+                            .when(
+                                !decision.risk.is_empty()
+                                    && decision.risk != decision.impact_text(),
+                                |s| {
+                                    s.child(
+                                        div()
+                                            .text_color(rgb(RUST))
+                                            .child(tr!("风险：{}", decision.risk)),
+                                    )
+                                },
+                            )
+                        })
+                        .when_some(self.page.published_directory_evidence(i), |s, (source, decision)| {
+                            s.child(
+                                div()
+                                    .pt(px(8.))
+                                    .child(tr!("目录证据明细（非独立判定）")),
+                            )
+                            .when(!decision.purpose.trim().is_empty(), |s| {
+                                s.child(div().child(tr!(
+                                    "所属目录用途：{}",
+                                    decision.purpose.trim()
+                                )))
+                            })
+                            .when(!decision.reason.is_empty(), |s| {
+                                s.child(div().child(tr!(
+                                    "所属目录判断依据：{}",
+                                    decision.reason
+                                )))
+                            })
+                            .when(!decision.impact_text().is_empty(), |s| {
+                                s.child(
+                                    div()
+                                        .text_color(rgb(RUST))
+                                        .child(tr!(
+                                            "所属目录清理影响：{}",
+                                            decision.impact_text()
+                                        )),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .child(tr!(
+                                        "来源目录：{}（{}）· 不是对此文件的独立判定。",
+                                        launch::name(source),
+                                        display_path(source)
+                                    )),
+                            )
+                        })
+                        .child(self.btn("detail-ai",tr!("追问此项"),cx).child(tr!("追问此项")).on_click(cx.listener(move |this,_,w,cx|{let path=this.page.entries[i].path.clone();this.show(None,cx);this.ask_here(Some(path),w,cx);})))
+                        .when(self.page.ai_pending(i), |s| {
+                            s.child(
+                                div()
+                                    .pt(px(8.))
+                                    .text_color(rgb(RUST))
+                                    .child(tr!("AI 状态：本次分析未完成此项（失败、无效或未开始），可重试；未完成不会默认列为可清理。")),
+                            )
+                            .child(
+                                self.btn("detail-ai-retry", tr!("重新分析"), cx)
+                                    .child(tr!("重新分析"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_ai(None, cx)
+                                    })),
+                            )
                         })
                         .child(
                             div().py(px(10.)).text_color(rgb(MUTED)).child(
@@ -525,7 +654,10 @@ impl Browser {
                                 } else if !self.page.mixed_folder(i) && self.keep.covers(&e.path) {
                                     tr!("此项目位于白名单目录内，或包含白名单中的项目。")
                                 } else {
-                                    self.page.explanation(i)
+                                    // page::explanation() already gives the local
+                                    // basis before analysis; the source line
+                                    // above states whether it is AI-confirmed.
+                                    if self.page.published_tier(i).is_some()||e.advice==Advice::Protected{self.page.explanation(i)}else{tr!("尚无 AI 判断，可手动核对文件。")}
                                 }
                                 .to_owned(),
                             ),
@@ -541,6 +673,7 @@ impl Browser {
                             );
                         } else if e.advice != Advice::Protected
                             && e.complete
+                            && (!browse_only || checked)
                             && (!self.basket.covered(&e.path) || checked)
                         {
                             let mark_label = if checked {
@@ -613,10 +746,15 @@ impl Browser {
                 let state = &self.cleanup;
                 let done = state.phase == Phase::Done;
                 let frozen = done || state.executing();
+                let live_items = if frozen {
+                    Vec::new()
+                } else {
+                    self.flow_selection_entries()
+                };
                 let items = if frozen {
                     state.items.as_slice()
                 } else {
-                    self.basket.entries()
+                    live_items.as_slice()
                 };
                 let range = review_range(self.preview_page, items.len());
                 let total = if frozen {
@@ -632,7 +770,9 @@ impl Browser {
                         })
                         .fold(0u64, |n, (_, e)| n.saturating_add(e.size))
                 } else {
-                    self.basket.bytes()
+                    live_items
+                        .iter()
+                        .fold(0u64, |n, e| n.saturating_add(e.size))
                 };
                 body = body
                     .child(
@@ -712,7 +852,7 @@ impl Browser {
                             .filter(|(i, _)| matches!(state.notes.get(*i), Some(Note::Checked(_))))
                             .map(|(_, e)| e);
                         let reminder = if live.clone().any(|e| e.advice == Advice::Review) {
-                            tr!("含待看项目，请核对路径和个人资料。")
+                            tr!("请核对所选路径和个人资料。")
                         } else if live.clone().any(|e| e.is_dir) {
                             tr!("所选文件夹内的全部内容将一起移入回收站。")
                         } else {
@@ -724,12 +864,20 @@ impl Browser {
                                 .text_color(rgb(RUST))
                                 .child(reminder),
                         );
-                        section = section.child(
-                            div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr!(
+                        let checked_text = if executable == 1 {
+                            tr!("已核对通过 1 项 · {}", bytes(state.checked_bytes()))
+                        } else {
+                            tr!(
                                 "已核对通过 {} 项 · {}",
                                 executable,
                                 bytes(state.checked_bytes())
-                            )),
+                            )
+                        };
+                        section = section.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(checked_text),
                         );
                         if executable < items.len() {
                             section = section.child(
@@ -762,7 +910,11 @@ impl Browser {
                                     })),
                             )
                         } else {
-                            let confirm_label = tr!("确认移入回收站 · {} 项", executable);
+                            let confirm_label = if executable == 1 {
+                                tr!("确认移入回收站 · 1 项").to_owned()
+                            } else {
+                                tr!("确认移入回收站 · {} 项", executable)
+                            };
                             section.child(
                                 self.button_hover(
                                     "recycle-confirm",
@@ -861,9 +1013,8 @@ impl Browser {
                                                     if this.cleanup.executing() {
                                                         return;
                                                     }
-                                                    this.basket.remove(&path);
+                                                    this.flow_remove_selection_item(&path, cx);
                                                     this.pending_focus = Some("close");
-                                                    this.selection_changed(cx);
                                                     cx.notify();
                                                 }),
                                             ),
@@ -876,6 +1027,16 @@ impl Browser {
                                     .text_color(rgb(MUTED))
                                     .child(display_path(&e.path)),
                             )
+                            .when(state.phase == Phase::Ready, |s| {
+                                // Same safety reason as the detail panel, so a
+                                // skipped/protected item explains itself here.
+                                s.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(MUTED))
+                                        .child(dashao_huo::model::analyze(e).2.to_owned()),
+                                )
+                            })
                             .when(state.phase == Phase::Ready || done, |s| {
                                 let (color, text): (u32, String) = match (done, state.notes.get(i))
                                 {
@@ -965,7 +1126,7 @@ impl Browser {
                     .when(self.page.status == Status::Analyzing, |s| {
                         s.child(detail(
                             tr!("扫描进度"),
-                            tr!("容量已统计 · 正在分析清理建议…").into(),
+                            tr!("容量已统计 · 正在归类…").into(),
                         ))
                     })
                     .when(
@@ -1064,18 +1225,18 @@ impl Browser {
                     ))
                     .child(detail(
                         tr!("深层命中"),
-                        tr!("{} 项", self.page.entries.len() - self.page.direct_count()),
+                        items_label(self.page.entries.len() - self.page.direct_count()),
                     ))
                     .when(!self.page.sample(), |s| s.child(self.bin_controls(cx)))
                     .child(detail(tr!("白名单"), self.keep.paths().len().to_string()))
                     .child(detail(
                         tr!("AI 识别结果"),
-                        tr!("{} 项", self.page.purpose_counts().0),
+                        items_label(self.page.purpose_counts().0),
                     ))
                     .when(self.page.purpose_counts().1 > 0, |s| {
                         s.child(detail(
                             tr!("本地记录用途"),
-                            tr!("{} 项", self.page.purpose_counts().1),
+                            items_label(self.page.purpose_counts().1),
                         ))
                     })
                     .when_some(self.ai.last_usage_text(&self.page.path), |s, text| {
@@ -1226,7 +1387,7 @@ impl Browser {
         } else {
             (
                 "cache-group",
-                tr!("{} 项", group.members.len()),
+                items_label(group.members.len()),
                 bytes(group.bytes),
                 group.context.clone(),
                 purpose::group_label(&self.page, id),
@@ -1257,11 +1418,21 @@ impl Browser {
     pub(crate) fn group_tooltip(&self, id: usize) -> Option<String> {
         self.group_display(id).map(|display| display.description)
     }
-    fn merge_divider_row() -> AnyElement {
-        // Same fixed row height as entries/groups: uniform_list measures row 0
-        // once, so the boundary must not introduce an offset mismatch.
+    fn table_row_height(&self) -> f32 {
+        // `row_tall` is recomputed once per render in `Render` (local hints
+        // are shown before any AI analysis, when project() may not have
+        // recorded max_hints); `max_hints` remains the fast path.
+        if self.row_tall || self.page.max_hints() >= 3 {
+            ROW_HEIGHT_TALL
+        } else {
+            ROW_HEIGHT
+        }
+    }
+    fn merge_divider_row(&self) -> AnyElement {
+        // Same uniform row height as entries/groups: uniform_list measures
+        // row 0 once, so the boundary must not introduce an offset mismatch.
         row()
-            .h(px(38.))
+            .h(px(self.table_row_height()))
             .px(px(18.))
             .gap(px(10.))
             .border_b_1()
@@ -1320,7 +1491,7 @@ impl Browser {
                 }))
                 .relative()
                 .w_full()
-                .h(px(38.))
+                .h(px(self.table_row_height()))
                 .px(px(18.))
                 .border_b_1()
                 .border_color(rgb(LIGHT.border_soft))
@@ -1383,7 +1554,9 @@ impl Browser {
                     table_cell(Sort::Kind)
                         .gap(px(6.))
                         .text_color(rgb(LIGHT.body))
-                        .child(advice_dot(entry.advice))
+                        .when(self.product_view == ProductView::Cleanup, |s| {
+                            s.child(advice_dot(entry.advice))
+                        })
                         .child(label(purpose)),
                 )
                 .child(
@@ -1419,14 +1592,18 @@ impl Browser {
         let last_copy = self.basket.last_copy(&entry.path);
         let protected = entry.advice == Advice::Protected || last_copy;
         let mixed = self.page.mixed_folder(i);
+        let browse_only = self.page.browse_only(i);
         let clean = self.page.clean_inside(i);
         let suggested = self.page.suggested_inside(i);
+        let review = self.page.review_inside(i).0;
         let disabled = self.cleanup.executing()
             || protected
+            || (browse_only && !checked)
             || (!checked && self.page.status != Status::Ready)
             || (!checked && self.basket.covered(&entry.path))
             || !entry.complete
             || (!self.page.sample() && !checked && (!self.keep_loaded || self.keep_busy));
+        let show_lock = protected || (browse_only && !checked);
         let selected = (self.panel == Some(Panel::Item(i)) && self.panel_target)
             || self.jump.as_ref().is_some_and(|j| j.highlighted == Some(i));
         let is_cursor = self
@@ -1475,7 +1652,7 @@ impl Browser {
             .id(("entry", i))
             .relative()
             .w_full()
-            .h(px(38.))
+            .h(px(self.table_row_height()))
             .px(px(18.))
             .border_b_1()
             .border_color(rgb(LIGHT.border_soft))
@@ -1512,8 +1689,8 @@ impl Browser {
                         s.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
                     })
-                    .when(protected, |s| s.child(icon(IconName::Lock, 0xb7b6b3)))
-                    .when(!protected, |s| {
+                    .when(show_lock, |s| s.child(icon(IconName::Lock, 0xb7b6b3)))
+                    .when(!show_lock, |s| {
                         s.child(
                             row()
                                 .size(px(15.))
@@ -1580,6 +1757,15 @@ impl Browser {
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 if *hovered {
                                     this.locations.hovered = Some(i);
+                                    let dir = this
+                                        .page
+                                        .entries
+                                        .get(i)
+                                        .filter(|e| e.is_dir && !locations::bin_root(&e.path))
+                                        .map(|e| e.path.clone());
+                                    if let Some(path) = dir {
+                                        this.promote_preload(path, cx);
+                                    }
                                 } else if this.locations.hovered == Some(i) {
                                     this.locations.hovered = None;
                                 }
@@ -1598,43 +1784,72 @@ impl Browser {
                                 }
                             })),
                     )
-                    .when(clean > 0 || suggested > 0, |s| {
-                        let mut hints = column().ml(px(8.)).max_w(relative(0.52)).min_w_0();
-                        for (advice, size) in
-                            [(Advice::Clean, clean), (Advice::Suggested, suggested)]
-                        {
-                            if size == 0 {
-                                continue;
+                    .when(
+                        self.product_view == ProductView::Cleanup
+                            && (clean > 0 || suggested > 0 || review > 0),
+                        |s| {
+                            // Stacked hints keep their natural width instead of
+                            // squeezing into a fixed share of the name cell; the
+                            // name absorbs the truncation. The cap only guards
+                            // the narrowest windows. Row height follows the
+                            // tallest stack on the page (see table_row_height).
+                            let mut hints = column()
+                                .ml(px(8.))
+                                .flex_shrink_0()
+                                .max_w(relative(0.62))
+                                .min_w_0();
+                            for (advice, size, count) in [
+                                (Advice::Clean, clean, 0usize),
+                                (Advice::Suggested, suggested, 0),
+                                (Advice::Review, 0, review),
+                            ] {
+                                if size == 0 && count == 0 {
+                                    continue;
+                                }
+                                let (id, color, hint) = match advice {
+                                    Advice::Clean => {
+                                        ("inside", 0x20805f, tr!("含 {} 可清理", bytes(size)))
+                                    }
+                                    Advice::Suggested => (
+                                        "inside-suggested",
+                                        RUST,
+                                        tr!("含 {} 建议整理", bytes(size)),
+                                    ),
+                                    _ => (
+                                        "inside-review",
+                                        0x949494,
+                                        tr!("含 {} 项待看", count.to_string()),
+                                    ),
+                                };
+                                hints = hints.child(
+                                    row()
+                                        .id((id, i))
+                                        .role(Role::Button)
+                                        .aria_label(hint.clone())
+                                        .text_color(rgb(color))
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .flex_shrink_0()
+                                        .min_w_0()
+                                        .cursor_pointer()
+                                        .hover(|s| s.underline())
+                                        .child(label(hint))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            // Same page, flattened: switch this
+                                            // scope's view to the hinted advice
+                                            // category instead of drilling in.
+                                            this.product_view = ProductView::Cleanup;
+                                            this.page.filter = Filter::Advice(advice);
+                                            this.page.query.clear();
+                                            this.search
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            this.relist(cx);
+                                        })),
+                                );
                             }
-                            let (id, color, hint) = if advice == Advice::Clean {
-                                ("inside", 0x20805f, tr!("含 {} 可清理", bytes(size)))
-                            } else {
-                                ("inside-suggested", RUST, tr!("含 {} 建议整理", bytes(size)))
-                            };
-                            hints = hints.child(
-                                row()
-                                    .id((id, i))
-                                    .role(Role::Button)
-                                    .aria_label(hint.clone())
-                                    .text_color(rgb(color))
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .min_w_0()
-                                    .cursor_pointer()
-                                    .hover(|s| s.underline())
-                                    .child(label(hint))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let path = this.page.entries[i].path.clone();
-                                        this.visit(path, window, cx);
-                                        this.page.filter = Filter::Advice(advice);
-                                        this.page.query.clear();
-                                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                        this.relist(cx);
-                                    })),
-                            );
-                        }
-                        s.child(hints)
-                    }),
+                            s.child(hints)
+                        },
+                    ),
             )
             .child(
                 table_cell(Sort::Kind)
@@ -1646,9 +1861,13 @@ impl Browser {
                     .cursor_pointer()
                     .text_color(rgb(LIGHT.body))
                     .hover(|s| s.text_color(rgb(RUST)))
-                    .when(copy.is_none() && !mixed, |s| {
-                        s.child(advice_dot(entry.advice))
-                    })
+                    .when(
+                        self.page.published_tier(i).is_some()
+                            && copy.is_none()
+                            && !mixed
+                            && !browse_only,
+                        |s| s.child(advice_dot(entry.advice)),
+                    )
                     .when(copy.is_some(), |s| {
                         s.text_size(px(12.))
                             .text_color(rgb(if checked { RUST } else { MUTED }))
@@ -1688,6 +1907,7 @@ impl Browser {
             let message = match &self.page.status {
                 Status::Error(reason) => tr!("读取失败：{}", reason),
                 Status::Loading => tr!("正在读取目录…").into(),
+                Status::Unscanned => tr!("尚未扫描").into(),
                 _ if self.duplicate_check.running() => tr!("正在查重…").into(),
                 Status::Stopped if self.page.entries.is_empty() => tr!("已停止扫描").into(),
                 _ if !self.page.query.is_empty() || self.page.filter != Filter::All => {
@@ -1709,7 +1929,7 @@ impl Browser {
                 range
                     .filter_map(|n| match this.page.row_at(n)? {
                         TableRow::Group(id) => this.result_group_row(n, id, cx),
-                        TableRow::MergeDivider => Some(Self::merge_divider_row()),
+                        TableRow::MergeDivider => Some(this.merge_divider_row()),
                         TableRow::Entry(i) => {
                             Some(this.item(i, false, window, cx).into_any_element())
                         }
@@ -1739,7 +1959,8 @@ impl Browser {
             .into_any_element()
     }
     fn footer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.basket.len();
+        let count = self.flow_selection_len();
+        let selection_bytes = self.flow_selection_bytes();
         let job = self.cleanup.executing() || self.cleanup.phase == Phase::Done;
         let action = tween(
             "selection",
@@ -1767,12 +1988,13 @@ impl Browser {
                 self.duplicate_check.error.clone().unwrap_or_default()
             }
             Status::Loading => tr!("正在读取目录…").into(),
+            Status::Unscanned => tr!("尚未扫描").into(),
             Status::Measuring => tr!(
                 "{} · {} 项",
                 self.page.stats.source.label(),
                 self.page.visited
             ),
-            Status::Analyzing => tr!("容量已统计 · 正在分析清理建议…").into(),
+            Status::Analyzing => tr!("容量已统计 · 正在归类…").into(),
             Status::Stopped => tr!("已停止").into(),
             Status::Ready if self.page.sample() => tr!("示例数据").into(),
             Status::Ready if let Some(entry) = hovered => entry.path.display().to_string(),
@@ -1783,7 +2005,7 @@ impl Browser {
             ),
             Status::Error(_) => tr!("读取失败").into(),
         };
-        row()
+        let footer = row()
             .h(px(54.))
             .px(px(18.))
             .gap(px(10.))
@@ -1807,7 +2029,7 @@ impl Browser {
                 label(if job {
                     self.cleanup.summary()
                 } else {
-                    tr!("已选 {} 项   {}", count, bytes(self.basket.bytes()))
+                    tr!("已选 {} 项   {}", count, bytes(selection_bytes))
                 })
                 .text_color(rgb(MUTED).blend(rgb(INK).opacity(action))),
             )
@@ -1826,8 +2048,7 @@ impl Browser {
                                     if this.cleanup.executing() {
                                         return;
                                     }
-                                    this.basket.clear();
-                                    this.selection_changed(cx);
+                                    this.flow_clear_selection(cx);
                                     cx.notify();
                                 }))
                             }),
@@ -1859,23 +2080,69 @@ impl Browser {
                     s.cursor_pointer()
                         .hover(|s| s.bg(rgb(LIGHT.orange_hover)))
                         .active(|s| s.pt(px(2.)).bg(rgb(RUST)))
-                        .on_click(cx.listener(|this, _, _, cx| this.show(Some(Panel::Preview), cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.flow_open_active_preview(cx)))
                 })
-            })
+            });
+        if self.flow.pending_consent().is_some()
+            && let Some(prompt) = self.flow_prompt_bar(cx)
+        {
+            return column()
+                .flex_shrink_0()
+                .w_full()
+                .child(prompt)
+                .into_any_element();
+        }
+        footer.into_any_element()
+    }
+    fn activate_nav(&mut self, view: ProductView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.product_view != view || self.studio_tour().is_some() {
+            self.pause_tours_manual();
+            self.set_product_view(view, cx);
+        }
+        // Keep list keyboard navigation working right after a nav click.
+        window.focus(&self.focus, cx);
+    }
+    fn activate_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        // Direct assignment in both sub-filter views: clicking the
+        // active advice tab must not bounce back to the layered
+        // All list inside Cleanup.
+        if matches!(self.product_view, ProductView::Cleanup | ProductView::Files) {
+            self.page.filter = filter;
+        } else {
+            self.page.filter = self.page.filter.toggle(filter);
+        }
+        self.navigation = motion::Reveal::new(0., 6.);
+        self.relist(cx);
+    }
+    fn activate_drive(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.path != path {
+            self.visit_drive(path, window, cx);
+        }
+        window.focus(&self.focus, cx);
     }
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let y = match self.page.filter {
-            Filter::All => 0.,
-            Filter::Advice(a) | Filter::Both(a, _) => {
+        // Sub-filters live inside their own product view: Cleanup owns the
+        // advice facet, Files owns the kind facet. The top level never
+        // stacks both, and neither is hidden behind AI state.
+        let compact = compact_window(window);
+        let y = match self.product_view {
+            ProductView::Cleanup => {
+                let a = match self.page.filter {
+                    Filter::Advice(a) | Filter::Both(a, _) => a,
+                    _ => Advice::Clean,
+                };
                 HEADING_HEIGHT
-                    + TAB_HEIGHT * (1 + Advice::ALL.iter().position(|&x| x == a).unwrap()) as f32
+                    + TAB_HEIGHT * Advice::ALL.iter().position(|&x| x == a).unwrap() as f32
             }
-            Filter::Kind(k) => {
-                2. * HEADING_HEIGHT
-                    + TAB_HEIGHT
-                        * (1 + Advice::ALL.len() + Kind::ALL.iter().position(|&x| x == k).unwrap())
-                            as f32
-            }
+            ProductView::Files => match self.page.filter {
+                Filter::Kind(k) => {
+                    let position = Kind::ALL.iter().position(|&x| x == k).unwrap() as f32;
+                    HEADING_HEIGHT + TAB_HEIGHT * (1. + position)
+                }
+                _ => HEADING_HEIGHT,
+            },
+            _ => 0.,
         };
         let indicator = tween("filter-position", y, 185, SLIDE, window, cx);
         let tab = |filter: Filter, n: usize, cx: &mut Context<Self>| {
@@ -1899,29 +2166,35 @@ impl Browser {
             };
             let name = filter.label();
             let key = format!("filter-{n}");
-            self.wired(
-                &key,
-                row()
-                    .id(("filter", n))
-                    .cursor_pointer()
-                    .h(px(TAB_HEIGHT))
-                    .flex_shrink_0()
-                    .px(px(9.))
-                    .gap(px(7.))
-                    .rounded(px(6.))
-                    .when(active, |s| {
-                        s.text_color(rgb(RUST)).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(
-                        active
-                            && matches!(self.page.filter, Filter::Both(..))
-                            && matches!(filter, Filter::Kind(_)),
-                        |s| s.bg(rgb(TINT)),
-                    )
-                    .when(!active, |s| s.hover(|s| s.bg(rgb(LIGHT.row_hover))))
-                    .child(icon(symbol, if active { ORANGE } else { tone }))
-                    .child(label(name).flex_1())
-                    .child(
+            let item = row()
+                .id(("filter", n))
+                .cursor_pointer()
+                .h(px(if compact { 32. } else { TAB_HEIGHT }))
+                .flex_shrink_0()
+                .rounded(px(6.))
+                .when(compact, |s| {
+                    s.w_full()
+                        .px_0()
+                        .justify_center()
+                        .when(active, |s| s.bg(rgb(TINT)))
+                })
+                .when(!compact, |s| {
+                    s.px(px(9.))
+                        .gap(px(7.))
+                        .when(active, |s| {
+                            s.text_color(rgb(RUST)).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(
+                            active
+                                && matches!(self.page.filter, Filter::Both(..))
+                                && matches!(filter, Filter::Kind(_)),
+                            |s| s.bg(rgb(TINT)),
+                        )
+                        .when(!active, |s| s.hover(|s| s.bg(rgb(LIGHT.row_hover))))
+                })
+                .child(icon(symbol, if active { ORANGE } else { tone }))
+                .when(!compact, |s| {
+                    s.child(label(name).flex_1()).child(
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(if active { RUST } else { MUTED }))
@@ -1930,21 +2203,27 @@ impl Browser {
                             } else {
                                 bytes(amount)
                             }),
-                    ),
-                name,
-                cx,
-            )
-            .role(Role::Tab)
-            .aria_selected(active)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                window.focus(&this.focus, cx);
-                this.page.filter = this.page.filter.toggle(filter);
-                this.navigation = motion::Reveal::new(0., 6.);
-                this.relist(cx);
-            }))
+                    )
+                });
+            self.wired(&key, item, name, cx)
+                .role(Role::Tab)
+                .aria_selected(active)
+                .when(compact, |s| {
+                    s.tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_filter(filter, window, cx);
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        this.activate_filter(filter, window, cx);
+                    }
+                }))
         };
+        let facets = matches!(self.product_view, ProductView::Files | ProductView::Cleanup);
         column()
-            .w(px(190.))
+            .w(px(rail_width(compact)))
             .h_full()
             .flex_shrink_0()
             .bg(rgb(SIDE))
@@ -1965,107 +2244,96 @@ impl Browser {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.sidebar_scroll)
-                            .px(px(9.))
+                            .px(px(if compact { 10. } else { 9. }))
                             .pt(px(3.))
                             .pb(px(4.))
                             .child(
                                 column()
                                     .relative()
                                     .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .right_0()
-                                            .top(px(indicator))
-                                            .h(px(TAB_HEIGHT))
-                                            .rounded(px(6.))
-                                            .bg(rgb(TINT)),
+                                    .when(compact, |s| s.gap(px(2.)))
+                                    .when(
+                                        !compact
+                                            && matches!(
+                                                self.product_view,
+                                                ProductView::Files | ProductView::Cleanup
+                                            ),
+                                        |s| {
+                                            s.child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .top(px(indicator))
+                                                    .h(px(TAB_HEIGHT))
+                                                    .rounded(px(6.))
+                                                    .bg(rgb(TINT)),
+                                            )
+                                        },
                                     )
-                                    .child(tab(Filter::All, 0, cx))
-                                    .child(heading(tr!("清理建议")))
-                                    .children(
-                                        Advice::ALL
-                                            .into_iter()
-                                            .enumerate()
-                                            .map(|(i, a)| tab(Filter::Advice(a), i + 1, cx)),
-                                    )
-                                    .child(heading(tr!("用途分类")))
-                                    .children(
-                                        Kind::ALL
-                                            .into_iter()
-                                            .enumerate()
-                                            .map(|(i, k)| tab(Filter::Kind(k), i + 10, cx)),
-                                    ),
+                                    .when(self.product_view == ProductView::Files, |s| {
+                                        s.child(tab(Filter::All, 0, cx))
+                                    })
+                                    .when(self.product_view == ProductView::Cleanup, |s| {
+                                        s.when(!compact, |s| s.child(heading(tr!("清理建议"))))
+                                            .children(
+                                                Advice::ALL.into_iter().enumerate().map(
+                                                    |(i, a)| tab(Filter::Advice(a), i + 1, cx),
+                                                ),
+                                            )
+                                    })
+                                    .when(self.product_view == ProductView::Files, |s| {
+                                        s.when(!compact, |s| s.child(heading(tr!("用途分类"))))
+                                            .children(
+                                                Kind::ALL
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, k)| tab(Filter::Kind(k), i + 10, cx)),
+                                            )
+                                    })
+                                    .when(compact, |s| s.child(self.compact_drives(cx)))
+                                    .when(!compact && !facets, |s| s.child(self.drive_cards(cx))),
                             ),
                     )
-                    .child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar_scroll)
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
-                    ),
-            )
-            .child(
-                div().px(px(9.)).py(px(5.)).flex_shrink_0().child(
-                    self.btn("ai-panel", tr!("AI 用途识别"), cx)
-                        .w_full()
-                        .justify_start()
-                        .when(self.panel_target && self.panel == Some(Panel::Ai), |s| {
-                            s.bg(rgb(TINT)).text_color(rgb(RUST))
-                        })
-                        .child(
-                            div()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(RUST))
-                                .child("AI"),
+                    .when(!compact, |s| {
+                        s.child(
+                            gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar_scroll)
+                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
                         )
-                        .child(if self.ai.active.is_some() {
-                            let source = launch::name(&self.ai.origin);
-                            match self.ai.progress {
-                                Some((done, total)) if total > 0 => {
-                                    format!("{source}  {done}/{total}")
-                                }
-                                _ => format!("{source}  {}", tr!("识别中…")),
-                            }
-                        } else {
-                            tr!("用途识别").to_owned()
-                        })
-                        .child(div().flex_1())
-                        .child(icon(IconName::ChevronRight, MUTED))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_ai(None, cx))),
-                ),
+                    }),
             )
-            .child(
-                row()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .p(px(9.))
-                    .flex_shrink_0()
-                    .child(
-                        self.btn("manage-keep", tr!("白名单"), cx)
-                            .px(px(6.))
-                            .child(icon(
-                                IconName::Lock,
-                                if self.keep_error.is_some() {
-                                    RUST
-                                } else {
-                                    MUTED
-                                },
-                            ))
-                            .child(tr!("白名单"))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.show(Some(Panel::Keep), cx)),
-                            ),
-                    )
-                    .child(
-                        self.btn("scan-info", tr!("扫描信息"), cx)
-                            .px(px(6.))
-                            .child(icon(IconName::Info, MUTED))
-                            .child(tr!("扫描信息"))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.show(Some(Panel::Scan), cx)),
-                            ),
-                    ),
-            )
+            .when(facets && !compact, |s| {
+                s.child(
+                    row()
+                        .id("quick-drives")
+                        .px(px(12.))
+                        .gap(px(5.))
+                        .h(px(44.))
+                        .flex_shrink_0()
+                        .overflow_x_scroll()
+                        .children(self.drives.iter().enumerate().map(|(i, d)| {
+                            let path = d.clone();
+                            let active = self.page.path.starts_with(d);
+                            let name = launch::name(d);
+                            self.button(&format!("drive-{i}"), ("drive", i), name.clone(), cx)
+                                .w(px(85.))
+                                .flex_shrink_0()
+                                .when(active, |s| s.bg(rgb(TINT)).text_color(rgb(RUST)))
+                                .child(icon(
+                                    IconName::HardDrive,
+                                    if active { ORANGE } else { MUTED },
+                                ))
+                                .child(label(name))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    if this.page.path != path {
+                                        this.visit_drive(path.clone(), w, cx)
+                                    }
+                                    w.focus(&this.focus, cx)
+                                }))
+                        })),
+                )
+            })
+            .child(self.side_tools(compact, cx))
     }
     fn review_pager(&self, start: usize, len: usize, cx: &mut Context<Self>) -> Div {
         if len <= PAGE_LIMIT {
@@ -2100,175 +2368,6 @@ impl Browser {
                     }),
             )
     }
-    fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.page.busy();
-        let drive = self
-            .drives
-            .iter()
-            .position(|d| self.page.path.starts_with(d));
-        let position = tween(
-            "drive-position",
-            drive.unwrap_or_default() as f32 * (DISK_WIDTH + DISK_GAP),
-            205,
-            SLIDE,
-            window,
-            cx,
-        );
-        let compact = window.viewport_size().width < px(920.);
-        // Let Windows handle dragging and caption buttons. Interactive children
-        // must occlude the title bar's native drag hitbox, including the input.
-        TitleBar::new()
-            .h(px(52.))
-            .pl_0()
-            .bg(rgb(WHITE))
-            .border_color(rgb(LINE))
-            .child(
-                row()
-                    .h_full()
-                    .min_w_0()
-                    .flex_1()
-                    .pr(px(10.))
-                    .gap(px(6.))
-                    .child(
-                        row()
-                            .w(px(190.))
-                            .flex_shrink_0()
-                            .pl(px(17.))
-                            .pr(px(12.))
-                            .gap(px(9.))
-                            .child(img(self.logo.clone()).size(px(28.)).flex_shrink_0())
-                            .child(
-                                label(tr!("大扫货"))
-                                    .flex_1()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::BOLD),
-                            )
-                            .child(
-                                self.btn("preferences", tr!("设置"), cx)
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                                    .px(px(6.))
-                                    .child(icon(IconName::Settings, MUTED))
-                                    .tooltip(|w, cx| Tooltip::new(tr!("设置")).build(w, cx))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show(Some(Panel::Preferences), cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .id("disks")
-                            .min_w_0()
-                            .flex_shrink(1.)
-                            .gap(px(DISK_GAP))
-                            .relative()
-                            .overflow_x_scroll()
-                            .when(drive.is_some(), |s| {
-                                s.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left(px(position))
-                                        .w(px(DISK_WIDTH))
-                                        .h(px(32.))
-                                        .rounded(px(6.))
-                                        .bg(rgb(TINT)),
-                                )
-                            })
-                            .children(self.drives.iter().enumerate().map(|(i, d)| {
-                                let active = drive == Some(i);
-                                let path = d.clone();
-                                let name = launch::name(d);
-                                let key = format!("drive-{i}");
-                                self.wired(
-                                    &key,
-                                    row()
-                                        .id(("drive", i))
-                                        .occlude()
-                                        .on_mouse_down(MouseButton::Left, |_, w, _| {
-                                            w.prevent_default()
-                                        })
-                                        .flex_shrink_0()
-                                        .rounded(px(6.))
-                                        .w(px(DISK_WIDTH))
-                                        .justify_center()
-                                        .gap(px(7.))
-                                        .h(px(32.))
-                                        .cursor_pointer()
-                                        .when(active, |s| {
-                                            s.text_color(rgb(RUST))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .when(!active, |s| s.hover(|s| s.bg(rgb(SIDE))))
-                                        .child(icon(
-                                            IconName::HardDrive,
-                                            if active { ORANGE } else { MUTED },
-                                        ))
-                                        .child(label(name.clone())),
-                                    name,
-                                    cx,
-                                )
-                                .role(Role::Tab)
-                                .aria_selected(active)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        if path != this.page.path {
-                                            this.visit(path.clone(), window, cx)
-                                        }
-                                    },
-                                ))
-                            })),
-                    )
-                    .child(div().min_w(px(36.)).flex_1())
-                    .child(
-                        div()
-                            .occlude()
-                            .w(px(if compact { 148. } else { 187. }))
-                            .flex_shrink_0()
-                            .child(
-                                Input::new(&self.search)
-                                    .small()
-                                    .cleanable(true)
-                                    .accessibility_id("search"),
-                            ),
-                    )
-                    .child(
-                        self.btn(
-                            "action",
-                            if busy {
-                                tr!("停止")
-                            } else {
-                                tr!("重新扫描")
-                            },
-                            cx,
-                        )
-                        .w(px(94.))
-                        .flex_shrink_0()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .child(icon(
-                            if busy {
-                                IconName::X
-                            } else {
-                                IconName::RefreshCw
-                            },
-                            MUTED,
-                        ))
-                        .child(if busy {
-                            tr!("停止")
-                        } else {
-                            tr!("重新扫描")
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.page.busy() {
-                                this.cancel(cx)
-                            } else {
-                                this.visit(this.page.path.clone(), window, cx)
-                            }
-                        })),
-                    ),
-            )
-    }
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut crumbs: Vec<_> = self
             .page
@@ -2278,77 +2377,138 @@ impl Browser {
             .map(|p| p.to_path_buf())
             .collect();
         crumbs.reverse();
-        column().flex_shrink_0().child(
-            row()
-                .h(px(45.))
-                .px(px(15.))
-                .gap(px(4.))
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .child(
-                    self.btn("back", tr!("返回"), cx)
-                        .child(icon(
-                            IconName::ArrowLeft,
-                            if !self.can_go_back() { 0xc5c4c1 } else { INK },
-                        ))
-                        .when_some(self.jump.as_ref(), |s, jump| {
-                            s.bg(rgb(TINT)).text_color(rgb(RUST)).child(jump.label())
-                        })
-                        .on_click(cx.listener(|this, _, w, cx| this.go_back(w, cx))),
-                )
-                .child(row().flex_1().min_w_0().overflow_hidden().children(
-                    crumbs.into_iter().enumerate().map(|(i, path)| {
-                        let name = if self.page.sample() {
-                            tr!("十万行样本").to_string()
-                        } else {
-                            path.file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.display().to_string())
-                        };
-                        let current = path == self.page.path;
-                        let aria = if current {
-                            format!("{} · {}", name, tr!("当前位置"))
-                        } else {
-                            name.clone()
-                        };
-                        let key = format!("crumb-{i}");
-                        self.wired(
-                            &key,
-                            row()
-                                .id(("crumb", i))
+        let cleanup_scope = match self.page.filter {
+            Filter::Advice(a) | Filter::Both(a, _) => a.label(),
+            _ => Filter::All.label(),
+        };
+        column()
+            .flex_shrink_0()
+            .when(self.product_view == ProductView::Cleanup, |s| {
+                s.child(
+                    row()
+                        .h(px(34.))
+                        .px(px(15.))
+                        .gap(px(8.))
+                        .items_center()
+                        .bg(rgb(LIGHT.surface))
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr!("智能清理")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
                                 .min_w_0()
-                                .gap(px(3.))
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(RUST)))
-                                .when(i > 0, |s| s.child(icon(IconName::ChevronRight, 0xb2b1ad)))
-                                .when(current, |s| s.font_weight(FontWeight::SEMIBOLD))
-                                .child(label(name.clone())),
-                            aria,
-                            cx,
+                                .truncate()
+                                .text_color(rgb(MUTED))
+                                .child(label(tr!(
+                                    "当前范围：{} · {}",
+                                    display_path(&self.page.path),
+                                    cleanup_scope
+                                ))),
                         )
-                        .role(Role::Link)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if !current {
-                                this.visit(path.clone(), w, cx)
-                            }
-                        }))
-                    }),
-                ))
-                .child(
-                    label(if self.page.group_count() == 0 {
-                        tr!("{} 项", self.page.visible.len())
-                    } else {
-                        tr!(
-                            "{} 项 · {} 组",
-                            self.page.visible.len(),
-                            self.page.group_count()
-                        )
-                    })
-                    .flex_shrink_0()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(12.)),
-                ),
-        )
+                        .child(
+                            div()
+                                .id("cleanup-scope-note")
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .tooltip(|w, cx| {
+                                    Tooltip::new(tr!(
+                                        "分类合计按最外层对象去重，每个字节只计一类；文件夹行显示整夹占用，混合目录中整夹占用可能大于本类计入。"
+                                    ))
+                                    .build(w, cx)
+                                })
+                                .child(tr!("AI 会逐组解释影响，由你决定是否处理。")),
+                        ),
+                )
+            })
+            .child(
+                row()
+                    .h(px(45.))
+                    .px(px(15.))
+                    .gap(px(4.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        self.btn("back", tr!("返回"), cx)
+                            .child(icon(
+                                IconName::ArrowLeft,
+                                if !self.can_go_back() { 0xc5c4c1 } else { INK },
+                            ))
+                            .when_some(self.jump.as_ref(), |s, jump| {
+                                s.bg(rgb(TINT)).text_color(rgb(RUST)).child(jump.label())
+                            })
+                            .on_click(cx.listener(|this, _, w, cx| this.go_back(w, cx))),
+                    )
+                    .child(row().flex_1().min_w_0().overflow_hidden().children(
+                        crumbs.into_iter().enumerate().map(|(i, path)| {
+                            let name = if self.page.sample() {
+                                tr!("十万行样本").to_string()
+                            } else {
+                                path.file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.display().to_string())
+                            };
+                            let current = path == self.page.path;
+                            let aria = if current {
+                                format!("{} · {}", name, tr!("当前位置"))
+                            } else {
+                                name.clone()
+                            };
+                            let key = format!("crumb-{i}");
+                            self.wired(
+                                &key,
+                                row()
+                                    .id(("crumb", i))
+                                    .min_w_0()
+                                    .gap(px(3.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(RUST)))
+                                    .when(i > 0, |s| {
+                                        s.child(icon(IconName::ChevronRight, 0xb2b1ad))
+                                    })
+                                    .when(current, |s| s.font_weight(FontWeight::SEMIBOLD))
+                                    .child(label(name.clone())),
+                                aria,
+                                cx,
+                            )
+                            .role(Role::Link)
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    if !current {
+                                        this.visit(path.clone(), w, cx)
+                                    }
+                                },
+                            ))
+                        }),
+                    ))
+                    .child(
+                        label(if self.page.group_count() == 0 {
+                            items_label(self.page.visible.len())
+                        } else {
+                            items_groups_label(
+                                self.page.visible.len(),
+                                self.page.group_count(),
+                            )
+                        })
+                        .flex_shrink_0()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(12.)),
+                    )
+                    .child(
+                        div().occlude().w(px(186.)).child(
+                            Input::new(&self.search)
+                                .small()
+                                .cleanable(true)
+                                .accessibility_id("search"),
+                        ),
+                    ),
+            )
     }
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         row()
@@ -2360,40 +2520,46 @@ impl Browser {
             .text_size(px(12.))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(
-                div().w(px(28.)).flex_shrink_0().when(
-                    self.page.status == Status::Ready
-                        && (self.page.sample() || (self.keep_loaded && !self.keep_busy))
-                        && !self.cleanup.executing()
-                        && self
-                            .page
-                            .visible
-                            .iter()
-                            .any(|&i| self.page.entries[i].advice == Advice::Clean),
-                    |s| {
-                        s.child(
-                            self.btn("pick-clean", tr!("勾选列表中可清理的项目"), cx)
-                                .w(px(16.))
-                                .px_0()
-                                .child(icon(IconName::Check, 0x20805f))
-                                .tooltip(|w, cx| {
-                                    Tooltip::new(tr!("勾选列表中可清理的项目")).build(w, cx)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.cleanup.executing()
-                                        || (!this.page.sample()
-                                            && (!this.keep_loaded || this.keep_busy))
-                                    {
-                                        return;
-                                    }
-                                    this.page.batch_clean(&mut this.basket, &this.keep);
-                                    this.selection_changed(cx);
-                                    cx.notify();
-                                })),
-                        )
-                    },
-                ),
-            )
+            .child(div().w(px(28.)).flex_shrink_0().when(
+                self.page.status == Status::Ready
+                    && (self.page.sample() || (self.keep_loaded && !self.keep_busy))
+                    && !self.cleanup.executing()
+                    && self.page.visible.iter().any(|&i| {
+                        self.page.published_tier(i) == Some(Advice::Clean)
+                            && !self.page.browse_only(i)
+                    }),
+                |s| {
+                    s.child(
+                        self.btn("pick-clean", tr!("勾选列表中可清理的项目"), cx)
+                            .w(px(16.))
+                            .px_0()
+                            .child(icon(IconName::Check, 0x20805f))
+                            .tooltip(|w, cx| {
+                                Tooltip::new(tr!("勾选列表中可清理的项目")).build(w, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.cleanup.executing()
+                                    || (!this.page.sample()
+                                        && (!this.keep_loaded || this.keep_busy))
+                                {
+                                    return;
+                                }
+                                let skipped = this.page.batch_clean(&mut this.basket, &this.keep);
+                                if skipped > 0 {
+                                    this.notify_briefly(
+                                        tr!(
+                                            "有 {} 个目录因已有子项被勾选已跳过，未扩大勾选范围",
+                                            skipped
+                                        ),
+                                        cx,
+                                    );
+                                }
+                                this.selection_changed(cx);
+                                cx.notify();
+                            })),
+                    )
+                },
+            ))
             .children(
                 [
                     (Sort::Name, tr!("名称")),
@@ -2464,6 +2630,29 @@ impl Render for Browser {
             self.placeholder_lang = self.prefs.lang;
         }
         self.install_ai_form(window, cx);
+        self.process_deferred_scan_ready(cx);
+        if self.pending_search_clear {
+            self.pending_search_clear = false;
+            let has_query = !self.search.read(cx).value().is_empty();
+            if has_query {
+                self.search
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        }
+        if let Some(path) = self.pending_product_path.take() {
+            self.visit(path, window, cx);
+            self.normalize_filter_for_view();
+        }
+        // One scan per render for the tall-row decision (see table_row_height).
+        self.row_tall = matches!(self.product_view, ProductView::Files | ProductView::Cleanup)
+            && self.page.visible.iter().any(|&i| {
+                u8::from(self.page.clean_inside(i) > 0)
+                    + u8::from(self.page.suggested_inside(i) > 0)
+                    + u8::from(self.page.review_inside(i).0 > 0)
+                    >= 3
+            });
+        self.visual
+            .update(self.page_id, self.page.status == Status::Ready, window, cx);
         let fraction = tween(
             (self.page_id, "drawer"),
             f32::from(self.panel_target),
@@ -2499,8 +2688,22 @@ impl Render for Browser {
             .focus_visible(|s| s.border_2().border_color(rgb(ORANGE)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
+                if key == "k" && event.keystroke.modifiers.control {
+                    let path = this.ask_target();
+                    this.ask_here(path, w, cx);
+                    return;
+                }
+                if this.ask_open && key == "escape" {
+                    this.close_question();
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                    return;
+                }
                 if key == "escape" {
-                    if this.keep_confirm_clear {
+                    if this.visual.dial.orb_vault_open {
+                        this.visual.dial.orb_vault_open = false;
+                        cx.notify();
+                    } else if this.keep_confirm_clear {
                         this.keep_confirm_clear = false;
                         this.pending_focus = Some("clear-keep");
                         cx.notify();
@@ -2520,6 +2723,29 @@ impl Render for Browser {
                 if !this.focus.is_focused(w) || this.panel.is_some() {
                     return;
                 }
+                if this.product_view == ProductView::Overview
+                    && this.flow_view().stage == crate::flow::FlowStage::Guiding
+                    && this.studio_tour().is_some()
+                {
+                    match key {
+                        "left" => {
+                            this.dial_keep_current(cx);
+                            return;
+                        }
+                        "right" => {
+                            this.dial_include_current_from_window(w, cx);
+                            return;
+                        }
+                        "z" => {
+                            this.dial_undo(cx);
+                            return;
+                        }
+                        _ => (),
+                    }
+                }
+                if !matches!(this.product_view, ProductView::Files | ProductView::Cleanup) {
+                    return;
+                }
                 match key {
                     "up" => this.move_cursor(-1, cx),
                     "down" => this.move_cursor(1, cx),
@@ -2536,7 +2762,7 @@ impl Render for Browser {
             }))
             .on_mouse_move(cx.listener(Self::resize_drawer))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_drawer_resize))
-            .child(self.title_bar(window, cx))
+            .child(self.atlas_topbar(window, cx))
             .child(
                 row()
                     .relative()
@@ -2544,16 +2770,40 @@ impl Render for Browser {
                     .w_full()
                     .flex_1()
                     .overflow_hidden()
-                    .child(self.sidebar(window, cx))
+                    .when(
+                        matches!(self.product_view, ProductView::Files | ProductView::Cleanup),
+                        |s| s.child(self.sidebar(window, cx)),
+                    )
                     .child(
                         column()
                             .min_w_0()
                             .h_full()
                             .flex_1()
-                            .child(self.toolbar(cx))
-                            .child(self.header(cx))
-                            .child(self.table(page_offset, cx))
-                            .child(self.footer(window, cx)),
+                            .when(self.ask_open && !self.inline_asking(), |s| {
+                                s.child(self.question_bar(cx))
+                            })
+                            .child(match self.product_view {
+                                ProductView::Overview => {
+                                    self.render_overview(page_offset, window, cx)
+                                }
+                                ProductView::Growth => self.render_growth(cx),
+                                ProductView::Recovery => self.render_recovery(cx),
+                                ProductView::Cleanup | ProductView::Files => column()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.toolbar(cx))
+                                    .child(self.header(cx))
+                                    .child(self.table(page_offset, cx))
+                                    .into_any_element(),
+                            })
+                            .when(
+                                matches!(
+                                    self.product_view,
+                                    ProductView::Files | ProductView::Cleanup
+                                ) || (self.flow_has_selection()
+                                    && !matches!(self.product_view, ProductView::Overview)),
+                                |s| s.child(self.footer(window, cx)),
+                            ),
                     )
                     .when_some(self.panel, |s, p| {
                         s.child(self.drawer(p, width, fraction, detail_offset, cx))

@@ -482,7 +482,7 @@ fn locks(files: &[PathBuf], budget: &Budget) -> Names {
 mod tests {
     use super::*;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn reminders_match_descendants_but_not_neighbors_and_collapse_case() {
         let targets = HashSet::from([r"c:\apps\工具".to_string()]);
         assert!(matches_target(
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(names.line("占用").unwrap(), "占用：A、B、C、D");
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn stalled_probes_keep_their_slot_until_the_os_returns() {
         let count = AtomicUsize::new(0);
         let first = Slot::reserve(&count).unwrap();
@@ -513,7 +513,7 @@ mod tests {
         assert!(Slot::reserve(&count).is_some());
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn candidate_walk_stops_at_budget_and_file_limit() {
         let root = std::env::temp_dir().join(format!("reminder-{}", std::process::id()));
         fs::create_dir(&root).unwrap();

@@ -1,0 +1,56 @@
+{
+  "items": [
+    {
+      "id": 3,
+      "purpose": "源码与文档草稿",
+      "kind": "dev",
+      "advice": "protected",
+      "reason": "有源码标记和草稿子目录",
+      "impact": "可能失去尚未归档的工作成果",
+      "evidenceRefs": [
+        "markers",
+        "dirs",
+        "mix"
+      ]
+    },
+    {
+      "id": 1,
+      "purpose": "驱动安装包集合",
+      "kind": "installers",
+      "advice": "suggested",
+      "reason": "下载区含安装包和驱动子目录",
+      "impact": "可能失去离线重装所需的安装包",
+      "evidenceRefs": [
+        "context",
+        "dirs",
+        "mix"
+      ]
+    },
+    {
+      "id": 4,
+      "status": "insufficient"
+    },
+    {
+      "id": 2,
+      "purpose": "影像素材",
+      "kind": "media",
+      "advice": "review",
+      "reason": "项目区有媒体和底片子目录",
+      "impact": "可能影响后续剪辑",
+      "evidenceRefs": [
+        "context",
+        "dirs",
+        "below"
+      ]
+    },
+    {
+      "id": 5,
+      "purpose": "临时记录",
+      "advice": "review",
+      "reason": "含日志和临时类型",
+      "evidenceRefs": [
+        "types"
+      ]
+    }
+  ]
+}

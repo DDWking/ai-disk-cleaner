@@ -19,6 +19,12 @@ use std::{
 };
 pub use timing::{local_log_root, scan_report};
 
+/// Bounded deep findings (direct rows with facts plus actionable
+/// descendants) collected once by a whole-drive scan. Shared by every
+/// projected subfolder page of that volume instead of re-walking the
+/// subtree — and re-probing its winners on disk — on each click.
+pub type FindingRows = Arc<Vec<(Entry, crate::insight::Facts)>>;
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Source {
     #[default]
@@ -58,6 +64,9 @@ pub struct Stats {
     pub changed_dirs: usize,
     pub indexed_dirs: usize,
     pub truncated: bool,
+    /// Direct listing only: sizes/facts projected from a resident whole
+    /// drive index plus its shared findings, no subtree measurement.
+    pub projected: bool,
     pub fallback: Option<&'static str>,
     pub journal_fallback: bool,
     pub cache_error: bool,
@@ -103,6 +112,10 @@ pub enum Update {
     Size(usize, u64, bool),
     /// Entries visited (including skips), entries skipped.
     Progress(u64, u64),
+    /// Determinate stage work: units completed, total units in this stage.
+    /// Currently the MFT record stream (records read, total records);
+    /// directory measuring has no known total and stays with Progress.
+    Work(u64, u64),
     Stats(Box<Stats>),
     Indexed(Arc<Index>),
     /// Folder sizes and the complete index are ready; deep suggestions continue.
@@ -305,7 +318,7 @@ pub fn scan_indexed(
     cached: Option<Arc<Index>>,
     send: impl FnMut(Update),
 ) {
-    scan_with_mode(path, cancel, cached, false, true, send);
+    scan_with_mode(path, cancel, cached, false, true, None, send);
 }
 
 /// Prepare a missing drive index for AI without rebuilding a browser page.
@@ -320,6 +333,11 @@ pub fn recognition_index(
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
         let mut wide: Vec<_> = root.as_os_str().encode_wide().collect();
+        // GetDriveTypeW only recognizes subdirectory paths reliably
+        // with a trailing backslash; folder scopes have none.
+        if wide.last().copied() != Some(0x5C) {
+            wide.push(0x5C);
+        }
         wide.push(0);
         // SAFETY: wide is the NUL-terminated drive root.
         if !matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, 2 | 3) {
@@ -333,7 +351,7 @@ pub fn recognition_index(
     let mut index = None;
     let mut error = None;
     let mut done = false;
-    scan_with_mode(root, cancel, cached, true, true, |msg| match msg {
+    scan_with_mode(root, cancel, cached, true, true, None, |msg| match msg {
         Update::Indexed(snapshot) => index = Some(snapshot),
         Update::Error(reason) => error = Some(reason),
         Update::Done => done = true,
@@ -568,6 +586,7 @@ fn scan_with_mode(
     mut cached: Option<Arc<Index>>,
     background: bool,
     allow_fresh_snapshot: bool,
+    project: Option<(Arc<Index>, FindingRows)>,
     mut send: impl FnMut(Update),
 ) {
     let started = Instant::now();
@@ -576,6 +595,18 @@ fn scan_with_mode(
         return;
     }
     let volume_root = path.parent().is_none();
+    // Projection serves subfolders only: a complete resident drive index
+    // plus the findings from that same scan. The volume root itself
+    // always goes through the ordinary snapshot/journal path.
+    let (project_index, project_rows) = match project {
+        Some((index, rows)) if !volume_root => (Some(index), Some(rows)),
+        _ => (None, None),
+    };
+    if let Some(index) = &project_index {
+        cached = Some(index.clone());
+        stats.projected = true;
+        stats.source = Source::Cached;
+    }
     if volume_root {
         cached = cached.filter(|index| index.root() == path && index.is_complete());
     }
@@ -723,16 +754,22 @@ fn scan_with_mode(
     if cached.is_none() && volume_root && !folders.is_empty() {
         let mft_started = Instant::now();
         let mut reported = Instant::now();
-        let result = crate::mft::scan(path, cancel, &mut walker.diagnostics.mft_orphans, |count| {
-            if reported.elapsed() >= Duration::from_millis(80) {
-                stats.source = Source::Mft;
-                stats.mft_elapsed = mft_started.elapsed();
-                stats.elapsed = started.elapsed();
-                (walker.send)(Update::Stats(Box::new(stats.clone())));
-                (walker.send)(Update::Progress(count, walker.skipped));
-                reported = Instant::now();
-            }
-        });
+        let result = crate::mft::scan(
+            path,
+            cancel,
+            &mut walker.diagnostics.mft_orphans,
+            |done, total| {
+                if reported.elapsed() >= Duration::from_millis(80) {
+                    stats.source = Source::Mft;
+                    stats.mft_elapsed = mft_started.elapsed();
+                    stats.elapsed = started.elapsed();
+                    (walker.send)(Update::Stats(Box::new(stats.clone())));
+                    (walker.send)(Update::Progress(done, walker.skipped));
+                    (walker.send)(Update::Work(done, total));
+                    reported = Instant::now();
+                }
+            },
+        );
         if walker.cancelled() {
             return;
         }
@@ -849,7 +886,11 @@ fn scan_with_mode(
         return;
     }
     let fresh = Arc::new(fresh);
-    let publish_index = if let Some(index) = mft_index {
+    // A projected page never replaces the resident whole-drive index with
+    // its partial subfolder map; the shared index stays authoritative.
+    let publish_index = if project_index.is_some() {
+        None
+    } else if let Some(index) = mft_index {
         Some(index)
     } else if index_root && !incremental && cached.is_some() {
         cached.clone()
@@ -858,11 +899,17 @@ fn scan_with_mode(
     } else {
         None
     };
-    stats.truncated = !fresh.is_complete()
-        || publish_index
-            .as_ref()
-            .is_some_and(|index| !index.is_complete());
-    if let Some(index) = &publish_index {
+    stats.truncated = if let Some(index) = &project_index {
+        !index.is_complete()
+    } else {
+        !fresh.is_complete()
+            || publish_index
+                .as_ref()
+                .is_some_and(|index| !index.is_complete())
+    };
+    if let Some(index) = &project_index {
+        stats.indexed_dirs = index.directories();
+    } else if let Some(index) = &publish_index {
         stats.indexed_dirs = index.directories();
     }
     stats.elapsed = started.elapsed();
@@ -907,39 +954,63 @@ fn scan_with_mode(
         }
     }
     if !background && !folders.is_empty() && !stats.inside_application {
-        let (rows, roles) = if let Some(index) = publish_index.as_deref() {
-            insights::collect(folders, index, None, &[], &[], volume_root, cancel)
+        if let (Some(index), Some(findings)) = (&project_index, &project_rows) {
+            // Direct projection: facts/sizes come from the shared index,
+            // deep rows are filtered from the shared findings. No subtree
+            // traversal and no per-winner live probes on this click; only
+            // direct folders absent from the index were measured above.
+            let (rows, roles) =
+                insights::projected(path, &folders, index, &fresh, findings, cancel);
+            if walker.cancelled() {
+                return;
+            }
+            (walker.send)(Update::Identities(roles));
+            let suggestions = suggestions::collect(path, &rows, index, Some(index), cancel);
+            if walker.cancelled() {
+                return;
+            }
+            if !suggestions.is_empty() {
+                (walker.send)(Update::Suggestions(suggestions));
+            }
+            (walker.send)(Update::Insights(rows));
+            if walker.cancelled() {
+                return;
+            }
         } else {
-            insights::collect(
-                folders,
-                &fresh,
+            let (rows, roles) = if let Some(index) = publish_index.as_deref() {
+                insights::collect(folders, index, None, &[], &[], volume_root, cancel)
+            } else {
+                insights::collect(
+                    folders,
+                    &fresh,
+                    cached.as_deref(),
+                    &changed_dirs,
+                    &replaced_dirs,
+                    volume_root,
+                    cancel,
+                )
+            };
+            if walker.cancelled() {
+                return;
+            }
+            (walker.send)(Update::Identities(roles));
+            let suggestions = suggestions::collect(
+                path,
+                &rows,
+                publish_index.as_deref().unwrap_or(&fresh),
                 cached.as_deref(),
-                &changed_dirs,
-                &replaced_dirs,
-                volume_root,
                 cancel,
-            )
-        };
-        if walker.cancelled() {
-            return;
-        }
-        (walker.send)(Update::Identities(roles));
-        let suggestions = suggestions::collect(
-            path,
-            &rows,
-            publish_index.as_deref().unwrap_or(&fresh),
-            cached.as_deref(),
-            cancel,
-        );
-        if walker.cancelled() {
-            return;
-        }
-        if !suggestions.is_empty() {
-            (walker.send)(Update::Suggestions(suggestions));
-        }
-        (walker.send)(Update::Insights(rows));
-        if walker.cancelled() {
-            return;
+            );
+            if walker.cancelled() {
+                return;
+            }
+            if !suggestions.is_empty() {
+                (walker.send)(Update::Suggestions(suggestions));
+            }
+            (walker.send)(Update::Insights(rows));
+            if walker.cancelled() {
+                return;
+            }
         }
     }
     stats.insights_elapsed = analysis_started.elapsed();
@@ -970,13 +1041,21 @@ pub fn refresh_snapshot(
     let mut index = None;
     let mut done = false;
     let mut error = None;
-    scan_with_mode(target.root(), stop, cached, true, false, |msg| match msg {
-        Update::Progress(..) => std::thread::sleep(Duration::from_millis(20)),
-        Update::Indexed(snapshot) => index = Some(snapshot),
-        Update::Done => done = true,
-        Update::Error(reason) => error = Some(reason),
-        _ => (),
-    });
+    scan_with_mode(
+        target.root(),
+        stop,
+        cached,
+        true,
+        false,
+        None,
+        |msg| match msg {
+            Update::Progress(..) => std::thread::sleep(Duration::from_millis(20)),
+            Update::Indexed(snapshot) => index = Some(snapshot),
+            Update::Done => done = true,
+            Update::Error(reason) => error = Some(reason),
+            _ => (),
+        },
+    );
     if let Some(reason) = error {
         return Err(reason);
     }
@@ -1043,72 +1122,129 @@ pub fn browse(
     let mut snapshot = None;
     let mut stats = Stats::default();
     let mut counts = (0, 0);
-    scan_with_mode(path, cancel, cached, false, !refresh, |msg| match msg {
-        Update::Progress(visited, skipped) => {
-            counts = (visited, skipped);
-            send(Update::Progress(visited, skipped));
-        }
-        Update::Indexed(index) => {
-            snapshot = Some(index.clone());
-            send(Update::Indexed(index));
-        }
-        Update::Stats(mut current) => {
-            if current.source == Source::Snapshot {
-                current.refresh_target = target.clone();
+    scan_with_mode(
+        path,
+        cancel,
+        cached,
+        false,
+        !refresh,
+        None,
+        |msg| match msg {
+            Update::Progress(visited, skipped) => {
+                counts = (visited, skipped);
+                send(Update::Progress(visited, skipped));
             }
-            current.snapshot_elapsed = current
-                .snapshot_elapsed
-                .saturating_add(snapshot_load_elapsed);
-            current.cache_error = cache_error;
-            stats = (*current).clone();
-            send(Update::Stats(current));
-        }
-        Update::Done => {
-            if let Some(index) = snapshot.take() {
-                if volume_root {
-                    let persist_started = Instant::now();
-                    let _guard = SNAPSHOT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+            Update::Indexed(index) => {
+                snapshot = Some(index.clone());
+                send(Update::Indexed(index));
+            }
+            Update::Stats(mut current) => {
+                if current.source == Source::Snapshot {
+                    current.refresh_target = target.clone();
+                }
+                current.snapshot_elapsed = current
+                    .snapshot_elapsed
+                    .saturating_add(snapshot_load_elapsed);
+                current.cache_error = cache_error;
+                stats = (*current).clone();
+                send(Update::Stats(current));
+            }
+            Update::Done => {
+                if let Some(index) = snapshot.take() {
+                    if volume_root {
+                        let persist_started = Instant::now();
+                        let _guard = SNAPSHOT_GATE.lock().unwrap_or_else(|p| p.into_inner());
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let measured = !matches!(stats.source, Source::Cached | Source::Snapshot);
+                        if measured {
+                            stats.cache_error |= index.persist().is_err();
+                        }
+                        match index.growth_history(
+                            measured,
+                            previous.as_deref().unwrap_or_default(),
+                            cancel,
+                        ) {
+                            Ok(rows) => previous = Some(rows),
+                            Err(_) => stats.cache_error = true,
+                        }
+                        stats.snapshot_elapsed = stats
+                            .snapshot_elapsed
+                            .saturating_add(persist_started.elapsed());
+                        if measured {
+                            stats.refresh_target = None;
+                        }
+                    }
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    let measured = !matches!(stats.source, Source::Cached | Source::Snapshot);
-                    if measured {
-                        stats.cache_error |= index.persist().is_err();
-                    }
-                    match index.growth_history(
-                        measured,
-                        previous.as_deref().unwrap_or_default(),
-                        cancel,
-                    ) {
-                        Ok(rows) => previous = Some(rows),
-                        Err(_) => stats.cache_error = true,
-                    }
-                    stats.snapshot_elapsed = stats
-                        .snapshot_elapsed
-                        .saturating_add(persist_started.elapsed());
-                    if measured {
-                        stats.refresh_target = None;
-                    }
                 }
+                let labels = crate::legacy::Labels::load(path);
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
+                if let Some(prior) = previous.take().filter(|items| !items.is_empty()) {
+                    send(Update::Previous(prior));
+                }
+                send(Update::Legacy(labels));
+                stats.elapsed = started.elapsed();
+                send(Update::Stats(Box::new(stats.clone())));
+                send(Update::Done);
+                timing::record(path, cancel, refresh, &stats, counts);
             }
-            let labels = crate::legacy::Labels::load(path);
-            if cancel.load(Ordering::Relaxed) {
-                return;
+            other => send(other),
+        },
+    );
+}
+
+/// Present one already-indexed folder from the scan snapshot that covered
+/// it: only this folder's direct listing is read from disk. Directory
+/// sizes and subtree facts come from the shared whole-volume index, deep
+/// rows are filtered from the findings that same scan collected, and only
+/// direct folders the index does not cover (created since) are measured.
+/// Callers must use `browse` instead when the index is incomplete, does
+/// not cover `path`, or no findings are available for its volume.
+pub fn browse_projected(
+    path: &Path,
+    cancel: &AtomicBool,
+    index: Arc<Index>,
+    findings: FindingRows,
+    mut send: impl FnMut(Update),
+) {
+    let started = Instant::now();
+    let mut stats = Stats::default();
+    let mut counts = (0, 0);
+    scan_with_mode(
+        path,
+        cancel,
+        Some(index.clone()),
+        false,
+        false,
+        Some((index, findings)),
+        |msg| match msg {
+            Update::Progress(visited, skipped) => {
+                counts = (visited, skipped);
+                send(Update::Progress(visited, skipped));
             }
-            if let Some(prior) = previous.take().filter(|items| !items.is_empty()) {
-                send(Update::Previous(prior));
+            Update::Stats(current) => {
+                stats = (*current).clone();
+                send(Update::Stats(current));
             }
-            send(Update::Legacy(labels));
-            stats.elapsed = started.elapsed();
-            send(Update::Stats(Box::new(stats.clone())));
-            send(Update::Done);
-            timing::record(path, cancel, refresh, &stats, counts);
-        }
-        other => send(other),
-    });
+            Update::Done => {
+                let labels = crate::legacy::Labels::load(path);
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                send(Update::Legacy(labels));
+                stats.elapsed = started.elapsed();
+                send(Update::Stats(Box::new(stats.clone())));
+                send(Update::Done);
+                timing::record(path, cancel, false, &stats, counts);
+            }
+            other => send(other),
+        },
+    );
 }
 
 /// Synthetic file rows use a non-filesystem namespace on Windows. No scan,
@@ -1532,6 +1668,7 @@ mod tests {
             | Update::Previous(_)
             | Update::Suggestions(_)
             | Update::Identities(_)
+            | Update::Work(..)
             | Update::CapacityReady => unreachable!(),
         });
 
@@ -1557,5 +1694,112 @@ mod tests {
         assert_eq!((bytes, complete), (9, true));
         assert!(rows.iter().any(|e| e.name == "notes.txt" && e.size == 2));
         assert_eq!(counts, (6, 0));
+    }
+
+    #[test]
+    fn projected_subfolder_matches_legacy_without_rewalking_subtree() {
+        use crate::model::Advice;
+        use crate::page::{Filter, Page};
+        let root = std::env::temp_dir().join(format!("scan-project-{}", std::process::id()));
+        let branch = root.join("br7");
+        fs::create_dir_all(&branch).unwrap();
+        for i in 0..24 {
+            let sub = branch.join(format!("sub{i}"));
+            let leaf = sub.join("GPUCache/Code Cache");
+            fs::create_dir_all(&leaf).unwrap();
+            fs::write(leaf.join("data"), b"123").unwrap();
+            let deep = sub.join("deep");
+            fs::create_dir(&deep).unwrap();
+            fs::write(deep.join("leaf.txt"), b"12").unwrap();
+        }
+        fs::write(branch.join("notes.txt"), b"1234").unwrap();
+
+        // One whole-volume scan: resident index + shared findings.
+        let mut root_page = Page::new(root.clone());
+        let mut index = None;
+        scan_indexed(&root, &AtomicBool::new(false), None, |msg| match msg {
+            Update::Indexed(value) => index = Some(value),
+            other => root_page.apply(other),
+        });
+        let index = index.unwrap();
+        let findings: FindingRows = Arc::new(root_page.finding_rows());
+        assert!(index.get(&branch).is_some());
+
+        let mut legacy = Page::new(branch.clone());
+        scan_indexed(
+            &branch,
+            &AtomicBool::new(false),
+            Some(index.clone()),
+            |msg| legacy.apply(msg),
+        );
+        let mut cold = Page::new(branch.clone());
+        scan_indexed(&branch, &AtomicBool::new(false), None, |msg| {
+            cold.apply(msg)
+        });
+        let mut projected_page = Page::new(branch.clone());
+        browse_projected(
+            &branch,
+            &AtomicBool::new(false),
+            index.clone(),
+            findings.clone(),
+            |msg| projected_page.apply(msg),
+        );
+        assert_eq!(legacy.status, crate::page::Status::Ready);
+        assert_eq!(projected_page.status, crate::page::Status::Ready);
+        assert!(projected_page.stats.projected);
+        // No subtree measurement on the projected click: visited counts
+        // only this folder's direct listing, while the cold no-index
+        // browse had to walk every descendant item.
+        assert_eq!(projected_page.visited, projected_page.direct_count() as u64);
+        assert!(cold.visited > projected_page.visited * 2);
+        // Same entries, totals and flattened visible sets as the legacy
+        // indexed browse, for every advice facet including 待看.
+        projected_page.mark_ai_analyzed();
+        legacy.mark_ai_analyzed();
+        let key = |p: &Page| -> Vec<(PathBuf, u64)> {
+            let mut rows: Vec<_> = p.entries.iter().map(|e| (e.path.clone(), e.size)).collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(key(&projected_page), key(&legacy));
+        for advice in Advice::ALL {
+            let filter = Filter::Advice(advice);
+            projected_page.filter = filter;
+            projected_page.rebuild();
+            legacy.filter = filter;
+            legacy.rebuild();
+            assert_eq!(
+                projected_page.totals[&filter], legacy.totals[&filter],
+                "{filter:?}"
+            );
+            let shown = |p: &Page| -> Vec<PathBuf> {
+                let mut v: Vec<_> = p
+                    .visible
+                    .iter()
+                    .map(|&i| p.entries[i].path.clone())
+                    .collect();
+                v.sort();
+                v
+            };
+            assert_eq!(shown(&projected_page), shown(&legacy), "{filter:?}");
+        }
+        // A new direct file is listed live; a branch created after the
+        // scan is not covered by the index, so the browser's projection
+        // gate rejects it and falls back to an ordinary browse.
+        fs::write(branch.join("newcomer.txt"), b"x").unwrap();
+        let mut again = Page::new(branch.clone());
+        browse_projected(
+            &branch,
+            &AtomicBool::new(false),
+            index.clone(),
+            findings,
+            |msg| again.apply(msg),
+        );
+        assert!(again.entries.iter().any(|e| e.name == "newcomer.txt"));
+        let new_branch = root.join("newbr");
+        fs::create_dir(&new_branch).unwrap();
+        fs::write(new_branch.join("f.txt"), b"x").unwrap();
+        assert!(index.get(&new_branch).is_none());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

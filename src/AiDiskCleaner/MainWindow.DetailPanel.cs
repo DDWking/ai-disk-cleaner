@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
 
@@ -15,15 +16,61 @@ public partial class MainWindow
     private OrganizeNode? _detailTargetNode;
     private readonly Stack<OrganizeNode> _detailHistory = new();
     private IInputElement? _detailReturnFocus;
+    private int _detailTransition;
+    private const double BackdropStrength = 0.48;
 
     private void ShowOrganizeItemDetail(OrganizeNode node)
     {
         if (node.IsClassifyGroupHeader) return;
-        if (_detailTargetNode == null) _detailReturnFocus = Keyboard.FocusedElement;
+        bool opening = _detailTargetNode == null;
+        if (opening) _detailReturnFocus = Keyboard.FocusedElement;
         _detailHistory.Clear();
         DisplayDetailNode(node);
-        OrganizeItemDetailPanel.Visibility = Visibility.Visible;
+        if (opening)
+        {
+            _detailTransition++;
+            bool reversing = OrganizeItemDetailPanel.Visibility == Visibility.Visible;
+            double from = reversing ? DetailSlide.X : Math.Min(ItemDetailCard.Width, ItemDetailCard.MaxWidth);
+            double shade = reversing ? DetailBackdrop.Opacity : 0;
+            int duration = IsVisible ? 190 : 0;
+            UiMotion.To(DetailSlide, TranslateTransform.XProperty, from, 0, duration);
+            UiMotion.To(DetailBackdrop, OpacityProperty, shade, BackdropStrength, duration);
+            OrganizeItemDetailPanel.IsHitTestVisible = true;
+            OrganizeItemDetailPanel.Visibility = Visibility.Visible;
+        }
         ItemDetailCard.Focus();
+    }
+
+    private void DetailPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // 用 MaxWidth 限制当前布局，窗口恢复大小时仍能还原用户选择的宽度。
+        ItemDetailCard.MaxWidth = Math.Clamp(e.NewSize.Width - 120, ItemDetailCard.MinWidth, 760);
+    }
+
+    private void SetDetailWidth(double width)
+        => ItemDetailCard.Width = Math.Clamp(width, ItemDetailCard.MinWidth, ItemDetailCard.MaxWidth);
+
+    private void DetailResize_Started(object sender, DragStartedEventArgs e)
+    {
+        DetailResizeGrip.Focus();
+        DetailSlide.BeginAnimation(TranslateTransform.XProperty, null);
+    }
+
+    private void DetailResize_Delta(object sender, DragDeltaEventArgs e)
+        => SetDetailWidth(ItemDetailCard.ActualWidth - e.HorizontalChange);
+
+    private void DetailResize_Reset(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        SetDetailWidth(480);
+        e.Handled = true;
+    }
+
+    private void DetailResize_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Left or Key.Right or Key.Home)) return;
+        SetDetailWidth(e.Key == Key.Home ? 480 : ItemDetailCard.ActualWidth + (e.Key == Key.Left ? 16 : -16));
+        e.Handled = true;
     }
 
     private void DisplayDetailNode(OrganizeNode node)
@@ -108,13 +155,30 @@ public partial class MainWindow
     private void CloseOrganizeItemDetail()
     {
         if (_detailTargetNode == null) return;
+        int transition = ++_detailTransition;
         HookDetailNode(null);
         _detailHistory.Clear();
-        DetailEntriesList.ItemsSource = null;
-        OrganizeItemDetailPanel.Visibility = Visibility.Collapsed;
+        if (DetailResizeGrip.IsDragging) DetailResizeGrip.CancelDrag();
+        OrganizeItemDetailPanel.IsHitTestVisible = false;
         if (_detailReturnFocus is UIElement { IsVisible: true, IsEnabled: true } previous) previous.Focus();
         else OrganizeGrid.Focus();
         _detailReturnFocus = null;
+
+        void FinishClosing()
+        {
+            if (transition != _detailTransition || _detailTargetNode != null) return;
+            OrganizeItemDetailPanel.Visibility = Visibility.Collapsed;
+            DetailEntriesList.ItemsSource = null;
+        }
+
+        if (!IsVisible || !UiMotion.Enabled || ItemDetailCard.ActualWidth <= 0)
+        {
+            FinishClosing();
+            return;
+        }
+        const int duration = 170;
+        UiMotion.To(DetailBackdrop, OpacityProperty, DetailBackdrop.Opacity, 0, duration);
+        UiMotion.To(DetailSlide, TranslateTransform.XProperty, DetailSlide.X, ItemDetailCard.ActualWidth, duration, FinishClosing);
     }
 
     private void HookDetailNode(OrganizeNode? node)

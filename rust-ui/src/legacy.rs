@@ -453,6 +453,7 @@ mod tests {
         let manual = folder(r"Q:\Studio");
         let other = folder(r"Q:\Local");
         page.apply(Update::Listed(vec![manual.clone(), other.clone()]));
+        page.mark_ai_analyzed();
         let totals = page.totals.clone();
         page.apply(Update::Legacy(dir.load(SAVED + 10)));
         page.apply(Update::Done);

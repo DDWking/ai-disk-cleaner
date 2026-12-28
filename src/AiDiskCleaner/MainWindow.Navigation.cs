@@ -1,6 +1,8 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using AiDiskCleaner.Models;
 using AiDiskCleaner.Services;
@@ -210,21 +212,223 @@ public partial class MainWindow
         TreeTitle.Visibility = folder == null ? Visibility.Visible : Visibility.Collapsed;
         PathScroll.Visibility = folder != null ? Visibility.Visible : Visibility.Collapsed;
         if (ReferenceEquals(FolderPath.Tag, folder)) return;
+        HideEntryTip();
+        DismissPathFlyout();
         FolderPath.Tag = folder;
         FolderPath.Children.Clear();
+        HiddenPaths.Children.Clear();
+        PathFlyout.PlacementTarget = null;
+        _crumbs.Clear();
+        _firstVisibleFolder = 0;
         if (folder == null) return;
         var chain = new Stack<FileEntry>();
         for (var p = folder.Dir; p != null; p = p.Parent) chain.Push(p);
         foreach (var dir in chain)
         {
-            if (FolderPath.Children.Count != 0)
-                FolderPath.Children.Add(new TextBlock { Text = "›", FontSize = 17, Foreground = ThemeService.Brush("TextMuted"), VerticalAlignment = VerticalAlignment.Center });
             var crumb = new Button { Content = dir == _root ? dir.FullPath.TrimEnd('\\') : dir.Name,
+                ContentTemplate = (DataTemplate)FindResource("FolderCrumbLabel"),
                 Style = (Style)FindResource("WorkButton"), Padding = new Thickness(6, 5, 6, 5),
-                ToolTip = dir.FullPath, MaxWidth = 210, FontWeight = dir == folder.Dir ? FontWeights.SemiBold : FontWeights.Normal };
-            crumb.Click += (_, _) => { if (dir != folder.Dir) NavigateFolder(ResolveFolder(dir.FullPath)); };
+                ToolTip = dir.FullPath, MaxWidth = dir == _root ? 84 : 210,
+                FontWeight = dir == folder.Dir ? FontWeights.SemiBold : FontWeights.Normal };
+            AutomationProperties.SetName(crumb, dir.FullPath);
+            crumb.Click += (_, _) =>
+            {
+                DismissPathFlyout();
+                if (dir != folder.Dir) NavigateFolder(ResolveFolder(dir.FullPath));
+            };
+            // Measure once with the window's font and style, not on each resize.
             FolderPath.Children.Add(crumb);
+            crumb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            _crumbs.Add((crumb, Math.Ceiling(crumb.DesiredSize.Width)));
         }
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(PathScroll.ScrollToRightEnd));
+        ArrangeFolderPath();
+        var tip = _crumbs[^1].Button;
+        tip.RenderTransform = new TranslateTransform();
+        UiMotion.To(tip.RenderTransform, TranslateTransform.XProperty, 5, 0, 130);
+        UiMotion.To(tip, OpacityProperty, 0.55, 1, 115);
+    }
+
+    private readonly List<(Button Button, double Width)> _crumbs = new();
+    private int _firstVisibleFolder;
+    private readonly DispatcherTimer _pathLeaveDelay = new() { Interval = TimeSpan.FromMilliseconds(135) };
+
+    private void PathScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged && _crumbs.Count > 0) ArrangeFolderPath();
+    }
+
+    private void ArrangeFolderPath()
+    {
+        const double gap = 10, more = 32;
+        double available = Math.Floor(PathScroll.ActualWidth) - 2;
+        if (available <= 0 || _crumbs.Count < 2) return;
+        DismissPathFlyout();
+        double room = Math.Max(0, available - _crumbs[0].Width - gap);
+        int last = _crumbs.Count - 1, first = 1;
+        double required = _crumbs.Skip(1).Sum(x => x.Width + gap) - gap;
+        if (required > room && last > 1)
+        {
+            room -= more + gap;
+            // Leave room for the parent even when both trailing names need trimming.
+            while (first < last && required > room)
+            {
+                if (first == last - 1 && room >= 150) break;
+                required -= _crumbs[first++].Width + gap;
+            }
+            if (first == 1) room += more + gap;
+        }
+
+        bool changed = _firstVisibleFolder != first;
+        if (changed)
+        {
+            _firstVisibleFolder = first;
+            FolderPath.Children.Clear();
+            HiddenPaths.Children.Clear();
+            PathFlyout.PlacementTarget = null;
+            FolderPath.Children.Add(_crumbs[0].Button);
+        }
+        if (changed && first > 1)
+        {
+            var overflow = new Button { Content = "…", Width = more, Padding = new Thickness(0, 5, 0, 5),
+                HorizontalContentAlignment = HorizontalAlignment.Center, Style = (Style)FindResource("WorkButton") };
+            AutomationProperties.SetName(overflow, Loc.IsEn ? "Parent folders" : "上级目录");
+            overflow.MouseEnter += ShowPathFlyout;
+            overflow.GotKeyboardFocus += ShowPathFlyout;
+            overflow.Click += ShowPathFlyout;
+            overflow.MouseLeave += PathFlyout_Leave;
+            overflow.LostKeyboardFocus += PathFlyout_Leave;
+            overflow.PreviewKeyDown += PathFlyout_KeyDown;
+            PathFlyout.PlacementTarget = overflow;
+            AddCrumb(overflow);
+            for (int i = 1; i < first; i++)
+            {
+                _crumbs[i].Button.MaxWidth = 310;
+                HiddenPaths.Children.Add(_crumbs[i].Button);
+            }
+        }
+        for (int i = first; i <= last; i++)
+        {
+            var (button, natural) = _crumbs[i];
+            double limit = room;
+            if (i == last - 1) limit -= Math.Min(_crumbs[last].Width, room * .56) + gap;
+            double width = Math.Max(0, Math.Min(natural, limit));
+            button.MaxWidth = width;
+            room -= width + gap;
+            if (changed) AddCrumb(button);
+        }
+        void AddCrumb(Button button)
+        {
+            FolderPath.Children.Add(new TextBlock { Text = "›", Width = gap, FontSize = 17, TextAlignment = TextAlignment.Center,
+                Foreground = ThemeService.Brush("TextMuted"), VerticalAlignment = VerticalAlignment.Center });
+            FolderPath.Children.Add(button);
+        }
+    }
+
+    private void ShowPathFlyout(object sender, RoutedEventArgs e)
+    {
+        if (HiddenPaths.Children.Count == 0) return;
+        _pathLeaveDelay.Stop();
+        if (!PathFlyout.IsOpen)
+        {
+            PathFlyout.IsOpen = true;
+            UiMotion.To(PathSurface, OpacityProperty, 0, 1, 115);
+            Deactivated += DismissPathFlyout;
+            LocationChanged += DismissPathFlyout;
+            _pathLeaveDelay.Tick += CheckPathFlyout;
+        }
+        if (e.RoutedEvent == Button.ClickEvent) HiddenPaths.Children[0].Focus();
+    }
+
+    private void PathFlyout_Leave(object sender, RoutedEventArgs e)
+    {
+        if (PathFlyout.IsOpen) _pathLeaveDelay.Start();
+    }
+
+    private void CheckPathFlyout(object? sender, EventArgs e)
+    {
+        _pathLeaveDelay.Stop();
+        if (PathSurface.IsMouseOver || PathSurface.IsKeyboardFocusWithin ||
+            PathFlyout.PlacementTarget is { IsMouseOver: true } or { IsKeyboardFocused: true }) return;
+        DismissPathFlyout();
+    }
+
+    private void PathFlyout_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (HiddenPaths.Children.Count == 0) return;
+        if (e.Key == Key.Escape)
+        {
+            PathFlyout.PlacementTarget?.Focus();
+            DismissPathFlyout();
+        }
+        else if (e.Key is Key.Down or Key.Up)
+        {
+            ShowPathFlyout(sender, e);
+            int index = Keyboard.FocusedElement is Button button ? HiddenPaths.Children.IndexOf(button) : -1;
+            int count = HiddenPaths.Children.Count;
+            if (index < 0) index = e.Key == Key.Down ? 0 : count - 1;
+            else index = (index + (e.Key == Key.Down ? 1 : -1) + count) % count;
+            HiddenPaths.Children[index].Focus();
+        }
+        else return;
+        e.Handled = true;
+    }
+
+    private void DismissPathFlyout(object? sender = null, EventArgs? e = null)
+    {
+        _pathLeaveDelay.Stop();
+        _pathLeaveDelay.Tick -= CheckPathFlyout;
+        Deactivated -= DismissPathFlyout;
+        LocationChanged -= DismissPathFlyout;
+        PathFlyout.IsOpen = false;
+    }
+
+    // Only the hovered row has live subscriptions. Recycling must not reassign a pending tip.
+    private readonly DispatcherTimer _entryDelay = new() { Interval = TimeSpan.FromMilliseconds(450) };
+
+    private void EntryName_Enter(object sender, MouseEventArgs e)
+    {
+        HideEntryTip();
+        if (sender is not Button { DataContext: OrganizeNode } button || Mouse.LeftButton != MouseButtonState.Released) return;
+        EntryTip.PlacementTarget = button;
+        button.DataContextChanged += EntryName_Recycled;
+        button.Unloaded += EntryName_Leave;
+        Deactivated += HideEntryTip;
+        LocationChanged += HideEntryTip;
+        _entryDelay.Tick += ShowEntryTip;
+        _entryDelay.Start();
+    }
+
+    private void ShowEntryTip(object? sender, EventArgs e)
+    {
+        _entryDelay.Stop();
+        if (!IsActive || EntryTip.PlacementTarget is not Button { IsVisible: true, IsMouseOver: true, DataContext: OrganizeNode node })
+        {
+            HideEntryTip();
+            return;
+        }
+        EntryTipPath.Text = node.FullPath;
+        EntryTip.IsOpen = true;
+        UiMotion.To(EntryTipSurface, OpacityProperty, 0, 1, 110);
+    }
+
+    private void EntryName_Leave(object sender, RoutedEventArgs e) => HideEntryTip();
+    private void EntryName_Recycled(object sender, DependencyPropertyChangedEventArgs e) => HideEntryTip();
+    private void EntryGrid_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.VerticalChange != 0 || e.HorizontalChange != 0) HideEntryTip();
+    }
+
+    private void HideEntryTip(object? sender = null, EventArgs? e = null)
+    {
+        if (EntryTip?.PlacementTarget is not Button button) return;
+        _entryDelay.Stop();
+        _entryDelay.Tick -= ShowEntryTip;
+        button.DataContextChanged -= EntryName_Recycled;
+        button.Unloaded -= EntryName_Leave;
+        Deactivated -= HideEntryTip;
+        LocationChanged -= HideEntryTip;
+        EntryTip.IsOpen = false;
+        EntryTip.PlacementTarget = null;
+        EntryTipPath.Text = "";
     }
 }

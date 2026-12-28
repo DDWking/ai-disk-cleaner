@@ -247,6 +247,7 @@ public partial class MainWindow
         RefreshFolderDeleteBar(animate: false);
         ShowScanQuality();
         if (CleanPane?.Visibility == Visibility.Visible) RefreshCleanUi();
+        OnShellScanReset();
         UpdateAiReportButton();
         UpdateStopButton();
         SetStatus($"{entry.Drive} 已就绪");
@@ -270,6 +271,8 @@ public partial class MainWindow
         CancelQuietly(_agentCts);
         InvalidateFollowUpStages();
         int generation = ++_scanGeneration;
+        ResetFeedback();
+        ResetShellTransientState();
         _layerGeneration++;
         _scanning = false;
         _activeDriveKey = target;
@@ -300,6 +303,7 @@ public partial class MainWindow
                 RefreshFolderDeleteBar(animate: false);
                 UpdateAiReportButton();
                 UpdateStopButton();
+                ShowFeedback(Loc.IsEn ? $"Reading {target.TrimEnd('\\')}" : $"正在读取 {target.TrimEnd('\\')}");
                 SetTopScanBeam(true);
                 SetStatus($"正在加载 {target}…");
                 ShowOrganizeState(OrganizeStateKind.Scanning);
@@ -332,6 +336,7 @@ public partial class MainWindow
                 _ = RunScanCoreAsync(silentRefresh: true);
                 return;
             }
+            if (!hot) ShowFeedback(Loc.IsEn ? "Drive ready" : "磁盘已就绪", Feedback.Success);
             if (!entry.ClassificationChecked && !entry.View!.HasPlan && !_agentBusy)
                 await TryRestorePersistedVirtualClassifyAsync(entry.Root, generation, target);
         }
@@ -344,6 +349,7 @@ public partial class MainWindow
             SetTopScanBeam(false);
             ShowOrganizeState(OrganizeStateKind.Failed);
             SetStatus(Loc.ScanFailed);
+            ShowFeedback(Loc.ScanFailed, Feedback.Failed);
             UpdateStopButton();
         }
         finally
@@ -494,6 +500,7 @@ public partial class MainWindow
         CancelQuietly(_snapshotCts);
         CancelQuietly(_aiConfigCts);
         CancelQuietly(_agentCts);
+        ResetFeedback();
         base.OnClosed(e);
     }
 }

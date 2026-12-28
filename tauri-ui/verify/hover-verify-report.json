@@ -1,0 +1,285 @@
+{
+  "timestamp": "2026-12-28T11:09:19.720Z",
+  "assertions": [
+    {
+      "name": "元素1-顶部导航页签悬停动效与 cursor=pointer 通过",
+      "ok": true,
+      "detail": {
+        "navDiff": {
+          "diffPixels": 976,
+          "maxDelta": 219
+        },
+        "cursor": "pointer"
+      }
+    },
+    {
+      "name": "元素2-右上盘芯片悬停上浮+投影+辉光与 cursor=pointer 通过",
+      "ok": true,
+      "detail": {
+        "pipDiff": {
+          "diffPixels": 8933,
+          "maxDelta": 229
+        },
+        "pipP": 1
+      }
+    },
+    {
+      "name": "元素3-完成气泡内「重新扫描」「去配置 AI」悬停动效通过",
+      "ok": true,
+      "detail": {
+        "bubDiff1": {
+          "diffPixels": 3294,
+          "maxDelta": 231
+        },
+        "bubDiff2": {
+          "diffPixels": 6234,
+          "maxDelta": 241
+        }
+      }
+    },
+    {
+      "name": "元素4-真实/fixture 圆环扇区+标签联动（含双向触发）通过",
+      "ok": true,
+      "detail": {
+        "secDiff": {
+          "diffPixels": 31357,
+          "maxDelta": 235
+        },
+        "cacheTriggered": "cache"
+      }
+    },
+    {
+      "name": "元素5-左上品牌字与统计不完整警告行克制悬浮反馈通过",
+      "ok": true,
+      "detail": {
+        "brandDiff": {
+          "diffPixels": 673,
+          "maxDelta": 224
+        },
+        "warnDiff": {
+          "diffPixels": 5977,
+          "maxDelta": 227
+        }
+      }
+    },
+    {
+      "name": "元素6-配置栏服务商胶囊/测试连接/保存并启用/关闭 X 悬停动效通过",
+      "ok": true,
+      "detail": {
+        "cfgDiffSave": {
+          "diffPixels": 5293,
+          "maxDelta": 241
+        },
+        "cfgDiffClose": {
+          "diffPixels": 485,
+          "maxDelta": 224
+        }
+      }
+    },
+    {
+      "name": "边界测试-关闭配置栏 morph 中途悬停零残留且动画正常回稳",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "边界测试-快速扫过+移出窗口全悬停通道精确归零 (residual=0) 且生成 sweep contact strip",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "拉伸布局验证-1360x620 与 820x760 下顶栏/盘芯片/品牌悬停命中与视觉严格对齐",
+      "ok": true,
+      "detail": [
+        {
+          "size": "1360x620",
+          "pipP": 1,
+          "brandP": 1,
+          "navP": 1
+        },
+        {
+          "size": "820x760",
+          "pipP": 1,
+          "brandP": 1,
+          "navP": 1
+        }
+      ]
+    },
+    {
+      "name": "快照假数据验证-762 GB 模式下圆环扇区与标签联动完全生效",
+      "ok": true,
+      "detail": {
+        "snapDiff": {
+          "diffPixels": 15153,
+          "maxDelta": 239
+        },
+        "active": "data"
+      }
+    },
+    {
+      "name": "性能抽样-悬停重绘零 >34ms 掉帧",
+      "ok": true,
+      "detail": {
+        "idle": {
+          "frames": 178,
+          "avgMs": 8.48,
+          "p50Ms": 6.2,
+          "p95Ms": 12.2,
+          "p99Ms": 12.3,
+          "maxMs": 12.4,
+          "gt25ms": 0,
+          "gt34ms": 0
+        },
+        "sweepHome": {
+          "frames": 210,
+          "avgMs": 9.58,
+          "p50Ms": 12,
+          "p95Ms": 12.2,
+          "p99Ms": 12.3,
+          "maxMs": 12.7,
+          "gt25ms": 0,
+          "gt34ms": 0
+        },
+        "sweepConfig": {
+          "frames": 148,
+          "avgMs": 10.15,
+          "p50Ms": 12.1,
+          "p95Ms": 12.2,
+          "p99Ms": 12.5,
+          "maxMs": 12.8,
+          "gt25ms": 0,
+          "gt34ms": 0
+        }
+      }
+    },
+    {
+      "name": "全程零未捕获异常、零 console.error",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "cursors": {
+    "navFiles": "pointer",
+    "navRecycle": "pointer",
+    "navOverview": "pointer",
+    "pipDriveChip": "pointer",
+    "bubbleRescan": "pointer",
+    "bubbleGo": "pointer",
+    "ringSector": "default",
+    "brand": "default",
+    "warnLine": "pointer",
+    "cfgProvider": "pointer",
+    "cfgTest": "pointer",
+    "cfgSave": "pointer",
+    "cfgClose": "pointer"
+  },
+  "pixelDiffs": {
+    "nav": {
+      "diffPixels": 976,
+      "maxDelta": 219
+    },
+    "pip": {
+      "diffPixels": 8933,
+      "maxDelta": 229
+    },
+    "bubbleRescan": {
+      "diffPixels": 3294,
+      "maxDelta": 231
+    },
+    "bubbleGo": {
+      "diffPixels": 6234,
+      "maxDelta": 241
+    },
+    "sectorReal": {
+      "diffPixels": 31357,
+      "maxDelta": 235
+    },
+    "brand": {
+      "diffPixels": 673,
+      "maxDelta": 224
+    },
+    "warnLine": {
+      "diffPixels": 5977,
+      "maxDelta": 227
+    },
+    "cfgSave": {
+      "diffPixels": 5293,
+      "maxDelta": 241
+    },
+    "cfgClose": {
+      "diffPixels": 485,
+      "maxDelta": 224
+    },
+    "sectorSnapshot": {
+      "diffPixels": 15153,
+      "maxDelta": 239
+    }
+  },
+  "stretchedChecks": [
+    {
+      "size": "1360x620",
+      "pipP": 1,
+      "brandP": 1,
+      "navP": 1
+    },
+    {
+      "size": "820x760",
+      "pipP": 1,
+      "brandP": 1,
+      "navP": 1
+    }
+  ],
+  "interruptChecks": {
+    "morphCollapseCleared": {
+      "midStage": "advancing",
+      "midCfgMax": 0,
+      "backStage": "home"
+    },
+    "fastSweepAndLeaveResidual": 0
+  },
+  "rafAfter": {
+    "idle": {
+      "frames": 178,
+      "avgMs": 8.48,
+      "p50Ms": 6.2,
+      "p95Ms": 12.2,
+      "p99Ms": 12.3,
+      "maxMs": 12.4,
+      "gt25ms": 0,
+      "gt34ms": 0
+    },
+    "sweepHome": {
+      "frames": 210,
+      "avgMs": 9.58,
+      "p50Ms": 12,
+      "p95Ms": 12.2,
+      "p99Ms": 12.3,
+      "maxMs": 12.7,
+      "gt25ms": 0,
+      "gt34ms": 0
+    },
+    "sweepConfig": {
+      "frames": 148,
+      "avgMs": 10.15,
+      "p50Ms": 12.1,
+      "p95Ms": 12.2,
+      "p99Ms": 12.5,
+      "maxMs": 12.8,
+      "gt25ms": 0,
+      "gt34ms": 0
+    }
+  },
+  "screenshots": [
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-01-nav-tabs.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-02-pip-drive-chip.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-03-bubble-buttons.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-05-ring-sector-real.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-07-brand-and-warn.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-04-config-controls.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-sweep-strip.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-08-stretched-hover.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\hover-06-ring-sector-snapshot.png"
+  ],
+  "ok": true,
+  "exceptions": [],
+  "consoleErrors": []
+}

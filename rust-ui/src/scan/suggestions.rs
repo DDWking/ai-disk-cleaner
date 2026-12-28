@@ -195,19 +195,25 @@ impl FileProbes {
 }
 
 pub(super) fn collect(
-    scope: &Path,
+    _scope: &Path,
     rows: &[(Entry, Facts)],
     fresh: &Index,
     cached: Option<&Index>,
     cancel: &AtomicBool,
 ) -> Vec<(PathBuf, FolderHint)> {
+    // Evidence is path-keyed, not scope-keyed: an indexed folder at any
+    // depth earns the same hint here and on its parent page. Project or
+    // source folders are excluded — their dependencies are project
+    // structure, not a cleanup hint, at every scope.
     let mut candidates: Vec<_> = rows
         .iter()
-        .filter(|(entry, _)| {
-            entry.path.parent() == Some(scope)
-                && entry.complete
+        .filter(|(entry, facts)| {
+            entry.complete
                 && entry.size >= 100 * MIB
                 && matches!(entry.advice, Advice::Review | Advice::Suggested)
+                && !facts.project()
+                && !facts.has_sources()
+                && !matches!(entry.kind, Kind::Dev)
         })
         .collect();
     let download = |entry: &Entry| {
@@ -356,13 +362,21 @@ mod tests {
             std::fs::remove_dir(path).unwrap();
         }
         assert_eq!(page.entries[0].advice, Advice::Protected);
+        page.mark_ai_analyzed();
         assert_eq!(page.totals[&Filter::Advice(Advice::Suggested)], 256 * MIB);
         assert_eq!(page.totals[&Filter::All], 512 * MIB + 1024);
         assert!(page.mixed_folder(0));
         assert_eq!(page.suggested_inside(0), 256 * MIB);
         page.filter = Filter::Advice(Advice::Protected);
         page.rebuild();
-        assert!(!page.visible.contains(&0));
+        // The mixed container's unclaimed Protected remainder is part of the
+        // Protected total, so it lists as a real row labelled "children only"
+        // beside its protected findings, and stays locked as a whole.
+        assert_eq!(page.advice_label(0), tr!("仅处理子项"));
+        assert!(page.visible.contains(&0));
+        let mut basket = crate::basket::Basket::default();
+        page.toggle_entry(0, &mut basket, &crate::keep::KeepList::default());
+        assert!(basket.is_empty());
     }
 
     #[test]
@@ -416,6 +430,60 @@ mod tests {
     }
 
     #[test]
+    fn project_folder_keeps_one_tier_on_root_index_and_parent_page() {
+        // Same facts, two scopes: a project folder reached as a root-page
+        // indexed finding and as a direct row on its parent page must not
+        // drift between Review and Suggested, and a project folder's
+        // dependency hint must not promote it at either scope.
+        let root = std::env::temp_dir().join(format!("dataguard-p1-{}", std::process::id()));
+        let parent = root.join("3d");
+        let frontend = parent.join("frontend");
+        let modules = frontend.join("node_modules");
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(frontend.join("package.json"), b"{}").unwrap();
+        std::fs::write(frontend.join("app.ts"), b"x").unwrap();
+        let blob = std::fs::File::create(modules.join("blob.bin")).unwrap();
+        blob.set_len(120 * MIB).unwrap();
+        drop(blob);
+        let scan_page = |scope: &Path, cached| {
+            let mut page = Page::new(scope.to_owned());
+            let mut index = None;
+            crate::scan::scan_indexed(scope, &AtomicBool::new(false), cached, |msg| match msg {
+                Update::Indexed(value) => index = Some(value),
+                other => page.apply(other),
+            });
+            (page, index)
+        };
+        let (root_page, index) = scan_page(&root, None);
+        let (parent_page, _) = scan_page(&parent, index);
+        let pick = |page: &Page| {
+            let i = page.direct_count();
+            let _ = i;
+            page.entries
+                .iter()
+                .position(|e| e.path == frontend)
+                .map(|i| (page.entries[i].advice, page.explanation(i).to_owned()))
+        };
+        let root_row = pick(&root_page);
+        let parent_row = pick(&parent_page);
+        for path in [
+            modules.join("blob.bin"),
+            frontend.join("package.json"),
+            frontend.join("app.ts"),
+        ] {
+            std::fs::remove_file(path).unwrap();
+        }
+        for dir in [&modules, &frontend, &parent, &root] {
+            std::fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(
+            root_row, parent_row,
+            "root {root_row:?} vs parent {parent_row:?}"
+        );
+        assert_eq!(root_row.map(|row| row.0), Some(Advice::Review));
+    }
+
+    #[test]
     fn parent_suggestion_is_visible_without_entering_it_including_on_reuse() {
         let root = std::env::temp_dir().join(format!("directory-hints-{}", std::process::id()));
         let dir = root.join("collection");
@@ -443,6 +511,7 @@ mod tests {
                     other => page.apply(other),
                 },
             );
+            page.mark_ai_analyzed();
             page.filter = Filter::Advice(Advice::Suggested);
             page.rebuild();
             assert_eq!(page.visible, vec![0]);

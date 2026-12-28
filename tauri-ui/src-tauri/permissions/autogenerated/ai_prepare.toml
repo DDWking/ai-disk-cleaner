@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-prepare"
+description = "Enables the ai_prepare command without any pre-configured scope."
+commands.allow = ["ai_prepare"]
+
+[[permission]]
+identifier = "deny-ai-prepare"
+description = "Denies the ai_prepare command without any pre-configured scope."
+commands.deny = ["ai_prepare"]

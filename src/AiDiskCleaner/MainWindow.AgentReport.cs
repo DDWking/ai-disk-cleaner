@@ -59,6 +59,8 @@ public partial class MainWindow
         }
 
         _agentBusy = true;
+        var feedback = Feedback.Failed;
+        ShowFeedback(Loc.IsEn ? "Analyzing folders" : "正在分析目录", Feedback.Busy, analysis: true);
         UpdateAiReportButton();
         ShowAnalysisProgress(Loc.IsEn ? "Analyzing folders" : "正在分析目录");
         int generation = _scanGeneration;
@@ -157,6 +159,7 @@ public partial class MainWindow
                 if (!classifyOutcome.Ok && !string.IsNullOrWhiteSpace(classifyOutcome.Error))
                     summary += " · 整理分类：" + classifyOutcome.Error;
                 SetOrganizeNote(summary);
+                if (classifyOutcome.Ok) feedback = Feedback.Success;
             }
             else
             {
@@ -171,6 +174,7 @@ public partial class MainWindow
         }
         catch (OperationCanceledException)
         {
+            feedback = Feedback.Stopped;
             if (generation == _scanGeneration) SetOrganizeNote(Loc.Aborted);
         }
         catch (Exception ex)
@@ -184,8 +188,20 @@ public partial class MainWindow
         {
             _agentBusy = false;
             _agentCts = null;
-            if (generation == _scanGeneration) ScanProgressPanel.Visibility = Visibility.Collapsed;
+            if (generation == _scanGeneration)
+            {
+                ScanProgressPanel.Visibility = Visibility.Collapsed;
+                ScanProgressBar.IsIndeterminate = false;
+                string message = feedback switch
+                {
+                    Feedback.Success => Loc.IsEn ? "Analysis complete" : "分析完成",
+                    Feedback.Stopped => Loc.IsEn ? "Analysis stopped" : "已停止分析",
+                    _ => Loc.IsEn ? "Analysis incomplete" : "分析未完成"
+                };
+                ShowFeedback(message, feedback, analysis: true);
+            }
             UpdateAiReportButton();
+            OnShellAnalysisCompleted();
         }
     }
 
@@ -250,8 +266,11 @@ public partial class MainWindow
     {
         if (AiReportBtn == null) return;
         AiReportBtn.IsEnabled = _root != null && !_scanning && !_agentBusy && !FolderDelete.IsBusy;
-        if (!_agentBusy)
-            AiReportBtnText.Text = _lastAgentReport == null ? (Loc.IsEn ? "AI analysis" : "AI 分析") : (Loc.IsEn ? "Analyze again" : "重新分析");
+        if (_aiFeedback == Feedback.Idle)
+        {
+            AiReportBtnText.Text = AiDefaultCaption;
+            System.Windows.Automation.AutomationProperties.SetName(AiReportBtn, AiReportBtnText.Text);
+        }
         AiReportBtn.ToolTip = Loc.IsEn ? "Analyze folders on this drive" : "分析当前磁盘的目录用途和清理建议";
         UpdateStopButton();
     }

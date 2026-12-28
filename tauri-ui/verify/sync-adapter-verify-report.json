@@ -1,0 +1,86 @@
+{
+  "ok": false,
+  "note": "Headless Chrome CDP verifying built dist/ for pure demo fallback + simulated Tauri IPC adapter paths",
+  "checks": [
+    {
+      "name": "dist/ 与原 demo 7 时刻（含 running 25% / paused 58%）逐像素 diff = 0",
+      "ok": true,
+      "detail": [
+        {
+          "t": 1.2,
+          "diffPixels": 0,
+          "maxDelta": 0
+        },
+        {
+          "t": 3.51,
+          "diffPixels": 0,
+          "maxDelta": 0
+        },
+        {
+          "t": 5.6,
+          "diffPixels": 0,
+          "maxDelta": 0
+        },
+        {
+          "t": 8.9,
+          "diffPixels": 0,
+          "maxDelta": 0
+        },
+        {
+          "t": 18.81,
+          "diffPixels": 0,
+          "maxDelta": 0
+        },
+        {
+          "t": 20.51,
+          "diffPixels": 0,
+          "maxDelta": 0
+        },
+        {
+          "t": 25.91,
+          "diffPixels": 0,
+          "maxDelta": 0
+        }
+      ]
+    },
+    {
+      "name": "浏览器降级模式 #16 固定气泡 + #17 百分比/拨片冻结/发布回切 762 校验通过",
+      "ok": true,
+      "detail": {
+        "runningBubblePos": [
+          900,
+          176
+        ],
+        "runningCenter": {
+          "A": "AI 分析中",
+          "B": "26%",
+          "U": "",
+          "C": "C: 系统盘 · 5 类",
+          "D": "",
+          "alpha": 1
+        },
+        "pausedCenter": {
+          "A": "已暂停",
+          "B": "58%",
+          "U": "",
+          "C": "C: 系统盘 · 5 类",
+          "D": "",
+          "alpha": 1
+        },
+        "pausedBladeDelta": 0,
+        "publishedCenter": {
+          "A": "当前文件夹",
+          "B": "762",
+          "U": "GB",
+          "C": "C: 系统盘 · 5 类",
+          "D": "",
+          "alpha": 1
+        }
+      }
+    }
+  ],
+  "screenshots": [],
+  "error": "Error: ASSERT FAILED: splash must be isolated\n    at assert (file:///D:/ssssswiztree/tauri-ui/verify/verify-sync-adapter.mjs:149:20)\n    at file:///D:/ssssswiztree/tauri-ui/verify/verify-sync-adapter.mjs:381:3",
+  "exceptions": [],
+  "consoleErrors": []
+}

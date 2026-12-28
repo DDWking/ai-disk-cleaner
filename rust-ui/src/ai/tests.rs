@@ -50,13 +50,40 @@ fn advice_requires_safe_evidence_and_cannot_authorize_cleanup() {
     ]});
     let answers = parse(&rows.to_string(), &Privacy::new("samplekey"));
     assert_eq!(answers[&1].kind, Some(Kind::Games));
-    for id in 1..=4 {
+    // Parsing accepts a `clean` classification only with basis + impact;
+    // accepting the tier here is not authorization. The page clamps it
+    // against local hard protections and preflight re-checks locally.
+    assert_eq!(answers[&1].advice, Some(Advice::Clean));
+    assert!(answers[&1].is_complete());
+    for id in 2..=4 {
         assert_eq!(answers[&id].advice, None);
     }
     assert_eq!(answers[&2].kind, None);
     assert!(answers[&2].reason.is_empty());
     assert!(answers[&3].risk.is_empty());
     assert_eq!(answers[&5].advice, Some(Advice::Review));
+}
+
+#[test]
+fn impact_field_and_completeness_gate_purpose_only_replies() {
+    let rows = json!({"items":[
+        {"id":1,"purpose":"渲染缓存","advice":"clean","reason":"可重新生成的缓存","impact":"之后需要重新下载"},
+        {"id":2,"purpose":"资源缓存","advice":"suggested","reason":"缓存副本"},
+        {"id":3,"purpose":"开发资料"},
+        {"id":4,"purpose":"项目源码","advice":"protected","reason":"包含未发布的工程文件","impact":"会丢失源码"}
+    ]});
+    let answers = parse(&rows.to_string(), &Privacy::new(""));
+    assert_eq!(answers[&1].advice, Some(Advice::Clean));
+    assert_eq!(answers[&1].impact_text(), "之后需要重新下载");
+    assert!(answers[&1].is_complete());
+    // Suggested without basis+impact is not a usable classification.
+    assert_eq!(answers[&2].advice, None);
+    assert!(!answers[&2].is_complete());
+    // Purpose-only is a label, never a complete analysis result.
+    assert_eq!(answers[&3].advice, None);
+    assert!(!answers[&3].is_complete());
+    assert_eq!(answers[&4].advice, Some(Advice::Protected));
+    assert!(answers[&4].is_complete());
 }
 
 #[test]
@@ -1051,6 +1078,116 @@ fn checkpoint_continue_and_retry_only_request_the_selected_states() {
 }
 
 #[test]
+fn continue_restores_identified_from_cache_without_new_requests() {
+    use crate::ai::checkpoint::Checkpoint;
+    use std::sync::atomic::AtomicUsize;
+    let root = std::env::temp_dir().join(format!("ai-continue-all-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let items: Vec<_> = ["part1", "part2", "remaining"]
+        .into_iter()
+        .map(|name| target(&root, name))
+        .collect();
+    let scope = Scope {
+        root: root.clone(),
+        index: None,
+        excluded: Vec::new(),
+    };
+    let config = Config::default();
+    let keep = KeepList::default();
+    let stop = AtomicBool::new(false);
+    let cache = root.join("cache.json");
+    let checkpoint_path = root.join("checkpoint.json");
+    let reply = |purpose: &str| {
+        let purpose = purpose.to_owned();
+        move |batch: &[Pending<'_>]| {
+            let rows: Vec<_> = batch
+                .iter()
+                .map(|row| json!({"id": row.id, "purpose": purpose.as_str()}))
+                .collect();
+            Ok(Reply {
+                issue: None,
+                text: Value::Array(rows).to_string(),
+                input: 1,
+                output: 1,
+            })
+        }
+    };
+    // First leg: two items identified and written to the decision cache,
+    // the third still not started (the state a pause leaves behind).
+    let mut checkpoint = Checkpoint::prepare_new(&root, &config, &items, false);
+    checkpoint.path = Some(checkpoint_path.clone());
+    let first = execute_checkpointed(
+        &config,
+        &keep,
+        &stop,
+        Some(&scope),
+        &mut checkpoint,
+        &items[..2],
+        Some(cache.clone()),
+        Reuse::Allowed,
+        &HashSet::new(),
+        reply("首批用途"),
+        |_| (),
+    );
+    assert_eq!((first.identified, first.not_started), (2, 1));
+    // Continue after a restart: every candidate is passed again, identified
+    // ones restore from cache, and only the remaining item is requested.
+    let mut continued = Checkpoint::load_at(&checkpoint_path, &root, &config).unwrap();
+    let all: Vec<_> = continued
+        .candidates
+        .values()
+        .map(|c| c.entry.clone())
+        .collect();
+    let skip = continued.skip_requests(Reuse::Allowed, RunMode::Continue);
+    assert_eq!(skip.len(), 2);
+    let requests = AtomicUsize::new(0);
+    let requested = std::sync::Mutex::new(Vec::new());
+    let mut identified_paths = Vec::new();
+    let info = execute_checkpointed(
+        &config,
+        &keep,
+        &stop,
+        Some(&scope),
+        &mut continued,
+        &all,
+        Some(cache.clone()),
+        Reuse::Allowed,
+        &skip,
+        |batch| {
+            requests.fetch_add(1, Ordering::SeqCst);
+            requested
+                .lock()
+                .unwrap()
+                .extend(batch.iter().map(|row| row.item.path.clone()));
+            reply("续跑用途")(batch)
+        },
+        |event| {
+            if let Event::Identified { path, .. } = event {
+                identified_paths.push(path);
+            }
+        },
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        requested.lock().unwrap().as_slice(),
+        [items[2].path.clone()].as_slice()
+    );
+    // One unified result set: the paused leg's items are restored, not lost
+    // and not re-requested.
+    assert_eq!(identified_paths.len(), 3);
+    for item in &items {
+        assert!(identified_paths.contains(&item.path));
+    }
+    assert_eq!((info.identified, info.not_started), (3, 0));
+    let _ = fs::remove_file(cache);
+    let _ = fs::remove_file(checkpoint_path);
+    for item in items {
+        fs::remove_dir(item.path).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
 fn stale_cache_labels_are_rejected_but_valid_structured_labels_are_reused() {
     let root = std::env::temp_dir();
     let make = |path: &str| -> Entry {
@@ -1239,7 +1376,7 @@ fn legacy_cache_records_restore_valid_labels_but_reject_stale_ones() {
 
 #[test]
 fn protected_display_restores_valid_cached_purpose_without_unlocking() {
-    use crate::ai::evidence::{indexed_sample, indexed_sample_display};
+    use crate::ai::evidence::indexed_sample;
     use crate::index::{Index, Total};
     let root = std::env::temp_dir().join(format!("ai-protected-{}", std::process::id()));
     let codex = root.join(".codex");
@@ -1284,7 +1421,9 @@ fn protected_display_restores_valid_cached_purpose_without_unlocking() {
         .facts;
     assert_eq!(crate::insight::classify(&item, &facts).1, Advice::Protected);
     assert!(indexed_sample(&scope, &item, &keep, &privacy, &stop, false).is_none());
-    let card = indexed_sample_display(&scope, &item, &keep, &privacy, &stop, false).unwrap();
+    let card =
+        super::evidence::indexed_sample_display(&scope, &item, &keep, &privacy, &stop, false)
+            .unwrap();
     let key = cache::fingerprint(&config, &item, &card);
     let cache_file = root.join("cache.json");
     let now = SystemTime::now()
@@ -1430,6 +1569,55 @@ fn evidence_exposes_source_context_and_sanitized_numeric_owner() {
 }
 
 #[test]
+fn expired_cache_records_never_restore() {
+    // Restart-recovery expiry pin: a record whose timestamp is past
+    // the cache TTL is dropped at open time, so neither the panel nor
+    // a page can revive it as a fresh analysis. The same record with
+    // a current timestamp restores normally (control).
+    let dir = std::env::temp_dir().join(format!("cache-expiry-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("decisions.json");
+    let config = Config::default();
+    let item = Entry {
+        path: PathBuf::from(r"Q:\资料库"),
+        name: "资料库".into(),
+        is_dir: true,
+        size: 2048,
+        complete: true,
+        modified: None,
+        kind: Kind::Other,
+        advice: Advice::Review,
+    };
+    let key = cache::fingerprint(&config, &item, &json!({"types": {"jpg": 1}}));
+    let row = json!({
+        "purpose": "摄影作品归档",
+        "kind": "media",
+        "advice": "review",
+        "reason": "包含图片文件",
+        "risk": "",
+        "impact": "删除可能丢失照片"
+    });
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let privacy = Privacy::new("");
+    fs::write(&path, json!([[key, now, row]]).to_string()).unwrap();
+    let fresh = cache::Cache::open(Some(path.clone()), &privacy);
+    assert_eq!(
+        fresh.get(&key).map(|d| d.purpose.as_str()),
+        Some("摄影作品归档")
+    );
+    // Backdate the identical record far past the 30-day TTL.
+    let expired = json!([[key, 1, row]]);
+    fs::write(&path, expired.to_string()).unwrap();
+    let stale = cache::Cache::open(Some(path.clone()), &privacy);
+    assert!(stale.get(&key).is_none());
+    assert!(stale.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn numeric_name_sanitization_keeps_privacy_rejections() {
     let privacy = Privacy::new("");
     assert_eq!(
@@ -1447,4 +1635,995 @@ fn numeric_name_sanitization_keeps_privacy_rejections() {
     ] {
         assert!(privacy.name(Path::new(bad)).is_none(), "{bad}");
     }
+}
+
+#[test]
+fn published_ledger_separates_publication_from_response_cache_and_scope() {
+    use crate::ai::published::{self, Published};
+
+    let root = std::env::temp_dir().join(format!("published-ledger-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let item = Entry {
+        path: root.join("Cache"),
+        name: "Cache".into(),
+        is_dir: true,
+        size: 100,
+        complete: true,
+        modified: None,
+        kind: Kind::Other,
+        advice: Advice::Review,
+    };
+    fs::create_dir(&item.path).unwrap();
+    fs::write(item.path.join("data.txt"), b"fixture").unwrap();
+    let scope = Scope {
+        root: root.clone(),
+        index: None,
+        excluded: Vec::new(),
+    };
+    let keep = KeepList::default();
+    let stop = AtomicBool::new(false);
+    let config = Config::default();
+    let privacy = Privacy::new("");
+    let now = published::now_secs();
+    let card =
+        super::evidence::indexed_sample_display(&scope, &item, &keep, &privacy, &stop, false)
+            .unwrap();
+    let key = cache::fingerprint(&config, &item, &card);
+    let old = Decision {
+        purpose: "浏览器缓存".into(),
+        kind: Some(Kind::Cache),
+        advice: Some(Advice::Clean),
+        reason: "可重新生成的缓存".into(),
+        impact: "之后需要重新下载".into(),
+        ..Default::default()
+    };
+    let newer = Decision {
+        purpose: "旧版缓存".into(),
+        ..old.clone()
+    };
+    let ledger_path = root.join("published.json");
+    let response_path = root.join("responses.json");
+
+    // Response cache has a complete answer (as after a paused/cancelled leg),
+    // but without a publication ledger it must never auto-restore.
+    fs::write(
+        &response_path,
+        json!([[key.clone(), now, old.record()]]).to_string(),
+    )
+    .unwrap();
+    let response_cache = cache::Cache::open(Some(response_path.clone()), &privacy);
+    assert!(response_cache.get(&key).is_some());
+    let empty = Published::open(None, &privacy, now);
+    assert!(empty.is_empty());
+    assert!(
+        empty
+            .restore(
+                &config,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &scope,
+                &privacy
+            )
+            .is_empty()
+    );
+
+    // A natural publication records the complete decision; deeper
+    // fingerprints must still be verifiable against current evidence.
+    let wrong_deep = "a".repeat(64);
+    let updates = HashMap::from([(item.path.clone(), old.clone())]);
+    let pending = HashSet::new();
+    let mut keys = HashMap::from([(item.path.clone(), (key.clone(), Some(wrong_deep.clone())))]);
+    published::record_at(Some(&ledger_path), &root, &updates, &pending, &keys, now);
+    let ledger = Published::open(Some(&ledger_path), &privacy, now + 1);
+    assert!(
+        ledger
+            .restore(
+                &config,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &scope,
+                &privacy
+            )
+            .is_empty()
+    );
+    keys.insert(item.path.clone(), (key.clone(), None));
+    published::record_at(
+        Some(&ledger_path),
+        &root,
+        &updates,
+        &pending,
+        &keys,
+        now + 2,
+    );
+    let ledger = Published::open(Some(&ledger_path), &privacy, now + 3);
+    assert!(ledger.has_candidates(&root, std::slice::from_ref(&item)));
+    let hits = ledger.restore(
+        &config,
+        std::slice::from_ref(&item),
+        &keep,
+        &stop,
+        &scope,
+        &privacy,
+    );
+    assert_eq!(hits.get(&item.path), Some(&old));
+
+    // Reclassifying with a different provider/config invalidates recovery.
+    let mut other = config.clone();
+    other.model.push_str("-other");
+    assert!(
+        ledger
+            .restore(
+                &other,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &scope,
+                &privacy
+            )
+            .is_empty()
+    );
+
+    // A cancelled re-run may overwrite the response cache, but the ledger
+    // still holds the last valid complete publication.
+    fs::write(
+        &response_path,
+        json!([[key.clone(), now + 4, newer.record()]]).to_string(),
+    )
+    .unwrap();
+    let ledger = Published::open(Some(&ledger_path), &privacy, now + 5);
+    let hits = ledger.restore(
+        &config,
+        std::slice::from_ref(&item),
+        &keep,
+        &stop,
+        &scope,
+        &privacy,
+    );
+    assert_eq!(hits[&item.path], old);
+
+    // A newer publication that leaves the item pending drops the stale
+    // complete record; a child publication never opens its parent page.
+    published::record_at(
+        Some(&ledger_path),
+        &root,
+        &HashMap::new(),
+        &HashSet::from([item.path.clone()]),
+        &HashMap::new(),
+        now + 6,
+    );
+    assert!(
+        Published::open(Some(&ledger_path), &privacy, now + 7)
+            .restore(
+                &config,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &scope,
+                &privacy
+            )
+            .is_empty()
+    );
+    published::record_at(
+        Some(&ledger_path),
+        &root,
+        &updates,
+        &pending,
+        &keys,
+        now + 8,
+    );
+    let parent_scope = Scope {
+        root: root.parent().unwrap().to_path_buf(),
+        index: None,
+        excluded: Vec::new(),
+    };
+    assert!(
+        Published::open(Some(&ledger_path), &privacy, now + 9)
+            .restore(
+                &config,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &parent_scope,
+                &privacy
+            )
+            .is_empty()
+    );
+
+    // TTL expiry still applies to the persisted published index.
+    let expired = now + 8 + 30 * 86_400 + 1;
+    assert!(Published::open(Some(&ledger_path), &privacy, expired).is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn archive_pair_flip_invalidates_fingerprint_cache_and_published_restore() {
+    use crate::ai::evidence::{indexed_sample_display, legacy_card};
+    use crate::ai::published::{self, Published};
+    use std::io::Write as _;
+
+    let root = std::env::temp_dir().join(format!("ai-archive-pair-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let pair = root.join("Pair");
+    fs::create_dir_all(pair.join("sub")).unwrap();
+    let a: &[u8] = b"CONTENT-A-0001";
+    let b: &[u8] = b"CONTENT-B-0002";
+    fs::write(pair.join("a.txt"), a).unwrap();
+    fs::write(pair.join("sub/b.txt"), b).unwrap();
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(root.join("Pair.zip")).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zw.start_file("a.txt", opts).unwrap();
+        zw.write_all(a).unwrap();
+        zw.start_file("sub/b.txt", opts).unwrap();
+        zw.write_all(b).unwrap();
+        zw.finish().unwrap();
+    }
+    let scope = Scope {
+        root: root.clone(),
+        index: None,
+        excluded: vec![],
+    };
+    let privacy = Privacy::new("");
+    let keep = KeepList::default();
+    let stop = AtomicBool::new(false);
+    let config = Config::default();
+    let item = Entry {
+        path: pair.clone(),
+        name: "Pair".into(),
+        is_dir: true,
+        size: 100,
+        complete: true,
+        modified: None,
+        kind: Kind::Other,
+        advice: Advice::Review,
+    };
+
+    let card = indexed_sample_display(&scope, &item, &keep, &privacy, &stop, false).unwrap();
+    assert_eq!(card["archive_pair"]["comparison"], "identical_content");
+    assert_eq!(card["archive_pair"]["matched"], 2);
+    let key = cache::fingerprint(&config, &item, &card);
+
+    // Final prompt carries the evidence, never content/member/absolute path.
+    assert!(SYSTEM.contains("archive_pair"));
+    let mut pending_card = card.clone();
+    pending_card["id"] = json!(1);
+    let text = prompt(&[Pending {
+        item: &item,
+        id: 1,
+        key: key.clone(),
+        card: pending_card,
+        stamp: ObjectStamp::from_entry(&item),
+    }]);
+    assert!(text.contains("identical_content"));
+    assert!(!text.contains("CONTENT-A"));
+    assert!(!text.contains("Pair.zip"));
+    assert!(!text.contains(&root.display().to_string()));
+
+    let now = published::now_secs();
+    let decision = Decision {
+        purpose: "副本目录".into(),
+        kind: Some(Kind::Cache),
+        advice: Some(Advice::Clean),
+        reason: "离线夹具".into(),
+        impact: "夹具影响".into(),
+        ..Default::default()
+    };
+    let cache_file = root.join("responses.json");
+    fs::write(
+        &cache_file,
+        json!([[key.clone(), now, decision.record()]]).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        restore_from(
+            &config,
+            std::slice::from_ref(&item),
+            &keep,
+            &stop,
+            &scope,
+            Some(cache_file.clone())
+        ),
+        HashMap::from([(item.path.clone(), decision.clone())])
+    );
+    let ledger_path = root.join("published.json");
+    published::record_at(
+        Some(&ledger_path),
+        &root,
+        &HashMap::from([(item.path.clone(), decision.clone())]),
+        &HashSet::new(),
+        &HashMap::from([(item.path.clone(), (key.clone(), None))]),
+        now,
+    );
+    assert_eq!(
+        Published::open(Some(&ledger_path), &privacy, now)
+            .restore(
+                &config,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &scope,
+                &privacy
+            )
+            .get(&item.path),
+        Some(&decision)
+    );
+
+    // Same name, same size, different bytes; Entry unchanged.
+    fs::write(pair.join("sub/b.txt"), b"CONTENT-X-0003").unwrap();
+    let flipped = indexed_sample_display(&scope, &item, &keep, &privacy, &stop, false).unwrap();
+    assert_eq!(flipped["archive_pair"]["comparison"], "mismatch");
+    assert_eq!(flipped["archive_pair"]["changed"], 1);
+    assert_ne!(cache::fingerprint(&config, &item, &flipped), key);
+
+    // legacy_card must not strip archive_pair into a stale-hit bypass.
+    let legacy = legacy_card(&scope, &item, &privacy, &flipped).unwrap();
+    assert_eq!(legacy["archive_pair"]["comparison"], "mismatch");
+    assert_ne!(cache::fingerprint(&config, &item, &legacy), key);
+
+    assert!(
+        restore_from(
+            &config,
+            std::slice::from_ref(&item),
+            &keep,
+            &stop,
+            &scope,
+            Some(cache_file)
+        )
+        .is_empty()
+    );
+    assert!(
+        Published::open(Some(&ledger_path), &privacy, now)
+            .restore(
+                &config,
+                std::slice::from_ref(&item),
+                &keep,
+                &stop,
+                &scope,
+                &privacy
+            )
+            .is_empty()
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn file_candidates_run_and_cache_as_independent_items() {
+    use super::evidence::{file_candidate, indexed_sample_display};
+    use super::published::Published;
+    use std::sync::Arc;
+    let base = std::env::temp_dir().join(format!("file-ai-job-{}", std::process::id()));
+    let root = base.join("downloads");
+    fs::create_dir_all(&root).unwrap();
+    let mib = 1024 * 1024;
+    let make = |name: &str, size: u64| {
+        let path = root.join(name);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let mut entry = Entry {
+            name: name.to_owned(),
+            path,
+            is_dir: false,
+            size: meta.len(),
+            complete: true,
+            modified: meta.modified().ok(),
+            kind: Kind::Other,
+            advice: Advice::Review,
+        };
+        (entry.kind, entry.advice, _) = crate::model::analyze(&entry);
+        entry
+    };
+    let archive = make("archive.zip", mib + 11);
+    let installer = make("setup.msi", mib + 17);
+    let keep = KeepList::default();
+    assert!(file_candidate(&archive, &keep));
+    assert!(file_candidate(&installer, &keep));
+    assert!(!archive.is_dir && !installer.is_dir);
+    let scope = Scope {
+        root: root.clone(),
+        index: Some(Arc::new(crate::scan::Index::new(&root))),
+        excluded: Vec::new(),
+    };
+    let config = Config::default();
+    let stop = AtomicBool::new(false);
+    let plan = job::Plan {
+        config: &config,
+        keep: &keep,
+        stop: &stop,
+        scope: Some(&scope),
+    };
+    let cache_path = base.join("responses.json");
+    let items = vec![archive.clone(), installer.clone()];
+    let mut first = Vec::new();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    plan.execute(
+        &items,
+        |ev| first.push(ev),
+        Some(cache_path.clone()),
+        |batch| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(batch.len(), 2);
+            let text = prompt(batch);
+            assert!(text.contains("\"kind\":\"file\""), "{text}");
+            assert!(text.contains("\"type\":\"archive\""), "{text}");
+            assert!(text.contains("\"type\":\"installer\""), "{text}");
+            assert!(!text.contains(root.to_string_lossy().as_ref()));
+            assert!(!text.contains("1048576") && !text.contains("1048590"));
+            let rows: Vec<Value> = batch
+                .iter()
+                .map(|p| {
+                    json!({
+                        "id": p.id,
+                        "purpose": "下载的安装包或压缩包",
+                        "kind": "installers",
+                        "advice": "suggested",
+                        "reason": "下载区域的大文件",
+                        "impact": "核对是否仍需离线安装"
+                    })
+                })
+                .collect();
+            Ok(Reply {
+                issue: None,
+                text: json!({"items": rows}).to_string(),
+                input: 20,
+                output: 8,
+            })
+        },
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let identified: Vec<_> = first
+        .iter()
+        .filter_map(|ev| match ev {
+            Event::Identified {
+                path,
+                decision,
+                cached,
+                entry,
+                ..
+            } if !cached && !entry.is_dir && decision.is_complete() => {
+                Some((path.clone(), entry.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(identified.len(), 2);
+    assert!(identified.iter().any(|(p, _)| p == &archive.path));
+    assert!(identified.iter().any(|(p, _)| p == &installer.path));
+    assert!(first.iter().all(|ev| !matches!(ev, Event::Failed { .. })));
+    let cache_text = fs::read_to_string(&cache_path).unwrap();
+    assert!(!cache_text.contains(root.to_string_lossy().as_ref()));
+    assert!(!cache_text.contains("archive.zip"));
+
+    let mut second = Vec::new();
+    plan.execute(
+        &items,
+        |ev| second.push(ev),
+        Some(cache_path.clone()),
+        |_| panic!("a completed file answer must be reused without a second request"),
+    );
+    let cached: Vec<_> = second
+        .iter()
+        .filter_map(|ev| match ev {
+            Event::Identified {
+                path, cached: true, ..
+            } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cached.len(), 2);
+    assert!(second.iter().all(|ev| !matches!(ev, Event::Failed { .. })));
+
+    let checkpoint = crate::ai::checkpoint::Checkpoint::prepare_new(&root, &config, &items, false);
+    assert_eq!(checkpoint.info().total, 2);
+    assert!(checkpoint.candidates.values().all(|c| !c.entry.is_dir));
+
+    // Published ledger restores a file only inside the scope that published
+    // it; the parent folder scope and a sibling scope never substitute it.
+    let privacy = Privacy::new(&config.api_key);
+    let card = indexed_sample_display(&scope, &archive, &keep, &privacy, &stop, false).unwrap();
+    let key = cache::fingerprint(&config, &archive, &card);
+    let decision = Decision {
+        purpose: "下载的安装包或压缩包".into(),
+        kind: Some(Kind::Installers),
+        advice: Some(Advice::Suggested),
+        reason: "下载区域的大文件".into(),
+        impact: "核对是否仍需离线安装".into(),
+        ..Default::default()
+    };
+    let ledger_path = base.join("published.json");
+    let now = published::now_secs();
+    published::record_at(
+        Some(&ledger_path),
+        &root,
+        &HashMap::from([(archive.path.clone(), decision.clone())]),
+        &HashSet::new(),
+        &HashMap::from([(archive.path.clone(), (key, None))]),
+        now,
+    );
+    let ledger = Published::open(Some(&ledger_path), &privacy, now);
+    assert!(ledger.has_candidates(&root, std::slice::from_ref(&archive)));
+    assert_eq!(
+        ledger
+            .restore(
+                &config,
+                std::slice::from_ref(&archive),
+                &keep,
+                &stop,
+                &scope,
+                &privacy,
+            )
+            .get(&archive.path),
+        Some(&decision)
+    );
+    let parent_scope = Scope {
+        root: base.clone(),
+        index: Some(Arc::new(crate::scan::Index::new(&base))),
+        excluded: Vec::new(),
+    };
+    assert!(
+        ledger
+            .restore(
+                &config,
+                std::slice::from_ref(&archive),
+                &keep,
+                &stop,
+                &parent_scope,
+                &privacy,
+            )
+            .is_empty()
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(windows)]
+#[test]
+fn file_candidates_cache_and_published_reject_same_size_same_time_replacement() {
+    use super::evidence::indexed_sample_display;
+    use super::published::{self, Published};
+    use std::sync::Arc;
+    let base = std::env::temp_dir().join(format!("file-identity-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let root = base.join("downloads");
+    fs::create_dir_all(&root).unwrap();
+    let mib = 1024 * 1024;
+    let entry_for = |path: &Path| {
+        let meta = fs::symlink_metadata(path).unwrap();
+        let mut entry = Entry {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_path_buf(),
+            is_dir: false,
+            size: meta.len(),
+            complete: true,
+            modified: meta.modified().ok(),
+            kind: Kind::Other,
+            advice: Advice::Review,
+        };
+        let (kind, advice, _) = crate::model::analyze(&entry);
+        entry.kind = kind;
+        entry.advice = advice;
+        entry
+    };
+    let make = |name: &str, size: u64| {
+        let path = root.join(name);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
+        path
+    };
+    let archive_path = make("archive.zip", mib + 11);
+    let installer_path = make("setup.msi", mib + 17);
+    let archive = entry_for(&archive_path);
+    let installer = entry_for(&installer_path);
+    let old_modified = fs::symlink_metadata(&archive_path)
+        .unwrap()
+        .modified()
+        .unwrap();
+    let scope = Scope {
+        root: root.clone(),
+        index: Some(Arc::new(crate::scan::Index::new(&root))),
+        excluded: Vec::new(),
+    };
+    let config = Config::default();
+    let keep = KeepList::default();
+    let stop = AtomicBool::new(false);
+    let privacy = Privacy::new(&config.api_key);
+    let cache_path = base.join("responses.json");
+    let plan = job::Plan {
+        config: &config,
+        keep: &keep,
+        stop: &stop,
+        scope: Some(&scope),
+    };
+    let items = vec![archive.clone(), installer.clone()];
+    let mut first = Vec::new();
+    plan.execute(
+        &items,
+        |event| {
+            if let Event::Identified {
+                path,
+                cached,
+                decision,
+                ..
+            } = event
+            {
+                first.push((path, cached, decision));
+            }
+        },
+        Some(cache_path.clone()),
+        |batch| {
+            let rows: Vec<Value> = batch
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "purpose": "下载的安装包或压缩包",
+                        "kind": "installers",
+                        "advice": "suggested",
+                        "reason": "下载区域的大文件",
+                        "impact": "核对是否仍需离线安装"
+                    })
+                })
+                .collect();
+            Ok(Reply {
+                issue: None,
+                text: json!({"items": rows}).to_string(),
+                input: 1,
+                output: 1,
+            })
+        },
+    );
+    assert_eq!(first.len(), 2);
+    assert!(first.iter().all(|(_, cached, _)| !cached));
+    let old_decision = first
+        .iter()
+        .find(|(path, _, _)| path == &archive_path)
+        .unwrap()
+        .2
+        .clone();
+
+    let card_archive =
+        indexed_sample_display(&scope, &archive, &keep, &privacy, &stop, false).unwrap();
+    let key_archive = cache::fingerprint(&config, &archive, &card_archive);
+    let card_installer =
+        indexed_sample_display(&scope, &installer, &keep, &privacy, &stop, false).unwrap();
+    let key_installer = cache::fingerprint(&config, &installer, &card_installer);
+    let ledger_path = base.join("published.json");
+    let now = published::now_secs();
+    published::record_at_stamped(
+        Some(&ledger_path),
+        &root,
+        &HashMap::from([
+            (archive_path.clone(), old_decision.clone()),
+            (installer_path.clone(), old_decision.clone()),
+        ]),
+        &HashSet::new(),
+        &HashMap::from([
+            (archive_path.clone(), (key_archive, None)),
+            (installer_path.clone(), (key_installer, None)),
+        ]),
+        Some(&HashMap::from([
+            (
+                archive_path.clone(),
+                ObjectStamp::probe(&archive_path).unwrap(),
+            ),
+            (
+                installer_path.clone(),
+                ObjectStamp::probe(&installer_path).unwrap(),
+            ),
+        ])),
+        now,
+    );
+    let ledger = Published::open(Some(&ledger_path), &privacy, now);
+    assert_eq!(
+        ledger
+            .restore(&config, &items, &keep, &stop, &scope, &privacy)
+            .len(),
+        2
+    );
+
+    // Same path, same exact size, same restored modification time; a newly
+    // created file has a different local object identity.
+    fs::remove_file(&archive_path).unwrap();
+    let replacement = fs::File::create(&archive_path).unwrap();
+    replacement.set_len(mib + 11).unwrap();
+    drop(replacement);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&archive_path)
+        .unwrap();
+    file.set_modified(old_modified).unwrap();
+    drop(file);
+    let archive_new = entry_for(&archive_path);
+    assert_eq!(archive_new.size, archive.size);
+    assert_eq!(archive_new.modified, archive.modified);
+
+    let mut second = Vec::new();
+    let requested = std::sync::Mutex::new(Vec::new());
+    plan.execute(
+        &[archive_new.clone(), installer.clone()],
+        |event| {
+            if let Event::Identified { path, cached, .. } = event {
+                second.push((path, cached));
+            }
+        },
+        Some(cache_path.clone()),
+        |batch| {
+            requested
+                .lock()
+                .unwrap()
+                .extend(batch.iter().map(|row| row.item.path.clone()));
+            let rows: Vec<Value> = batch
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "purpose": "新文件判定结果",
+                        "kind": "installers",
+                        "advice": "suggested",
+                        "reason": "新文件内容依据",
+                        "impact": "新文件内容影响"
+                    })
+                })
+                .collect();
+            Ok(Reply {
+                issue: None,
+                text: json!({"items": rows}).to_string(),
+                input: 1,
+                output: 1,
+            })
+        },
+    );
+    assert_eq!(
+        requested.lock().unwrap().as_slice(),
+        [archive_path.clone()].as_slice()
+    );
+    assert!(
+        second
+            .iter()
+            .any(|(path, cached)| path == &archive_path && !*cached)
+    );
+    assert!(
+        second
+            .iter()
+            .any(|(path, cached)| path == &installer_path && *cached)
+    );
+    let cache_text = fs::read_to_string(&cache_path).unwrap();
+    assert!(!cache_text.contains(root.to_string_lossy().as_ref()));
+    assert!(!cache_text.contains("archive.zip"));
+
+    let hits = Published::open(Some(&ledger_path), &privacy, now).restore(
+        &config,
+        &[archive_new, installer],
+        &keep,
+        &stop,
+        &scope,
+        &privacy,
+    );
+    assert!(!hits.contains_key(&archive_path));
+    assert!(hits.contains_key(&installer_path));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn old_checkpoint_file_metadata_change_requests_again_on_new_and_continue() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    let base = std::env::temp_dir().join(format!("file-resume-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let root = base.join("downloads");
+    fs::create_dir_all(&root).unwrap();
+    let mib = 1024 * 1024;
+    let file = root.join("patch.zip");
+    let handle = fs::File::create(&file).unwrap();
+    handle.set_len(mib + 11).unwrap();
+    drop(handle);
+    let entry_for = |path: &Path| {
+        let meta = fs::symlink_metadata(path).unwrap();
+        let mut entry = Entry {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_path_buf(),
+            is_dir: false,
+            size: meta.len(),
+            complete: true,
+            modified: meta.modified().ok(),
+            kind: Kind::Other,
+            advice: Advice::Review,
+        };
+        let (kind, advice, _) = crate::model::analyze(&entry);
+        entry.kind = kind;
+        entry.advice = advice;
+        entry
+    };
+    let old_entry = entry_for(&file);
+    let old_modified = old_entry.modified.unwrap();
+    let scope = Scope {
+        root: root.clone(),
+        index: None,
+        excluded: Vec::new(),
+    };
+    let config = Config::default();
+    let keep = KeepList::default();
+    let stop = AtomicBool::new(false);
+    let cache_old = base.join("cache-old.json");
+    let checkpoint_path = base.join("checkpoint.json");
+    let reply = |purpose: &'static str| {
+        move |batch: &[Pending<'_>]| {
+            let rows: Vec<Value> = batch
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "purpose": purpose,
+                        "kind": "installers",
+                        "advice": "suggested",
+                        "reason": "下载区域的大文件",
+                        "impact": "核对是否仍需离线安装"
+                    })
+                })
+                .collect();
+            Ok(Reply {
+                issue: None,
+                text: json!({"items": rows}).to_string(),
+                input: 1,
+                output: 1,
+            })
+        }
+    };
+    let mut first_checkpoint = crate::ai::checkpoint::Checkpoint::prepare_new_at(
+        Some(checkpoint_path.clone()),
+        &root,
+        &config,
+        std::slice::from_ref(&old_entry),
+        false,
+    );
+    let first_skip = first_checkpoint.skip_requests(Reuse::ForceRefresh, RunMode::New);
+    let mut first_events = Vec::new();
+    let info = execute_checkpointed(
+        &config,
+        &keep,
+        &stop,
+        Some(&scope),
+        &mut first_checkpoint,
+        std::slice::from_ref(&old_entry),
+        Some(cache_old.clone()),
+        Reuse::ForceRefresh,
+        &first_skip,
+        reply("旧安装包判定"),
+        |event| first_events.push(event),
+    );
+    assert_eq!(info.identified, 1);
+    assert!(first_events.iter().any(|event| matches!(
+        event,
+        Event::Identified {
+            cached: false,
+            decision,
+            ..
+        } if decision.purpose == "旧安装包判定"
+    )));
+    let old_checkpoint_bytes = fs::read(&checkpoint_path).unwrap();
+    let old_cache_bytes = fs::read(&cache_old).unwrap();
+    let checkpoint_new = base.join("checkpoint-new.json");
+    let checkpoint_continue = base.join("checkpoint-continue.json");
+    fs::write(&checkpoint_new, &old_checkpoint_bytes).unwrap();
+    fs::write(&checkpoint_continue, &old_checkpoint_bytes).unwrap();
+    let cache_new = base.join("cache-new.json");
+    let cache_continue = base.join("cache-continue.json");
+    fs::write(&cache_new, &old_cache_bytes).unwrap();
+    fs::write(&cache_continue, &old_cache_bytes).unwrap();
+
+    // Change the modified time without changing the exact size.
+    let writer = fs::OpenOptions::new().write(true).open(&file).unwrap();
+    writer
+        .set_modified(old_modified + Duration::from_secs(60))
+        .unwrap();
+    drop(writer);
+    let new_entry = entry_for(&file);
+    assert_eq!(new_entry.size, old_entry.size);
+    assert_ne!(new_entry.modified, old_entry.modified);
+
+    // RunMode::New with Reuse::Allowed and an old checkpoint: the changed
+    // file must reset to NotStarted and must not be suppressed by the old
+    // checkpoint skip set.
+    let mut fresh = crate::ai::checkpoint::Checkpoint::prepare_new_at(
+        Some(checkpoint_new),
+        &root,
+        &config,
+        std::slice::from_ref(&new_entry),
+        true,
+    );
+    let new_skip = fresh.skip_requests(Reuse::Allowed, RunMode::New);
+    assert!(!new_skip.contains(&file));
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let request_seen = requested.clone();
+    let mut new_events = Vec::new();
+    let info = execute_checkpointed(
+        &config,
+        &keep,
+        &stop,
+        Some(&scope),
+        &mut fresh,
+        std::slice::from_ref(&new_entry),
+        Some(cache_new),
+        Reuse::Allowed,
+        &new_skip,
+        move |batch| {
+            let mut seen = request_seen.lock().unwrap();
+            seen.extend(batch.iter().map(|row| row.item.path.clone()));
+            drop(seen);
+            reply("新安装包判定")(batch)
+        },
+        |event| new_events.push(event),
+    );
+    assert_eq!(info.identified, 1);
+    assert_eq!(
+        requested.lock().unwrap().as_slice(),
+        [file.clone()].as_slice()
+    );
+    assert!(new_events.iter().any(|event| matches!(
+        event,
+        Event::Identified {
+            cached: false,
+            decision,
+            ..
+        } if decision.purpose == "新安装包判定"
+    )));
+
+    // RunMode::Continue with the old checkpoint: refresh_live resets the
+    // changed file before skip_requests; old cache cannot replay.
+    let mut continued =
+        crate::ai::checkpoint::Checkpoint::load_at(&checkpoint_continue, &root, &config).unwrap();
+    continued.refresh_live();
+    assert!(continued.candidates.values().any(|candidate| {
+        candidate.entry.path == file
+            && matches!(candidate.state, crate::ai::checkpoint::State::NotStarted)
+    }));
+    let continue_skip = continued.skip_requests(Reuse::Allowed, RunMode::Continue);
+    assert!(!continue_skip.contains(&file));
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let request_seen = requested.clone();
+    let mut continue_events = Vec::new();
+    let info = execute_checkpointed(
+        &config,
+        &keep,
+        &stop,
+        Some(&scope),
+        &mut continued,
+        std::slice::from_ref(&new_entry),
+        Some(cache_continue),
+        Reuse::Allowed,
+        &continue_skip,
+        move |batch| {
+            let mut seen = request_seen.lock().unwrap();
+            seen.extend(batch.iter().map(|row| row.item.path.clone()));
+            drop(seen);
+            reply("续跑新判定")(batch)
+        },
+        |event| continue_events.push(event),
+    );
+    assert_eq!(info.identified, 1);
+    assert_eq!(
+        requested.lock().unwrap().as_slice(),
+        [file.clone()].as_slice()
+    );
+    assert!(continue_events.iter().any(|event| matches!(
+        event,
+        Event::Identified {
+            cached: false,
+            decision,
+            ..
+        } if decision.purpose == "续跑新判定"
+    )));
+    let _ = fs::remove_dir_all(&base);
 }

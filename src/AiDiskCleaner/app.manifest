@@ -9,7 +9,7 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 启动时按用户设置请求授权。保留 asInvoker，让取消授权的用户仍能使用普通扫描。 -->
+        <!-- 标准用户直接进入主界面；MFT 不可用时由扫描器自动回退。 -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>

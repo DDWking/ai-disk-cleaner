@@ -1,0 +1,197 @@
+{
+  "generatedAt": "2026-12-28T17:19:07.259Z",
+  "ok": true,
+  "assertions": [
+    {
+      "name": "场景 1：启动只扫系统盘 C: + 100% 停在整理证据 + 同轮 evidenceReady 解锁 morph",
+      "ok": true,
+      "detail": {
+        "pass": true,
+        "cScanCount": 1,
+        "dScanCount": 0,
+        "staleStartupEvidenceDropped": 1,
+        "homeChip": {
+          "title": "切换到 D: 数据盘",
+          "sub": "未扫描 · 点击扫描"
+        },
+        "homeCenter": {
+          "A": "当前磁盘",
+          "B": "762",
+          "U": "GB",
+          "C": "当前 C: 系统盘 · 5 类",
+          "D": "",
+          "alpha": 1,
+          "dy": 0
+        }
+      }
+    },
+    {
+      "name": "场景 2：C→D 飞行 → 扫描中 → 100% 整理证据 → 同轮 evidenceReady → 0.38s 变形落定",
+      "ok": true,
+      "detail": {
+        "pass": true,
+        "flightPeakYawC": -34,
+        "flightPeakYawD": 34,
+        "midVisited": 1209141,
+        "midSettleGb": 1110.6,
+        "finalDCenter": {
+          "A": "当前磁盘",
+          "B": "1124",
+          "U": "GB",
+          "C": "当前 D: 数据盘 · 5 类",
+          "D": "",
+          "alpha": 1,
+          "dy": 0
+        },
+        "finalChip": {
+          "title": "切换到 C: 系统盘",
+          "sub": "已扫完 · 762 GB"
+        }
+      }
+    },
+    {
+      "name": "场景 3：切回已扫完系统盘 C: 命中缓存，只走飞行 + 落定、不重扫",
+      "ok": true,
+      "detail": {
+        "pass": true,
+        "cScanCountBefore": 1,
+        "cScanCountAfter": 1,
+        "cacheHitSwitchCount": 1,
+        "chipAfterReturn": {
+          "title": "切换到 D: 数据盘",
+          "sub": "已扫完 · 1124 GB"
+        }
+      }
+    },
+    {
+      "name": "场景 4：新盘扫描中点停止 → 收起底条 + 停靠「重新扫描」→ 点击恢复扫描",
+      "ok": true,
+      "detail": {
+        "pass": true,
+        "stopCount": 1,
+        "rescanCount": 1,
+        "resumedPhase": "scanning"
+      }
+    },
+    {
+      "name": "场景 5：同轮 evidenceFailed 绝不假装就绪，回落补建索引/重扫气泡并可恢复",
+      "ok": true,
+      "detail": {
+        "pass": true,
+        "evidenceFailedCount": 1,
+        "rebuildIndexCount": 1,
+        "recoveredFinalGb": "1124"
+      }
+    },
+    {
+      "name": "场景 6：规则 C 扫描/整理锁切盘 + 停止逃生口切回零污染 + 飞行反点/settling 切盘通过",
+      "ok": true,
+      "detail": {
+        "pass": true,
+        "midFlightReverseJumpPx": 0,
+        "reverseSwitchCount": 1,
+        "blockedSwitchWhileScanningCount": 2,
+        "staleDScanId": 3,
+        "staleEventsDropped": 2,
+        "settlingSwitchPreservedDCache": true,
+        "finalActiveDrive": "C",
+        "finalSlotDStatus": "complete"
+      }
+    },
+    {
+      "name": "已生成 8 格全流程联系表与全部关键帧 PNG",
+      "ok": true,
+      "detail": {
+        "count": 8,
+        "strip": "verify/demo-drivescan-contact-strip.png"
+      }
+    }
+  ],
+  "screenshots": [
+    "verify/demo-drivescan-00-startup-evidence.png",
+    "verify/demo-drivescan-01-flight.png",
+    "verify/demo-drivescan-02-scanning-mid.png",
+    "verify/demo-drivescan-03-preparing-evidence.png",
+    "verify/demo-drivescan-04-settled-d.png",
+    "verify/demo-drivescan-05-return-cached-c.png",
+    "verify/demo-drivescan-06-stopped-d.png",
+    "verify/demo-drivescan-07-evidence-failed.png",
+    "verify/demo-drivescan-contact-strip.png"
+  ],
+  "scenarios": {
+    "startup": {
+      "pass": true,
+      "cScanCount": 1,
+      "dScanCount": 0,
+      "staleStartupEvidenceDropped": 1,
+      "homeChip": {
+        "title": "切换到 D: 数据盘",
+        "sub": "未扫描 · 点击扫描"
+      },
+      "homeCenter": {
+        "A": "当前磁盘",
+        "B": "762",
+        "U": "GB",
+        "C": "当前 C: 系统盘 · 5 类",
+        "D": "",
+        "alpha": 1,
+        "dy": 0
+      }
+    },
+    "switchToNewDrive": {
+      "pass": true,
+      "flightPeakYawC": -34,
+      "flightPeakYawD": 34,
+      "midVisited": 1209141,
+      "midSettleGb": 1110.6,
+      "finalDCenter": {
+        "A": "当前磁盘",
+        "B": "1124",
+        "U": "GB",
+        "C": "当前 D: 数据盘 · 5 类",
+        "D": "",
+        "alpha": 1,
+        "dy": 0
+      },
+      "finalChip": {
+        "title": "切换到 C: 系统盘",
+        "sub": "已扫完 · 762 GB"
+      }
+    },
+    "returnToCachedC": {
+      "pass": true,
+      "cScanCountBefore": 1,
+      "cScanCountAfter": 1,
+      "cacheHitSwitchCount": 1,
+      "chipAfterReturn": {
+        "title": "切换到 D: 数据盘",
+        "sub": "已扫完 · 1124 GB"
+      }
+    },
+    "stopAndRescan": {
+      "pass": true,
+      "stopCount": 1,
+      "rescanCount": 1,
+      "resumedPhase": "scanning"
+    },
+    "evidenceFailed": {
+      "pass": true,
+      "evidenceFailedCount": 1,
+      "rebuildIndexCount": 1,
+      "recoveredFinalGb": "1124"
+    },
+    "interruptionAndIsolation": {
+      "pass": true,
+      "midFlightReverseJumpPx": 0,
+      "reverseSwitchCount": 1,
+      "blockedSwitchWhileScanningCount": 2,
+      "staleDScanId": 3,
+      "staleEventsDropped": 2,
+      "settlingSwitchPreservedDCache": true,
+      "finalActiveDrive": "C",
+      "finalSlotDStatus": "complete"
+    }
+  },
+  "exceptions": [],
+  "consoleErrors": []
+}

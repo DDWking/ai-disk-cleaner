@@ -363,7 +363,11 @@ fn probe(path: &Path, digest: &mut Sha256) -> Result<(File, Metadata), String> {
     );
     if advice == Advice::Protected {
         return Err(
-            if reason == model::component().2 || reason == model::dependency_reason() {
+            if reason == model::component().2
+                || reason == model::dependency_reason()
+                || reason == model::database_reason()
+                || reason == model::virtual_disk_reason()
+            {
                 reason.into()
             } else {
                 blocked().into()
@@ -816,8 +820,11 @@ mod tests {
         fs::remove_dir(root).unwrap();
         assert_eq!(cache_rejected.unwrap_err(), blocked());
         assert_eq!(parent_rejected.unwrap_err(), blocked());
-        assert_eq!(vmdk_rejected.unwrap_err(), blocked());
-        assert_eq!(vmdk_parent_rejected.unwrap_err(), blocked());
+        assert_eq!(vmdk_rejected.unwrap_err(), model::virtual_disk_reason());
+        assert_eq!(
+            vmdk_parent_rejected.unwrap_err(),
+            model::virtual_disk_reason()
+        );
     }
 
     #[test]
@@ -1078,5 +1085,58 @@ mod tests {
         assert_eq!(protected.unwrap_err(), blocked());
         assert!(locked.is_err() && missing.is_err() && incomplete.is_err());
         assert_eq!(cancelled.unwrap_err(), tr!("已停止检查"));
+    }
+
+    #[test]
+    fn same_size_and_same_mtime_replacement_is_rejected_before_submission() {
+        let root = std::env::temp_dir().join(format!(
+            "pf-identity-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("sample.bin");
+        let old_path = root.join("old.bin");
+        fs::write(&path, b"old!").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
+        let stop = AtomicBool::new(false);
+        let keep = KeepList::default();
+        let item = entry(&path, 4);
+        let modified = item.modified.unwrap();
+        let stamp = inspect(&item, &keep, &stop).unwrap();
+        // An unchanged file still rechecks successfully.
+        recheck(&item, &stamp, &stop).unwrap();
+
+        // Replace the path with a different file object of the same size and mtime.
+        fs::rename(&path, &old_path).unwrap();
+        fs::write(&path, b"new!").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.len(), item.size);
+        assert_eq!(meta.modified().ok(), item.modified);
+
+        // The old preview stamp must be rejected instead of authorizing the replacement.
+        assert_eq!(recheck(&item, &stamp, &stop).unwrap_err(), changed());
+        // A fresh preview sees the new object and obtains a new stamp.
+        let fresh = inspect(&item, &keep, &stop).unwrap();
+        assert_ne!(fresh, stamp);
+        recheck(&item, &fresh, &stop).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&old_path).unwrap();
+        fs::remove_dir(&root).unwrap();
     }
 }

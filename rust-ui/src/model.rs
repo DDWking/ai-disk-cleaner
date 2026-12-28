@@ -397,6 +397,57 @@ pub(crate) fn classify_detail_measured(
     })
 }
 
+/// Database bodies and their SQLite sidecars, by lower-cased file name.
+/// A directory carrying one of these names is not a database file; callers
+/// must only apply this to files. Sidecars (``-wal``/``-shm``/``-journal``)
+/// belong to a database even when the base extension is unusual.
+pub(crate) fn database_file_name(lower_name: &str) -> bool {
+    let ext = lower_name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    matches!(
+        ext,
+        "db" | "sqlite" | "sqlite3" | "db3" | "sqlite2" | "mdb" | "accdb"
+    ) || ["-wal", "-shm", "-journal"]
+        .iter()
+        .any(|suffix| lower_name.ends_with(suffix))
+}
+
+/// Virtual-disk bodies, shards/extents and their descriptors/configuration,
+/// by lower-cased file name. Files only, never directories.
+pub(crate) fn virtual_disk_file_name(lower_name: &str) -> bool {
+    let ext = lower_name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    matches!(
+        ext,
+        "vmdk"
+            | "vhd"
+            | "vhdx"
+            | "vdi"
+            | "qcow2"
+            | "qcow"
+            | "hdd"
+            | "vpc"
+            | "vmx"
+            | "vmsd"
+            | "vmsn"
+            | "vbox"
+            | "nvram"
+            | "vmem"
+            | "ova"
+            | "ovf"
+    )
+}
+
+pub(crate) fn database_reason() -> &'static str {
+    tr!(
+        "数据库文件（包含其日志或边车文件），删除可能丢失程序或用户数据。请通过所属软件备份或管理，不要当作普通缓存清理。"
+    )
+}
+
+pub(crate) fn virtual_disk_reason() -> &'static str {
+    tr!(
+        "虚拟磁盘或虚拟机文件，可能保存完整系统和个人文件。请通过对应虚拟机软件导出备份或管理，不要当作普通文件清理。"
+    )
+}
+
 pub(crate) fn dependency_reason() -> &'static str {
     tr!("这是依赖包的一部分，单独删除可能导致程序或项目无法运行。请使用包管理器处理。")
 }
@@ -512,16 +563,19 @@ mod tests {
             classify(Path::new(r"D:\素材库\.bf\.recycle"), true, old).1,
             Advice::Protected
         );
-        // Backups and previews/index data are capped at Review, never the
-        // stale-tree Suggested tier.
+        // Previews stay capped at Review, but database bodies are
+        // hard-protected at every library depth (never a selectable tier).
+        assert_eq!(
+            classify(Path::new(r"D:\素材库\.bf\.preview\thumb.webp"), false, old).1,
+            Advice::Review
+        );
         for path in [
             r"D:\素材库\.bf\.backup\billfish.db",
-            r"D:\素材库\.bf\.preview\thumb.webp",
             r"D:\素材库\.bf\summary_v2.db",
         ] {
             assert_eq!(
                 classify(Path::new(path), false, old).1,
-                Advice::Review,
+                Advice::Protected,
                 "{path}"
             );
         }

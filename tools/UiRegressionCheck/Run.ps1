@@ -255,8 +255,9 @@ Assert-True 'AI analysis is next to scan in the shared toolbar' `
 Assert-True 'no report dialog or report toggle remains after analysis' `
     ($xaml -notmatch 'x:Name="(ReportBody|ReportContent|AiReportToggleBtn)"' -and
      $agent -notmatch 'ShowDockedAgentReport|SetDockedReportVisible|PopulateReportPanel')
-Assert-True 'single-item detail is a centered dialog outside the table, with no report or side splitter' `
-    ($xaml -match '(?s)x:Name="OrganizeItemDetailPanel".*?x:Name="ItemDetailCard".*?HorizontalAlignment="Center" VerticalAlignment="Center".*?x:Name="DetailTitleText"' -and
+Assert-True 'single-item detail slides over the table from the right and resizes independently' `
+    ($xaml -match '(?s)x:Name="OrganizeItemDetailPanel".*?x:Name="ItemDetailCard".*?HorizontalAlignment="Right" VerticalAlignment="Stretch".*?x:Name="DetailTitleText"' -and
+     $xaml -match 'x:Name="DetailResizeGrip"' -and
      $xaml -notmatch 'x:Name="(OrganizeDetailSplitter|DetailPanelColumn|OrganizeReportPanel|OrganizeReportContent)"')
 Assert-True 'AI annotates original nodes without selecting or deleting them' `
     ($agent -match 'ApplyReportToOrganizeTree' -and $agent -match 'node\.ApplyAiAnnotation' -and

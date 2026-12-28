@@ -188,6 +188,7 @@ public partial class MainWindow
     {
         if (FolderDelete.IsBusy || _scanning || _loadingDrive || _agentBusy) return;
         using var cts = BeginFolderWork("正在移入回收站…", preview.Items.Count);
+        ShowFeedback(Loc.IsEn ? "Moving to Recycle Bin" : "正在移入回收站");
         // Only paint the latest Shell update. A large batch may report thousands of files per second.
         var pending = new ProgressUpdate("", 0, preview.Items.Count, null);
         var painted = pending;
@@ -222,6 +223,13 @@ public partial class MainWindow
         finally
         {
             timer.Stop();
+            bool stopped = result?.Canceled == true || cts.IsCancellationRequested;
+            if (result?.State == FolderDeleteState.Completed && !stopped)
+                ShowFeedback(Loc.IsEn ? $"Recycled {result.Recycled:N0} items" : $"已移入回收站 {result.Recycled:N0} 项", Feedback.Success);
+            else if (stopped)
+                ShowFeedback(Loc.IsEn ? "Cleanup stopped" : "已停止清理", Feedback.Stopped);
+            else
+                ShowFeedback(Loc.IsEn ? "Cleanup incomplete" : "清理未全部完成", Feedback.Failed);
             EndFolderWork(result);
         }
         if (_closeWhenIdle || result == null) return;

@@ -1,4 +1,4 @@
-use super::{Decision, SYSTEM, evidence::Privacy};
+use super::{Decision, ObjectStamp, SYSTEM, evidence::Privacy};
 use crate::{ai_config::Config, model::Entry};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -57,6 +57,11 @@ pub(super) fn file() -> Option<PathBuf> {
 pub(super) struct Cache {
     path: Option<PathBuf>,
     rows: Records,
+    // Local metadata snapshot recorded with each decision. Kept next to the
+    // decision row (not in the hashed key) so legacy rows still load and a
+    // same-size/same-time replacement with a different local object identity
+    // cannot reuse the old recorded answer.
+    objects: BTreeMap<String, ObjectStamp>,
     // A refined decision depends on both the initial and the richer card.
     deeper: BTreeMap<String, String>,
     stamp: u64,
@@ -80,7 +85,7 @@ impl Cache {
             })
             .unwrap_or_default();
         let mut deeper = BTreeMap::new();
-        let rows = records
+        let parsed: Vec<_> = records
             .into_iter()
             .take(MAX_ROWS)
             .filter(|(hash, ts, _)| {
@@ -90,6 +95,10 @@ impl Cache {
             })
             .filter_map(|(hash, ts, row)| {
                 let decision = Decision::read(&row, privacy)?;
+                let object = match row.get("object") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(ObjectStamp::from_json(value)?),
+                };
                 if let Some(key) = row.get("deeper") {
                     let key = key.as_str()?;
                     if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -97,17 +106,27 @@ impl Cache {
                     }
                     deeper.insert(hash.clone(), key.to_owned());
                 }
-                Some((hash, (ts, decision)))
+                Some((hash, ts, decision, object))
             })
             .collect();
+        let mut rows = BTreeMap::new();
+        let mut objects = BTreeMap::new();
+        for (hash, ts, decision, object) in parsed {
+            if let Some(object) = object {
+                objects.insert(hash.clone(), object);
+            }
+            rows.insert(hash, (ts, decision));
+        }
         Self {
             path,
             rows,
+            objects,
             deeper,
             stamp,
         }
     }
 
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -116,8 +135,17 @@ impl Cache {
         self.rows.get(key).map(|(_, decision)| decision)
     }
 
-    pub(super) fn insert(&mut self, key: String, decision: Decision) {
+    pub(super) fn object(&self, key: &str) -> Option<&ObjectStamp> {
+        self.objects.get(key)
+    }
+
+    pub(super) fn insert(&mut self, key: String, decision: Decision, object: Option<ObjectStamp>) {
         self.deeper.remove(&key);
+        if let Some(object) = object {
+            self.objects.insert(key.clone(), object);
+        } else {
+            self.objects.remove(&key);
+        }
         self.rows.insert(key, (self.stamp, decision));
     }
 
@@ -125,8 +153,19 @@ impl Cache {
         self.deeper.get(key).map(String::as_str)
     }
 
-    pub(super) fn refine(&mut self, key: String, deep: String, decision: Decision) {
+    pub(super) fn refine(
+        &mut self,
+        key: String,
+        deep: String,
+        decision: Decision,
+        object: Option<ObjectStamp>,
+    ) {
         self.deeper.insert(key.clone(), deep);
+        if let Some(object) = object {
+            self.objects.insert(key.clone(), object);
+        } else {
+            self.objects.remove(&key);
+        }
         self.rows.insert(key, (self.stamp, decision));
     }
 
@@ -146,6 +185,9 @@ impl Cache {
             let mut record = decision.record();
             if let Some(deep) = self.deep_key(hash) {
                 record["deeper"] = Value::String(deep.to_owned());
+            }
+            if let Some(object) = self.objects.get(hash) {
+                record["object"] = object.to_json();
             }
             if serde_json::to_writer(&mut bytes, &(hash, time, record)).is_err() {
                 return;

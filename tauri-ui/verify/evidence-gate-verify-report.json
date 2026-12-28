@@ -1,0 +1,98 @@
+{
+  "ok": true,
+  "source": "Headless Chrome CDP against dist/ with mock window.__TAURI__",
+  "checks": [
+    {
+      "name": "① 容量完成但无 scan-enhanced → 进入 preparing 且绝不落定",
+      "ok": true,
+      "detail": {
+        "stage": "splash",
+        "phase": "preparing",
+        "caption": "正在整理扫描证据",
+        "pollingActive": true
+      }
+    },
+    {
+      "name": "② scan-enhanced 丢失但只读回读 ready → 补满 100% 落定并停止轮询",
+      "ok": true,
+      "detail": {
+        "pollCalls": 2,
+        "evidence": {
+          "status": "ready",
+          "scanId": 1,
+          "generation": 1,
+          "root": "C:\\",
+          "evidenceReady": true,
+          "reason": null,
+          "source": "readback",
+          "diagnostics": null,
+          "updatedAt": 1.5500000000000003
+        }
+      }
+    },
+    {
+      "name": "③ 错轮 scanId/错 root 的 enhanced 与回读不解锁，同轮匹配后补满解锁",
+      "ok": true,
+      "detail": {
+        "stalePollsObserved": 1,
+        "unlockedStage": "morph",
+        "generation": 2
+      }
+    },
+    {
+      "name": "④ 回读 failed(truncated) → 失败态退出动画进首页且停止轮询",
+      "ok": true,
+      "detail": {
+        "evidence": {
+          "status": "failed",
+          "scanId": 1,
+          "generation": 1,
+          "root": "C:\\",
+          "evidenceReady": false,
+          "reason": "truncated",
+          "source": "readback",
+          "diagnostics": null,
+          "updatedAt": 1.6044000000000005
+        },
+        "pollCalls": 1
+      }
+    },
+    {
+      "name": "⑤ 等待超时(9s) → 自动补扫一次后再超时失败态退出进首页且停止轮询",
+      "ok": true,
+      "detail": {
+        "timeoutSec": 9,
+        "autoRebuildCount": 1,
+        "evidence": {
+          "status": "failed",
+          "scanId": 2,
+          "generation": 0,
+          "root": "C:\\",
+          "evidenceReady": false,
+          "reason": "timeout",
+          "source": "timeout",
+          "diagnostics": null,
+          "updatedAt": 3.748500000000002
+        }
+      }
+    },
+    {
+      "name": "⑥ stopped / error 出口保持原样立即退出且零轮询",
+      "ok": true,
+      "detail": {
+        "stoppedBubble": "rescanStopped",
+        "errorBubble": "scanError"
+      }
+    },
+    {
+      "name": "⑦ 切回 demo 与浏览器降级模式零轮询",
+      "ok": true,
+      "detail": {
+        "demoPollAfterSwitch": 0,
+        "browserPollAttempts": 0
+      }
+    }
+  ],
+  "exceptions": [],
+  "consoleErrors": []
+}

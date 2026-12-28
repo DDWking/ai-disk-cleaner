@@ -8,7 +8,7 @@ use crate::{
     model, tr,
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
 };
 mod groups;
@@ -71,10 +71,55 @@ pub enum Sort {
     #[default]
     Size,
 }
+/// Where a row's displayed cleanup tier actually came from. Recorded by
+/// `refresh_decisions` at merge time so the detail pane can tell a tier
+/// the local rules produced (revealed when the analyzed gate opens) from
+/// one the model really decided, one a hard local protection kept, and
+/// one an unfinished analysis left at its local value. This classifies
+/// the cleanup tier only; the purpose label alongside it has its own
+/// source (see `purpose`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdviceSource {
+    /// No complete model decision touched the tier: the local rule tier
+    /// (shown after analysis publishes, or for manual selection before).
+    #[default]
+    Local,
+    /// A complete model decision agreed with the local tier.
+    AiConfirmed,
+    /// A complete model decision moved the tier (up or down).
+    AiReclassified,
+    /// The model chose Clean for a row with no local regenerable
+    /// signature; the local cap holds the tier at Suggested.
+    AiCapped,
+    /// Hard local protection (local rules / keep list / library guard):
+    /// the tier never takes model advice.
+    Protected,
+    /// The published run left this object unfinished (failed, invalid,
+    /// not started, or purpose-only); the tier is still the local one.
+    Pending,
+    /// A manual (user) label keeps priority; AI never reclassifies it.
+    Manual,
+}
+
+impl AdviceSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            AdviceSource::Local => tr!("本地规则"),
+            AdviceSource::AiConfirmed => tr!("AI 与本地一致"),
+            AdviceSource::AiReclassified => tr!("AI 改判"),
+            AdviceSource::AiCapped => tr!("AI 改判 · 本地封顶"),
+            AdviceSource::Protected => tr!("安全限制（本地保护）"),
+            AdviceSource::Pending => tr!("未完成（本地规则）"),
+            AdviceSource::Manual => tr!("手动标注"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Default)]
 pub enum Status {
     #[default]
     Loading,
+    Unscanned,
     Measuring,
     Analyzing,
     Ready,
@@ -91,6 +136,7 @@ struct Duplicate {
 }
 
 /// One visit, independent of the page cache and its live scan results.
+#[derive(Clone)]
 pub struct View {
     pub path: PathBuf,
     filter: Filter,
@@ -104,17 +150,47 @@ pub struct View {
 #[derive(Default)]
 pub struct Page {
     purposes: HashMap<PathBuf, Decision>,
+    /// Published decision for this page's own root folder, when the root
+    /// itself was a candidate in the published run. It is evidence for
+    /// in-place file details only; it is never a row decision and never
+    /// grants a file a cleanup tier.
+    root_evidence: Option<Decision>,
+    /// True only after an explicit AI analysis run published complete
+    /// results for a scope covering this page. Local advice views,
+    /// totals and inside-hints are available regardless; this flag
+    /// gates only AI-sourced surfaces: AI purpose labels, model
+    /// basis/impact detail, and per-row source labels beyond the
+    /// honest "local rule (not yet analyzed)" fallback.
+    ai_analyzed: bool,
+    /// Objects in the analyzed scope whose AI result is missing, invalid,
+    /// failed or not started. They stay marked retryable and a local
+    /// Clean tier is demoted to Review so failure never reads as cleanable.
+    pending_ai: HashSet<PathBuf>,
     direct: usize,
     facts: HashMap<usize, Facts>,
     identities: HashMap<PathBuf, crate::identity::Role>,
     parents: HashMap<usize, usize>,
     directory_hints: HashMap<PathBuf, crate::scan::FolderHint>,
     inside: HashMap<usize, scope::Inside>,
+    scope_only: HashSet<usize>,
+    /// Per-row residual bytes attributed to its own advice tier: the
+    /// row's contribution to that tier's total after descendants claim
+    /// theirs. Whole directory size and this contribution differ when
+    /// a folder contains subitems of another category.
+    residuals: Vec<u64>,
+    /// Scope-wide advice totals independent of the active filter/search,
+    /// used by overview so a hidden Files kind facet or query can never
+    /// make a nonzero cleanup category look empty.
+    scope_advice: HashMap<Advice, u64>,
     rollup: rollup::Rollup,
     // Some(empty) means this page has already completed a check with no hits.
     duplicates: Option<HashMap<usize, Duplicate>>,
     indexed_len: usize,
     before_ai: HashMap<usize, (Kind, Advice)>,
+    /// Tier source recorded by the latest `refresh_decisions` merge for
+    /// the rows it touched; untouched rows derive theirs in
+    /// `advice_source` (manual / protected / local).
+    advice_sources: HashMap<usize, AdviceSource>,
     changed_decisions: bool,
     legacy: Labels,
     imported: HashMap<PathBuf, Label>,
@@ -132,6 +208,11 @@ pub struct Page {
     pub status: Status,
     pub visited: u64,
     pub skipped: u64,
+    /// Most Clean/Suggested/Review hints carried by any visible row
+    /// (0..=3), recorded by `project`. The list row height follows it:
+    /// three stacked hints need a taller uniform row, and `uniform_list`
+    /// only tolerates one row height per render.
+    max_hints: u8,
     pub stats: Stats,
     pub offset: f32,
     pub measured: BTreeSet<usize>,
@@ -165,6 +246,17 @@ impl Page {
             }
         }
     }
+    /// Every row carrying collected subtree facts, in entry order. A
+    /// whole-drive page hands these to the browser as the volume's shared
+    /// findings, so a projected subfolder reuses the same scan's deep
+    /// rows instead of collecting its subtree again.
+    pub fn finding_rows(&self) -> Vec<(Entry, Facts)> {
+        self.facts
+            .iter()
+            .filter(|(i, _)| **i < self.entries.len())
+            .map(|(&i, facts)| (self.entries[i].clone(), *facts))
+            .collect()
+    }
     pub fn direct_counts(&self, i: usize) -> Option<(u16, u16)> {
         self.facts.get(&i).map(Facts::direct_counts)
     }
@@ -183,6 +275,15 @@ impl Page {
             return Some(label);
         }
         let entry = &self.entries[i];
+        if !entry.is_dir
+            && !self
+                .imported
+                .get(&entry.path)
+                .is_some_and(|label| label.source == Source::User)
+            && let Some(decision) = self.purposes.get(&entry.path).filter(|_| self.ai_analyzed)
+        {
+            return Some((decision.purpose.as_str(), tr!("AI 识别")));
+        }
         if !entry.is_dir
             && entry
                 .name
@@ -212,6 +313,7 @@ impl Page {
         }
         self.purposes
             .get(&self.entries[i].path)
+            .filter(|_| self.ai_analyzed)
             .map(|d| (d.purpose.as_str(), tr!("AI 识别")))
             .or_else(|| local.map(|r| (r.label(), tr!("本地识别"))))
             .or_else(|| {
@@ -249,14 +351,126 @@ impl Page {
                 matches!(role, crate::identity::Role::Product(_)).then_some(path)
             }))
     }
+    /// True once an explicit AI analysis covering this page published
+    /// complete results. Cold starts and rescans start unanalyzed.
+    pub fn ai_analyzed(&self) -> bool {
+        self.ai_analyzed
+    }
+    pub fn ai_pending(&self, i: usize) -> bool {
+        self.entries
+            .get(i)
+            .is_some_and(|e| self.pending_ai.contains(&e.path))
+    }
+    pub fn ai_pending_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| self.pending_ai.contains(&e.path))
+            .count()
+    }
+    /// The real source of this row's displayed cleanup tier (see
+    /// `AdviceSource`). Rows the merge never touched fall back to their
+    /// plain local state: manual label, hard protection, or local rule.
+    pub fn advice_source(&self, i: usize) -> AdviceSource {
+        let Some(entry) = self.entries.get(i) else {
+            return AdviceSource::Local;
+        };
+        if self
+            .imported
+            .get(&entry.path)
+            .is_some_and(|label| label.source == Source::User)
+        {
+            return AdviceSource::Manual;
+        }
+        if let Some(source) = self.advice_sources.get(&i) {
+            return *source;
+        }
+        if entry.advice == Advice::Protected {
+            AdviceSource::Protected
+        } else {
+            AdviceSource::Local
+        }
+    }
+    /// Display label for `advice_source`; before any analysis publishes,
+    /// a local tier is honestly labelled as not-yet-analyzed rather than
+    /// as a recommendation.
+    pub fn advice_source_label(&self, i: usize) -> &'static str {
+        let source = self.advice_source(i);
+        if source == AdviceSource::Local && !self.ai_analyzed {
+            return tr!("本地规则（尚未分析）");
+        }
+        source.label()
+    }
+    /// Open the advice views for this page's scope. Used when a published
+    /// analysis covers the page but carries no row on it, and by tests
+    /// that simulate an analyzed scope.
+    pub fn mark_ai_analyzed(&mut self) {
+        if !self.ai_analyzed {
+            self.ai_analyzed = true;
+            self.refresh_decisions();
+            self.rebuild();
+        }
+    }
+    /// Drop stored decisions for paths a newer published run left
+    /// pending, so a stale complete result can never revive as fresh
+    /// AI advice for an object that got no decision this time.
+    pub fn forget_decisions(&mut self, paths: &std::collections::HashSet<PathBuf>) {
+        let before = self.purposes.len();
+        self.purposes.retain(|path, _| !paths.contains(path));
+        if paths.contains(&self.path) {
+            self.root_evidence = None;
+        }
+        if self.purposes.len() != before {
+            self.changed_decisions = true;
+        }
+    }
+    /// Record objects the latest published run did not complete
+    /// (failed, invalid, not started, or purpose-only). They remain
+    /// visible in All, marked retryable, never silently cleanable.
+    pub fn set_ai_pending(&mut self, pending: HashSet<PathBuf>) {
+        self.pending_ai = pending;
+        self.refresh_decisions();
+        self.rebuild();
+    }
     /// Project decisions onto actual rows only. A cached page may contain
     /// nested findings while a later page shows the same paths directly.
+    ///
+    /// `publish` marks the page analyzed when at least one complete
+    /// decision lands on its rows. Purpose-only (legacy) decisions are
+    /// labels only and never open the advice views by themselves.
     pub fn apply_recognition(&mut self, decisions: &HashMap<PathBuf, Decision>, keep: &KeepList) {
-        if self.status != Status::Ready || self.sample() || decisions.is_empty() {
+        self.apply_recognition_scoped(decisions, keep, true);
+    }
+    pub fn apply_recognition_scoped(
+        &mut self,
+        decisions: &HashMap<PathBuf, Decision>,
+        keep: &KeepList,
+        publish: bool,
+    ) {
+        if self.status != Status::Ready || self.sample() {
             return;
         }
+        if publish {
+            let root_ok = decisions
+                .get(&self.path)
+                .is_some_and(|d| d.is_complete() && !d.purpose.trim().is_empty())
+                && !keep.covers(&self.path)
+                && !self
+                    .imported
+                    .get(&self.path)
+                    .is_some_and(|label| label.source == Source::User)
+                && !self.identities.get(&self.path).is_some_and(|r| {
+                    r.python_env() || matches!(r, crate::identity::Role::Product(_))
+                })
+                && crate::model::library_guard(&self.path).is_none()
+                && crate::model::classify(&self.path, true, None).1 != Advice::Protected;
+            self.root_evidence = root_ok.then(|| decisions[&self.path].clone());
+        }
+        if decisions.is_empty() {
+            return;
+        }
+        let mut any_complete = false;
         for entry in &self.entries {
-            if !entry.is_dir || !entry.complete {
+            if !entry.complete {
                 continue;
             }
             let Some(decision) = decisions.get(&entry.path) else {
@@ -281,6 +495,10 @@ impl Page {
             self.imported.remove(&entry.path);
             self.purposes.insert(entry.path.clone(), decision.clone());
             self.changed_decisions = true;
+            any_complete |= decision.is_complete();
+        }
+        if publish && any_complete {
+            self.ai_analyzed = true;
         }
         self.finish_batch();
     }
@@ -303,6 +521,7 @@ impl Page {
             return;
         }
         self.imported.remove(&path);
+        self.ai_analyzed |= decision.is_complete();
         self.purposes.insert(path, decision);
         self.changed_decisions = true;
     }
@@ -332,10 +551,21 @@ impl Page {
                 )
             };
         }
+        // Pre-analysis the detail shows the same local basis the tier
+        // came from (structural hints, sibling notes, then the local
+        // rule reason); the shelf label beside it says the tier is a
+        // local rule not yet AI-verified, and the detail pane offers
+        // the optional AI check separately. Hard-protection reasons
+        // come from the same local reason text. AI basis/impact is
+        // reached only through a published decision (`decision()`),
+        // never through this local path.
         if self.mixed_folder(i) {
             return tr!(
                 "内有需要保留的内容，不能整夹删除。请进入文件夹，单独核对可清理或建议整理的项目。"
             );
+        }
+        if self.browse_only(i) {
+            return tr!("此文件夹仅部分子项符合当前筛选，不能整夹清理；请进入后逐项处理。");
         }
         self.duplicate(i)
             .map(|hit| hit.reason.as_str())
@@ -361,6 +591,13 @@ impl Page {
                     "cache" | "caches" | "cache2" | "temp" | "tmp"
                 )
                 || matches!(e.advice, Advice::Protected)
+                // Structural cache evidence already carries its own exact
+                // reason; the generic name-only note would contradict a
+                // Chromium Cache_Data layout or an Electron download cache.
+                || self.facts.get(&i).is_some_and(|f| f.chromium_cache())
+                || e.path.parent().and_then(|p| p.file_name()).is_some_and(|p| {
+                    p.eq_ignore_ascii_case("electron")
+                })
             {
                 continue;
             }
@@ -414,13 +651,19 @@ impl Page {
                 );
             }
         }
-        let mut names = HashMap::new();
-        for (i, e) in self.entries[..self.direct].iter().take(4096).enumerate() {
-            if e.size > 0 && e.complete && e.advice != Advice::Protected {
-                names.insert(e.name.to_lowercase(), i);
+        // Scope-independent: key by (parent, name) over direct and indexed
+        // rows alike, so the same file earns the same hint on every page.
+        let mut names: HashMap<(PathBuf, String), usize> = HashMap::new();
+        for (i, e) in self.entries.iter().take(16_384).enumerate() {
+            if e.size > 0
+                && e.complete
+                && e.advice != Advice::Protected
+                && let Some(parent) = e.path.parent()
+            {
+                names.insert((parent.to_owned(), e.name.to_lowercase()), i);
             }
         }
-        for (name, &i) in &names {
+        for ((parent, name), &i) in &names {
             let e = &self.entries[i];
             if !matches!(e.advice, Advice::Review | Advice::Suggested) {
                 continue;
@@ -432,7 +675,9 @@ impl Page {
                 continue;
             };
             if matches!(ext, "zip" | "7z" | "rar" | "tar")
-                && names.get(stem).is_some_and(|&j| self.entries[j].is_dir)
+                && names
+                    .get(&(parent.clone(), stem.to_owned()))
+                    .is_some_and(|&j| self.entries[j].is_dir)
             {
                 self.hints.insert(
                     i,
@@ -446,7 +691,7 @@ impl Page {
                 stem.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
                 && !base.is_empty()
                 && suffix.parse::<u32>().is_ok_and(|n| n > 0)
-                && let Some(&j) = names.get(&format!("{base}.{ext}"))
+                && let Some(&j) = names.get(&(parent.clone(), format!("{base}.{ext}")))
                 && !self.entries[j].is_dir
                 && self.entries[j].size == e.size
             {
@@ -462,16 +707,25 @@ impl Page {
         // File name heuristics above have an independent budget. They must not
         // hide a growing directory merely because the drive has many files.
         self.growth.clear();
-        for (i, entry) in self.entries[..self.direct].iter().enumerate() {
+        // Hints are path-keyed evidence: apply them to indexed rows too, or
+        // the same folder is Review on the drive page and Suggested on its
+        // parent page. Project/source folders keep their project tier at
+        // every scope (evidence-insufficient stays strict): a dependency
+        // or growth hint never promotes a project folder.
+        for (i, entry) in self.entries.iter().enumerate() {
             if !entry.is_dir || !entry.complete {
                 continue;
             }
+            let project = self
+                .facts
+                .get(&i)
+                .is_some_and(|f| f.project() || f.has_sources());
             let review = matches!(entry.advice, Advice::Suggested | Advice::Review);
             if let Some(&old) = self.previous.get(&entry.path) {
                 let diff = entry.size.saturating_sub(old);
                 if diff >= 2 * 1024 * 1024 * 1024 {
                     self.growth.push((i, diff));
-                    if review {
+                    if review && !project {
                         let text = tr!(
                             "比上次扫描大了 {}，请检查最近新增的内容。",
                             model::bytes(diff)
@@ -486,7 +740,10 @@ impl Page {
                     }
                 }
             }
-            if review && let Some(hint) = self.directory_hints.get(&entry.path) {
+            if review
+                && !project
+                && let Some(hint) = self.directory_hints.get(&entry.path)
+            {
                 let text = hint.text();
                 self.hints
                     .entry(i)
@@ -500,6 +757,13 @@ impl Page {
         self.growth
             .sort_unstable_by_key(|&(i, diff)| (std::cmp::Reverse(diff), i));
         for &i in self.hints.keys() {
+            if self
+                .facts
+                .get(&i)
+                .is_some_and(|f| f.project() || f.has_sources())
+            {
+                continue;
+            }
             let e = &mut self.entries[i];
             if e.complete && e.advice == Advice::Review {
                 e.advice = Advice::Suggested;
@@ -553,7 +817,7 @@ impl Page {
         self.rebuild();
     }
     pub fn for_history(self) -> Self {
-        if self.status == Status::Ready {
+        if matches!(self.status, Status::Ready | Status::Unscanned) {
             return self;
         }
         Self {
@@ -576,6 +840,9 @@ impl Page {
         self.clear_shared();
         self.clear_duplicates();
         self.purposes.retain(|path, _| !keep.covers(path));
+        if keep.covers(&self.path) {
+            self.root_evidence = None;
+        }
         if self.sample() {
             return;
         }
@@ -630,6 +897,9 @@ impl Page {
                 // Rebuild clears generated rows, keeping restored expansion paths.
                 self.rollup = Default::default();
                 self.purposes.clear();
+                self.root_evidence = None;
+                self.ai_analyzed = false;
+                self.pending_ai.clear();
                 self.imported.clear();
                 self.legacy = Labels::default();
                 self.growth.clear();
@@ -675,6 +945,9 @@ impl Page {
                 self.visited = n;
                 self.skipped = skipped;
             }
+            // Determinate stage progress is a launch-window concern; the
+            // page itself only tracks visited/skipped above.
+            Update::Work(..) => (),
             Update::Stats(stats) => self.stats = *stats,
             Update::Indexed(_) => (),
             Update::CapacityReady => self.status = Status::Analyzing,
@@ -748,6 +1021,8 @@ mod tests {
             advice: Advice::Review,
         }]));
         page.apply(Update::Done);
+        // Simulated published scope: AI purposes are visible only here.
+        page.mark_ai_analyzed();
         let keep = KeepList::default();
         let mut basket = crate::basket::Basket::default();
         basket.toggle(&page.entries[0], &keep);
@@ -819,6 +1094,7 @@ mod tests {
         page.apply_recognition(&updates, &keep);
         assert_eq!(page.purpose_counts(), (0, 0));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
         page.entries[1].complete = false;
         page.entries[2].advice = Advice::Protected;
         page.imported.insert(
@@ -908,9 +1184,11 @@ mod tests {
         })
         .collect();
         page.previous.insert(root.join("workspace"), 1 << 30);
-        page.filter = Filter::Advice(Advice::Suggested);
         page.apply(Update::Listed(entries));
         page.apply(Update::Done);
+        page.mark_ai_analyzed();
+        page.filter = Filter::Advice(Advice::Suggested);
+        page.rebuild();
         assert!(page.explanation(1).contains("疑似"));
         assert!(!page.hints.contains_key(&2));
         assert!(page.explanation(3).contains("解压"));
@@ -976,6 +1254,7 @@ mod tests {
             advice: Some(Advice::Clean),
             reason: "缓存".into(),
             risk: "无".into(),
+            ..Default::default()
         };
         page.apply_recognition(&[(path.clone(), decision)].into(), &KeepList::default());
         assert_eq!(page.entries[0].advice, Advice::Protected);

@@ -1,9 +1,20 @@
+mod splash;
+
 use super::*;
+use dashao_huo::startup::{Event as StartupEvent, scan_all};
 use dashao_huo::tr;
 use std::path::Path;
+use std::rc::Rc;
 
-pub(super) fn open(cx: &mut App) {
-    let initial = size(px(1040.), px(640.));
+fn main_options(cx: &App) -> (WindowOptions, f32) {
+    let mut initial = size(px(1360.), px(820.));
+    if let Some(display) = cx.primary_display() {
+        let avail = display.visible_bounds().size;
+        initial = initial.min(&size(
+            (avail.width - px(84.)).max(px(960.)),
+            (avail.height - px(74.)).max(px(620.)),
+        ));
+    }
     let mut opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
         window_min_size: Some(size(px(800.), px(500.))),
@@ -15,10 +26,128 @@ pub(super) fn open(cx: &mut App) {
         ..Default::default()
     };
     let width = placement::restore(&mut opts, cx);
-    gpui_kit::open_window(opts, cx, move |window, cx| {
-        cx.new(|cx| Browser::new(window, cx, width))
-    })
-    .detach_and_log_err(cx);
+    // Never start fullscreen/maximized on launch: always open as a crisp centered/restored window.
+    if let Some(WindowBounds::Maximized(normal) | WindowBounds::Fullscreen(normal)) =
+        opts.window_bounds
+    {
+        opts.window_bounds = Some(WindowBounds::Windowed(normal));
+    }
+    (opts, width)
+}
+
+pub(super) fn open(cx: &mut App) {
+    let targets = Targets::discover();
+    if targets.first.as_os_str().is_empty() {
+        splash::open_sample(cx, targets);
+    } else {
+        splash::open_with_scan(cx, targets);
+    }
+}
+
+/// Scan results handed from the launch window to the workspace: ready
+/// pages in scan order, their resident indexes and shared findings,
+/// the loaded whitelist and the per-drive launch report.
+#[derive(Default)]
+pub(super) struct Prepared {
+    pub(super) drives: Vec<PathBuf>,
+    pub(super) first: PathBuf,
+    pub(super) automatic: bool,
+    pub(super) pages: VecDeque<Page>,
+    pub(super) indexes: scan::IndexCache,
+    pub(super) findings: HashMap<PathBuf, scan::FindingRows>,
+    pub(super) keep: Arc<KeepList>,
+    pub(super) keep_error: Option<String>,
+    pub(super) report: Vec<(String, String)>,
+    /// Roots never started before the workspace expanded. The browser's
+    /// startup queue scans them in the background, in order.
+    pub(super) pending: VecDeque<PathBuf>,
+    pub(super) cancelled: bool,
+    pub(super) user_stopped: bool,
+}
+
+enum LaunchMessage {
+    Keep(Result<KeepList, String>),
+    Scan(StartupEvent),
+}
+
+/// Determinate stage of the current drive. The bar only ever fills
+/// within a stage: listing has no known total, MFT reports real
+/// records read against the stream's record count, and measuring /
+/// snapshot reuse report completed root branches against the branch
+/// count known from the root listing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Listing,
+    Mft,
+    Branches,
+}
+
+#[derive(Default)]
+struct DriveProgress {
+    stage: Stage,
+    mft_done: u64,
+    mft_total: u64,
+    branches_done: u64,
+    branches_total: u64,
+    shown_stage: Option<Stage>,
+    shown: f32,
+}
+
+fn stage_fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.
+    } else {
+        (done as f32 / total as f32).clamp(0., 1.)
+    }
+}
+
+impl DriveProgress {
+    fn started(&mut self) {
+        *self = Self::default();
+    }
+    fn mft(&mut self, done: u64, total: u64) {
+        self.stage = Stage::Mft;
+        self.mft_done = done;
+        self.mft_total = total;
+    }
+    fn branches(&mut self, total: u64) {
+        self.stage = Stage::Branches;
+        self.branches_total = total;
+        self.branches_done = 0;
+    }
+    fn branch_done(&mut self) {
+        self.stage = Stage::Branches;
+        self.branches_done = self.branches_done.saturating_add(1);
+        if self.branches_total > 0 {
+            self.branches_done = self.branches_done.min(self.branches_total);
+        }
+    }
+    fn complete(&mut self) {
+        self.stage = Stage::Branches;
+        if self.branches_total > 0 {
+            self.branches_done = self.branches_total;
+        }
+    }
+    /// Monotonic within the current stage even if an engine count were
+    /// to repeat; a stage switch (e.g. MFT falling back to directory
+    /// measuring) starts its own labeled scale instead of jumping back
+    /// silently.
+    fn fraction(&mut self) -> f32 {
+        let (done, total) = match self.stage {
+            Stage::Listing => (0, 0),
+            Stage::Mft => (self.mft_done, self.mft_total),
+            Stage::Branches => (self.branches_done, self.branches_total),
+        };
+        let frac = stage_fraction(done, total);
+        if self.shown_stage == Some(self.stage) {
+            self.shown = self.shown.max(frac);
+        } else {
+            self.shown_stage = Some(self.stage);
+            self.shown = frac;
+        }
+        self.shown
+    }
 }
 
 pub(super) fn name(root: &Path) -> String {
@@ -159,9 +288,43 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ordering, Path, PathBuf, Scans};
+    use super::{DriveProgress, Ordering, Path, PathBuf, Scans, Stage, stage_fraction};
 
-    #[test]
+    #[core::prelude::v1::test]
+    fn progress_is_monotonic_within_each_labeled_stage() {
+        assert_eq!(stage_fraction(0, 0), 0.);
+        assert_eq!(stage_fraction(1, 4), 0.25);
+        assert_eq!(stage_fraction(9, 4), 1.);
+        let mut p = DriveProgress::default();
+        assert_eq!(p.stage, Stage::Listing);
+        assert_eq!(p.fraction(), 0.);
+        // Listed arrives before MFT traffic; MFT then owns the bar.
+        p.branches(21);
+        p.mft(50, 200);
+        assert_eq!(p.stage, Stage::Mft);
+        assert_eq!(p.fraction(), 0.25);
+        p.mft(40, 200); // a repeated/lower engine count never moves back
+        assert_eq!(p.fraction(), 0.25);
+        p.mft(200, 200);
+        assert_eq!(p.fraction(), 1.);
+        // Directory fallback / snapshot reuse: real branch units.
+        p.branch_done();
+        assert_eq!(p.stage, Stage::Branches);
+        assert!((p.fraction() - 1. / 21.).abs() < f32::EPSILON);
+        for _ in 0..30 {
+            p.branch_done();
+        }
+        assert_eq!(p.branches_done, 21);
+        assert_eq!(p.fraction(), 1.);
+        p.started();
+        assert_eq!(p.stage, Stage::Listing);
+        assert_eq!(p.fraction(), 0.);
+        p.branches(0);
+        p.complete();
+        assert_eq!(p.fraction(), 0.);
+    }
+
+    #[core::prelude::v1::test]
     fn switching_to_a_queued_drive_promotes_only_that_drive() {
         let mut scans = Scans::default();
         let [a, b, c] = ["first", "second", "third"].map(PathBuf::from);
@@ -179,7 +342,7 @@ mod tests {
         assert_eq!(scans.next(), None);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn closing_or_rescanning_invalidates_only_the_old_generation() {
         let mut scans = Scans::default();
         let disk = Path::new("first");

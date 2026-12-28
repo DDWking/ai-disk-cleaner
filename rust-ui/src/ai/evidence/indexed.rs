@@ -3,6 +3,7 @@
 use super::{Advice, DIR_LIMIT, Entry, KeepList, Privacy, Value, eligible, json, sample, scan};
 use crate::{
     ai::Scope,
+    identity::Role,
     index::{Index, Total, timestamp},
     insight::{self, Facts},
     model::Kind,
@@ -21,7 +22,7 @@ const COLLECTION_DEPTH: u8 = 6;
 const MAX_CARD_VISITS: usize = 5_000;
 
 // Only fixed environment hints are sent, never the path or an arbitrary ancestor name.
-fn context(scope: &Scope, path: &Path) -> Option<&'static str> {
+pub(super) fn context(scope: &Scope, path: &Path) -> Option<&'static str> {
     // Structural virtual environments are identified from the indexed
     // pyvenv.cfg marker rather than a folder name.
     if let Some(index) = scope.index.as_deref() {
@@ -260,7 +261,7 @@ fn component(name: &str) -> bool {
     ) || name.ends_with("_data")
 }
 
-fn permitted(scope: &Scope, path: &Path) -> bool {
+pub(super) fn permitted(scope: &Scope, path: &Path) -> bool {
     path.strip_prefix(&scope.root).is_ok_and(|rest| {
         !rest.as_os_str().is_empty()
             && rest
@@ -279,6 +280,43 @@ fn permitted(scope: &Scope, path: &Path) -> bool {
         .ancestors()
         .filter_map(Path::file_name)
         .any(|p| private(&p.to_string_lossy().to_ascii_lowercase()))
+}
+
+fn file_entry(path: PathBuf, meta: &fs::Metadata) -> Entry {
+    let mut row = Entry {
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path,
+        is_dir: false,
+        size: meta.len(),
+        complete: true,
+        modified: meta.modified().ok(),
+        kind: Kind::Other,
+        advice: Advice::Review,
+    };
+    (row.kind, row.advice, _) = crate::model::analyze(&row);
+    row
+}
+
+fn download_like(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("download")
+        || lower.ends_with("下载")
+        || matches!(
+            lower.as_str(),
+            "installers"
+                | "packages"
+                | "archives"
+                | "安装包"
+                | "压缩包"
+                | "下载归档"
+                | "下载与安装包"
+                | "迅雷下载"
+                | "下载目录"
+                | "下载文件"
+        )
 }
 
 fn directory(path: PathBuf, total: Total) -> Entry {
@@ -300,17 +338,61 @@ fn directory(path: PathBuf, total: Total) -> Entry {
     row
 }
 
+const MAX_FILE_CANDIDATES: usize = 64;
+const MAX_FILE_ENTRIES_PER_DIR: usize = 512;
+
 struct Walk<'a> {
     scope: &'a Scope,
     keep: &'a KeepList,
     stop: &'a AtomicBool,
     index: &'a Index,
     found: Vec<Entry>,
+    files: BTreeMap<(Reverse<u64>, PathBuf), Entry>,
 }
 
 impl Walk<'_> {
+    fn collect_files(&mut self, parent: &Path) {
+        if self.stop.load(Ordering::Relaxed) || self.files.len() >= MAX_FILE_CANDIDATES {
+            return;
+        }
+        let Ok(read) = fs::read_dir(parent) else {
+            return;
+        };
+        for (count, child) in read.flatten().enumerate() {
+            if count >= MAX_FILE_ENTRIES_PER_DIR || self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let path = child.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || scan::is_link(&meta) || meta.len() < super::MIN_FILE_SIZE {
+                continue;
+            }
+            if !permitted(self.scope, &path)
+                || self.keep.covers(&path)
+                || super::file_marker(&path).is_none()
+            {
+                continue;
+            }
+            let item = file_entry(path.clone(), &meta);
+            if !eligible(&item, self.keep) {
+                continue;
+            }
+            self.files.insert((Reverse(item.size), path), item);
+            if self.files.len() > MAX_FILE_CANDIDATES {
+                self.files.pop_last();
+            }
+        }
+    }
+
     fn visit(&mut self, parent: &Path, depth: u8, inside_app: bool, extended: bool) {
         let index = self.index;
+        if parent == self.scope.root.as_path()
+            || download_like(parent.file_name().and_then(|s| s.to_str()).unwrap_or(""))
+        {
+            self.collect_files(parent);
+        }
         for (name, total) in index.children_of(parent) {
             if self.stop.load(Ordering::Relaxed) {
                 return;
@@ -361,11 +443,20 @@ impl Walk<'_> {
                     group,
                 );
             }
-            if !app_part
-                && eligible(&item, self.keep)
-                && !crate::identity::primary(&item, total.facts, index)
-                    .is_some_and(|r| r.specific())
-            {
+            // Folders locked only by high-risk content markers may still be
+            // labelled by purpose; the label cannot change their tier.
+            let labelled = item.advice == Advice::Protected
+                && total.facts.labelled_protection()
+                && super::model::analyze(&item).1 != Advice::Protected;
+            // Recognized product/dependency identities stay out of the AI
+            // walk, but local regenerable cache identities (GPU/code/shader
+            // caches) are ordinary Clean candidates and must still be
+            // analyzed and guided like any other folder.
+            let skip_identity =
+                crate::identity::primary(&item, total.facts, index).is_some_and(|r| {
+                    r.specific() && !matches!(r, Role::Gpu | Role::Code | Role::Shader)
+                });
+            if !app_part && (eligible(&item, self.keep) || labelled) && !skip_identity {
                 self.found.push(item);
             }
         }
@@ -389,9 +480,11 @@ pub(in crate::ai) fn candidates(scope: &Scope, keep: &KeepList, stop: &AtomicBoo
         stop,
         index,
         found: Vec::new(),
+        files: BTreeMap::new(),
     };
     walk.visit(&scope.root, 1, false, false);
     let mut found = walk.found;
+    found.extend(walk.files.into_values());
     // Give small, unresolved folders at the drive root a bounded opportunity.
     let mut small = BTreeMap::new();
     for (name, total) in index.children_of(&scope.root) {
@@ -425,6 +518,9 @@ pub(in crate::ai) fn candidates(scope: &Scope, keep: &KeepList, stop: &AtomicBoo
         use crate::identity::{self, Role, product::Resolver};
         let mut products = Resolver::new(stop);
         found.retain(|item| {
+            if !item.is_dir {
+                return true;
+            }
             let Some(total) = index.get(&item.path) else {
                 return false;
             };
@@ -447,6 +543,9 @@ pub(in crate::ai) fn unexplored(
     keep: &KeepList,
     stop: &AtomicBool,
 ) -> Vec<Entry> {
+    if !item.is_dir {
+        return Vec::new();
+    }
     let Some(index) = scope.index.as_deref() else {
         return Vec::new();
     };
@@ -551,7 +650,9 @@ impl Card<'_> {
             let Some(safe) = self.privacy.name(&path) else {
                 continue;
             };
-            if directory(path.clone(), total).advice == Advice::Protected {
+            if directory(path.clone(), total).advice == Advice::Protected
+                && !total.facts.labelled_protection()
+            {
                 continue;
             }
             top.insert((Reverse(total.bytes), path), (safe, total.facts));
@@ -598,12 +699,27 @@ fn indexed_sample_inner(
 ) -> Option<Value> {
     if stop.load(Ordering::Relaxed)
         || !permitted(scope, &item.path)
-        || !item.is_dir
         || !item.complete
         || item.path.file_name().is_none()
         || keep.covers(&item.path)
-        || (!allow_protected && !eligible(item, keep))
     {
+        return None;
+    }
+    if !item.is_dir {
+        return if deep {
+            None
+        } else {
+            super::file_sample(scope, item, keep, privacy, stop, allow_protected)
+        };
+    }
+    let labelled = !allow_protected
+        && scope
+            .index
+            .as_deref()
+            .and_then(|index| index.get(&item.path))
+            .is_some_and(|total| total.facts.labelled_protection())
+        && super::model::analyze(item).1 != Advice::Protected;
+    if !allow_protected && !eligible(item, keep) && !labelled {
         return None;
     }
     let Some((index, total)) = scope
@@ -626,10 +742,20 @@ fn indexed_sample_inner(
         {
             card["owner"] = owner.into();
         }
+        // On-demand ZIP evidence: only for this authorized candidate with
+        // an explicit same-stem sibling ZIP (background AI path only).
+        if !card.as_object()?.is_empty()
+            && let Some(zip) = crate::archive_evidence::same_stem_zip_for_dir(&item.path)
+            && !keep.covers(&zip)
+        {
+            crate::archive_evidence::attach_pair(&mut card, &zip, &item.path, stop);
+        }
         return Some(card);
     };
     if total.skipped != 0
-        || (!allow_protected && insight::classify(item, &total.facts).1 == Advice::Protected)
+        || (!allow_protected
+            && insight::classify(item, &total.facts).1 == Advice::Protected
+            && !total.facts.labelled_protection())
         || !item
             .path
             .ancestors()
@@ -712,6 +838,14 @@ fn indexed_sample_inner(
         && let Some(owner) = owner_hint(privacy, &item.path)
     {
         answer["owner"] = owner.into();
+    }
+    // On-demand ZIP evidence: only for this authorized candidate with an
+    // explicit same-stem sibling ZIP (background AI path only).
+    if !answer.as_object()?.is_empty()
+        && let Some(zip) = crate::archive_evidence::same_stem_zip_for_dir(&item.path)
+        && !keep.covers(&zip)
+    {
+        crate::archive_evidence::attach_pair(&mut answer, &zip, &item.path, stop);
     }
     (!stop.load(Ordering::Relaxed) && !answer.as_object()?.is_empty()).then_some(answer)
 }
@@ -882,5 +1016,85 @@ mod tests {
             assert!(!format!("{basic}{extra}").contains(term), "{term}");
         }
         assert!(card(false).is_none());
+    }
+
+    #[test]
+    fn file_candidates_are_independent_redacted_and_keep_scope_isolation() {
+        let base = std::env::temp_dir().join(format!("file-candidate-{}", std::process::id()));
+        let root = base.join("downloads");
+        fs::create_dir_all(&root).unwrap();
+        let sparse = |name: &str, size: u64| {
+            let path = root.join(name);
+            let file = fs::File::create(&path).unwrap();
+            file.set_len(size).unwrap();
+            path
+        };
+        let mib = 1024 * 1024;
+        let installer = sparse("old-setup.msi", mib + 7);
+        let archive = sparse("patch.zip", mib + 3);
+        let secret = sparse("token_secret_1234567890.zip", mib + 5);
+        let protected = sparse("runtime.exe", mib + 9);
+        let tiny = sparse("tiny.zip", 512);
+        let index = Index::new(&root);
+        let scope = Scope {
+            root: root.clone(),
+            index: Some(Arc::new(index)),
+            excluded: Vec::new(),
+        };
+        let keep = KeepList::default();
+        let stop = AtomicBool::new(false);
+        let items = candidates(&scope, &keep, &stop);
+        let names: BTreeSet<_> = items.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains("old-setup.msi"), "{names:?}");
+        assert!(names.contains("patch.zip"), "{names:?}");
+        assert!(!names.contains("runtime.exe"), "protected exe leaked");
+        assert!(!names.contains("tiny.zip"), "below floor leaked");
+        assert!(items.iter().all(|e| !e.is_dir));
+        let privacy = Privacy::new("");
+        let card = |path: &Path| {
+            let item = items.iter().find(|e| e.path == path).unwrap();
+            indexed_sample(&scope, item, &keep, &privacy, &stop, false)
+        };
+        let root_text = root.to_string_lossy().into_owned();
+        for path in [&installer, &archive] {
+            let value = card(path).expect("file card");
+            let text = value.to_string();
+            assert_eq!(value["kind"], json!("file"));
+            assert!(matches!(
+                value["type"].as_str(),
+                Some("installer" | "archive")
+            ));
+            assert!(value["name"].as_str().is_some());
+            for forbidden in [
+                root_text.as_str(),
+                "1048579",
+                "1048583",
+                "secret",
+                "runtime.exe",
+                "sample.bin",
+            ] {
+                assert!(!text.contains(forbidden), "{forbidden} leaked in {text}");
+            }
+        }
+        let sensitive = items.iter().find(|e| e.path == secret).expect("candidate");
+        assert!(indexed_sample(&scope, sensitive, &keep, &privacy, &stop, false).is_none());
+        // Deep file sampling is not a second request: it returns no card so
+        // an independent file candidate is finalized after its first answer.
+        let item = items.iter().find(|e| e.path == archive).unwrap();
+        assert!(indexed_sample(&scope, item, &keep, &privacy, &stop, true).is_none());
+        // The same file path outside the declared scope is rejected even if
+        // the file still exists on disk.
+        let other_root = base.join("other");
+        fs::create_dir(&other_root).unwrap();
+        let other = Scope {
+            root: other_root,
+            index: None,
+            excluded: Vec::new(),
+        };
+        assert!(indexed_sample(&other, item, &keep, &privacy, &stop, false).is_none());
+        for path in [protected, tiny, secret, archive, installer] {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

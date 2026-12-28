@@ -196,6 +196,52 @@ fn descend(path: &Path, total: Total) -> bool {
         })
 }
 
+/// Direct projection for an already-indexed folder: one fact row per
+/// direct folder from the shared index (or from the fresh measurement of
+/// a direct folder the index did not cover), plus the deep findings from
+/// the same scan snapshot that fall under `scope`. Unlike `collect`, this
+/// never traverses the subtree below the direct folders and never probes
+/// winners on disk — a row whose folder vanished since the scan simply
+/// fails its own direct listing when entered, and preflight rechecks
+/// every action regardless of these rows.
+pub(super) fn projected(
+    scope: &Path,
+    folders: &[Folder],
+    index: &Index,
+    fresh: &Index,
+    findings: &[Row],
+    stop: &AtomicBool,
+) -> (Vec<Row>, Vec<(PathBuf, crate::identity::Role)>) {
+    let mut rows = Vec::with_capacity(folders.len());
+    let mut roles = Vec::new();
+    for (_, folder, modified) in folders {
+        if stop.load(Ordering::Relaxed) {
+            return (Vec::new(), Vec::new());
+        }
+        let Some((total, source)) = fresh
+            .get(folder)
+            .map(|t| (t, fresh))
+            .or_else(|| index.get(folder).map(|t| (t, index)))
+        else {
+            continue;
+        };
+        let direct = row(folder.clone(), total, *modified, Some(source));
+        if let Some(role) = crate::identity::detect(&direct.0, direct.1, source) {
+            roles.push((direct.0.path.clone(), role));
+        }
+        rows.push(direct);
+    }
+    for (entry, facts) in findings {
+        if stop.load(Ordering::Relaxed) {
+            return (Vec::new(), Vec::new());
+        }
+        if entry.path != scope && entry.path.starts_with(scope) {
+            rows.push((entry.clone(), *facts));
+        }
+    }
+    (rows, roles)
+}
+
 pub(super) fn collect(
     folders: Vec<Folder>,
     fresh: &Index,
@@ -471,9 +517,22 @@ mod tests {
             if reused {
                 assert_eq!(visited, count as u64);
             }
+            page.mark_ai_analyzed();
             page.filter = Filter::Advice(Advice::Clean);
             page.rebuild();
+            // Flattened: both the drive page and the deep page list the
+            // 270 outermost GPUCache objects directly (owned by their
+            // nearest Clean ancestor, never double-counted); totals stay
+            // exact at both levels and the leaves are found via search.
             assert_eq!(page.visible.len(), count);
+            assert!(page.visible.iter().all(|&i| !page.browse_only(i)));
+            if !reused {
+                assert!(
+                    page.visible
+                        .iter()
+                        .all(|&i| page.relative_parent(i).is_some())
+                );
+            }
             assert_eq!(page.totals[&page.filter], 3 * count as u64);
             assert_eq!(page.totals[&Filter::All], 3 * count as u64);
             page.query = "Code Cache".into();

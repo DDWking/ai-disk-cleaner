@@ -62,7 +62,7 @@
   "Node.js 工程与依赖": "Node.js project and dependencies",
   "前后端开发工程": "Frontend and backend project",
   "应用与系统": "Apps & system",
-  "缓存与临时": "Cache & temp",
+  "缓存与临时": "Cache",
   "本地识别": "Local identification",
   "QClaw 桌面助手": "QClaw desktop assistant",
   "DSH Desktop 桌面客户端": "DSH Desktop client",
@@ -279,7 +279,6 @@
   " · 失败 {} 项": " · {} failed",
   " · {} 项未开始": " · {} not started",
   " · 补查子项 新请求 {} · 失败 {}": " · refined children: {} new requests · {} failed",
-  "唯一候选 {} · 已识别 {}（缓存复用 {}）· 失败 {} · 未开始 {}": "Unique candidates {} · identified {} ({} cached) · failed {} · not started {}",
   "。{}": "{}",
   " · 补查子项 成功 {} · 失败 {}": " · refined children: {} succeeded · {} failed"
 }

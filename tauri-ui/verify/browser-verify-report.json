@@ -1,0 +1,78 @@
+{
+  "baseUrl": "http://127.0.0.1:58144",
+  "assertions": [
+    {
+      "name": "开场 Logo 扫圈渲染",
+      "ok": true,
+      "detail": "t=1.2"
+    },
+    {
+      "name": "首页静止帧渲染 + 普通浏览器静默降级",
+      "ok": true,
+      "detail": "center={\"A\":\"当前文件夹\",\"B\":\"762\",\"U\":\"GB\",\"C\":\"C: 系统盘 · 5 类\",\"D\":\"\",\"alpha\":1} bubble=unconfigured"
+    },
+    {
+      "name": "与 demo 原版 scene.js 五时刻逐像素 diff = 0（CPU 软件栅格）",
+      "ok": true,
+      "detail": "[{\"t\":1.2,\"diffPixels\":0},{\"t\":3.51,\"diffPixels\":0},{\"t\":5.6,\"diffPixels\":0},{\"t\":8.9,\"diffPixels\":0},{\"t\":25.91,\"diffPixels\":0}]"
+    }
+  ],
+  "pixelDiff": [
+    {
+      "t": 1.2,
+      "diffPixels": 0,
+      "maxDelta": 0,
+      "controlDiffPixels": 0,
+      "controlMaxDelta": 0
+    },
+    {
+      "t": 3.51,
+      "diffPixels": 0,
+      "maxDelta": 0,
+      "controlDiffPixels": 0,
+      "controlMaxDelta": 0
+    },
+    {
+      "t": 5.6,
+      "diffPixels": 0,
+      "maxDelta": 0,
+      "controlDiffPixels": 0,
+      "controlMaxDelta": 0
+    },
+    {
+      "t": 8.9,
+      "diffPixels": 0,
+      "maxDelta": 0,
+      "controlDiffPixels": 0,
+      "controlMaxDelta": 0
+    },
+    {
+      "t": 25.91,
+      "diffPixels": 0,
+      "maxDelta": 0,
+      "controlDiffPixels": 0,
+      "controlMaxDelta": 0
+    }
+  ],
+  "interactiveChain": [
+    {
+      "step": "go -> config",
+      "stage": "config",
+      "ai": {
+        "model": "deepseek-chat",
+        "keyLen": 0,
+        "test": "未测试",
+        "progress": 0
+      }
+    }
+  ],
+  "realDriveBridge": null,
+  "screenshots": [
+    "D:\\ssssswiztree\\tauri-ui\\verify\\01-splash-1.2s.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\02-home-static-3.51s.png"
+  ],
+  "ok": false,
+  "error": "Error: ASSERT FAILED: keyLen should be 4 got 0\n    at assert (file:///D:/ssssswiztree/tauri-ui/verify/verify-browser.mjs:164:20)\n    at file:///D:/ssssswiztree/tauri-ui/verify/verify-browser.mjs:294:3",
+  "exceptions": [],
+  "consoleErrors": []
+}

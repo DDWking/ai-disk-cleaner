@@ -958,6 +958,16 @@ fn evaluate_inner(
             tr!("磁盘根目录、系统组件或应用数据目录，不能整体清理。"),
         );
     }
+    // Database bodies/sidecars and virtual-disk files are hard-protected at
+    // every path, not only under AppData-style segments: they hold user or
+    // library state, and the scan, basket and preflight all share this rule.
+    // A merely same-named directory is handled by the facts rules instead.
+    if !dir && super::database_file_name(name) {
+        return (Kind::Apps, Advice::Protected, super::database_reason());
+    }
+    if !dir && super::virtual_disk_file_name(name) {
+        return (Kind::Dev, Advice::Protected, super::virtual_disk_reason());
+    }
     if dir
         && matches!(
             name,
@@ -1140,8 +1150,13 @@ fn evaluate_inner(
             kind
         };
         let result = match name {
-            "gpucache" | "code cache" | "shadercache" | "dawncache" | "crashpad"
-            | "startupcache" => (
+            "startupcache" => (
+                Advice::Clean,
+                tr!(
+                    "浏览器启动缓存：保存浏览器启动时扫描和编译的组件信息。关闭浏览器后可清理，下次启动会重新生成；频繁清理可能让启动稍慢。"
+                ),
+            ),
+            "gpucache" | "code cache" | "shadercache" | "dawncache" | "crashpad" => (
                 Advice::Clean,
                 tr!("常见的程序缓存或崩溃记录。请确认所属程序已退出，且没有要保留的诊断信息。"),
             ),
@@ -1205,29 +1220,10 @@ fn evaluate_inner(
     if matches!(ext, "exe" | "dll" | "sys") {
         return super::component();
     }
-    if matches!(ext, "db" | "sqlite" | "sqlite3" | "mdb" | "accdb") {
-        if has_segment(
-            &path,
-            &[
-                "appdata",
-                "programdata",
-                "database",
-                "databases",
-                "storage",
-                "knowledgebase",
-            ],
-        ) {
-            return (
-                Kind::Apps,
-                Advice::Protected,
-                tr!("应用或知识库数据库，删除可能丢失用户数据。请通过所属软件备份或管理。"),
-            );
-        }
-        return (
-            Kind::Apps,
-            Advice::Review,
-            tr!("可能是应用或项目数据库，请先核对备份和所属程序。"),
-        );
+    // Unreachable behind the early hard gate above; kept aligned so a
+    // reorder can never downgrade a database body to a selectable tier.
+    if super::database_file_name(name) {
+        return (Kind::Apps, Advice::Protected, super::database_reason());
     }
     if matches!(ext, "sav" | "save" | "srm" | "dsv" | "sl2") {
         if path.contains("存档")
@@ -1261,10 +1257,9 @@ fn evaluate_inner(
             Advice::Review,
             tr!("本地模型权重，删除后可能需要重新下载或训练。"),
         ),
-        "vhdx" | "vhd" | "vmdk" | "vdi" | "qcow2" | "vmx" | "vmsd" | "vmsn" => (
-            Advice::Review,
-            tr!("虚拟磁盘可能包含完整系统和个人文件，请先核对备份。"),
-        ),
+        "vhdx" | "vhd" | "vmdk" | "vdi" | "qcow2" | "vmx" | "vmsd" | "vmsn" => {
+            (Advice::Protected, super::virtual_disk_reason())
+        }
         _ if ext == "img"
             && has_segment(&path, &["system-images", "sdk", "android", "emulator"]) =>
         {
@@ -1325,7 +1320,7 @@ fn evaluate_inner(
 mod tests {
     use super::*;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn game_saves_and_virtual_disks_override_nested_cache_patterns() {
         for path in [
             r"D:\Steam\userdata\123\npm-cache",
@@ -1353,7 +1348,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn old_sources_media_and_game_assets_are_not_disposable_packages() {
         for (path, kind, advice) in [
             (r"D:\Photos\IMG.NEF", Kind::Media, Advice::Review),
@@ -1377,7 +1372,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn installers_are_distinct_from_driver_caches_and_project_dependencies() {
         for (path, kind, advice) in [
             (
@@ -1406,7 +1401,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn signatures_require_whole_components_and_separate_work_from_cache() {
         for (path, expected) in [
             (r"D:\npm-cache", Advice::Clean),
@@ -1432,7 +1427,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn incomplete_or_zero_byte_cache_cannot_be_recommended() {
         for measurement in [(0, true), (MIB, false)] {
             let source = Some(measurement);
@@ -1457,7 +1452,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn loose_logs_and_recovery_copies_do_not_inherit_folder_or_generic_age_advice() {
         let old = Some(SystemTime::UNIX_EPOCH);
         for name in [
@@ -1488,7 +1483,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn installed_plugins_override_cache_but_not_lookalikes() {
         for name in [
             r"D:\.CODEX\plugins\cache\openai-api-curated",
@@ -1523,7 +1518,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn recent_downloads_do_not_inherit_cache_advice() {
         for ext in [
             "crdownload",
@@ -1541,7 +1536,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn staging_and_electron_caches_do_not_read_as_generic_green() {
         let staged = evaluate(
             Path::new(r"D:\mh\updates\abc\npm-cache"),
@@ -1598,7 +1593,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn file_review_thresholds_need_both_age_and_size() {
         for (name, days, mb) in [
             ("video.mkv", 180, 1024),

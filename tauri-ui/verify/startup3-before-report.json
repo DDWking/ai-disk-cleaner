@@ -1,0 +1,392 @@
+{
+  "phase": "before",
+  "source": "Headless Chrome CDP against dist/ frontend with mock window.__TAURI__",
+  "rates": {
+    "fast005s": {
+      "completeAtSec": 0.05,
+      "morphAtSec": 1.156,
+      "morphArc": 1,
+      "morphPercent": 100,
+      "maxAbsDelta": 7,
+      "anyStopBarVisible": true,
+      "sampleCount": 65,
+      "samples": [
+        {
+          "label": "快(0.05s) t=0.22s",
+          "sub": "arc=0.0% px=0% txt=4% Δ=4",
+          "maxBlackDeg": null,
+          "pixelArcRatio": 0,
+          "pixelArcPct": 0,
+          "pillWhitePx": 0,
+          "age": 0.223,
+          "arc": 0,
+          "expectedPercent": 0,
+          "textPercent": 4,
+          "delta": 4
+        },
+        {
+          "label": "快(0.05s) t=0.39s",
+          "sub": "arc=27.8% px=27.9% txt=25% Δ=-2",
+          "maxBlackDeg": 428.55,
+          "pixelArcRatio": 0.2791,
+          "pixelArcPct": 27.9,
+          "pillWhitePx": 0,
+          "age": 0.389,
+          "arc": 0.2781,
+          "expectedPercent": 27,
+          "textPercent": 25,
+          "delta": -2
+        },
+        {
+          "label": "快(0.05s) t=0.57s",
+          "sub": "arc=63.1% px=62.9% txt=56% Δ=-7",
+          "maxBlackDeg": 540.05,
+          "pixelArcRatio": 0.6287,
+          "pixelArcPct": 62.9,
+          "pillWhitePx": 0,
+          "age": 0.573,
+          "arc": 0.6311,
+          "expectedPercent": 63,
+          "textPercent": 56,
+          "delta": -7
+        },
+        {
+          "label": "快(0.05s) t=0.76s",
+          "sub": "arc=89.0% px=88.4% txt=85% Δ=-3",
+          "maxBlackDeg": 621.55,
+          "pixelArcRatio": 0.8843,
+          "pixelArcPct": 88.4,
+          "pillWhitePx": 436,
+          "age": 0.756,
+          "arc": 0.8896,
+          "expectedPercent": 88,
+          "textPercent": 85,
+          "delta": -3
+        },
+        {
+          "label": "快(0.05s) t=0.92s",
+          "sub": "arc=99.1% px=98.6% txt=99% Δ=0",
+          "maxBlackDeg": 654.05,
+          "pixelArcRatio": 0.9862,
+          "pixelArcPct": 98.6,
+          "pillWhitePx": 428,
+          "age": 0.923,
+          "arc": 0.9909,
+          "expectedPercent": 99,
+          "textPercent": 99,
+          "delta": 0
+        },
+        {
+          "label": "快(0.05s) morph起点 t=1.16s",
+          "sub": "arc=100.0% px=99.6% txt=100% Δ=0",
+          "maxBlackDeg": 657.05,
+          "pixelArcRatio": 0.9956,
+          "pixelArcPct": 99.6,
+          "pillWhitePx": 436,
+          "arc": 1,
+          "percent": 100,
+          "expectedPercent": 100,
+          "delta": 0,
+          "age": 1.156
+        }
+      ]
+    },
+    "medium4s": {
+      "completeAtSec": 4.1,
+      "morphAtSec": 4.455,
+      "morphArc": 1,
+      "morphPercent": 100,
+      "maxAbsDelta": 16,
+      "maxMftFollowDiffPct": 16.39,
+      "anyStopBarVisible": true,
+      "sampleCount": 263,
+      "samples": [
+        {
+          "label": "中(4s) t=0.45s MFT=10%",
+          "sub": "arc=0.0% px=0% txt=10% Δ=10",
+          "maxBlackDeg": null,
+          "pixelArcRatio": 0,
+          "pixelArcPct": 0,
+          "pillWhitePx": 443,
+          "age": 0.455,
+          "mftRatio": 0.1,
+          "arc": 0,
+          "expectedPercent": 0,
+          "textPercent": 10,
+          "delta": 10
+        },
+        {
+          "label": "中(4s) t=1.05s MFT=25%",
+          "sub": "arc=13.7% px=13.6% txt=25% Δ=12",
+          "maxBlackDeg": 383.05,
+          "pixelArcRatio": 0.1364,
+          "pixelArcPct": 13.6,
+          "pillWhitePx": 453,
+          "age": 1.055,
+          "mftRatio": 0.25,
+          "arc": 0.1372,
+          "expectedPercent": 13,
+          "textPercent": 25,
+          "delta": 12
+        },
+        {
+          "label": "中(4s) t=2.05s MFT=50%",
+          "sub": "arc=53.7% px=53.8% txt=50% Δ=-3",
+          "maxBlackDeg": 511.05,
+          "pixelArcRatio": 0.5378,
+          "pixelArcPct": 53.8,
+          "pillWhitePx": 440,
+          "age": 2.055,
+          "mftRatio": 0.5,
+          "arc": 0.537,
+          "expectedPercent": 53,
+          "textPercent": 50,
+          "delta": -3
+        },
+        {
+          "label": "中(4s) t=2.65s MFT=65%",
+          "sub": "arc=74.2% px=73.8% txt=65% Δ=-9",
+          "maxBlackDeg": 575.05,
+          "pixelArcRatio": 0.7385,
+          "pixelArcPct": 73.8,
+          "pillWhitePx": 445,
+          "age": 2.655,
+          "mftRatio": 0.65,
+          "arc": 0.7416,
+          "expectedPercent": 74,
+          "textPercent": 65,
+          "delta": -9
+        },
+        {
+          "label": "中(4s) t=3.35s MFT=83%",
+          "sub": "arc=91.4% px=91.1% txt=82% Δ=-9",
+          "maxBlackDeg": 630.05,
+          "pixelArcRatio": 0.911,
+          "pixelArcPct": 91.1,
+          "pillWhitePx": 435,
+          "age": 3.355,
+          "mftRatio": 0.825,
+          "arc": 0.9144,
+          "expectedPercent": 91,
+          "textPercent": 82,
+          "delta": -9
+        },
+        {
+          "label": "中(4s) t=4.02s MFT=100%",
+          "sub": "arc=99.4% px=99.1% txt=100% Δ=1",
+          "maxBlackDeg": 655.55,
+          "pixelArcRatio": 0.9909,
+          "pixelArcPct": 99.1,
+          "pillWhitePx": 436,
+          "age": 4.021,
+          "mftRatio": 1,
+          "arc": 0.9943,
+          "expectedPercent": 99,
+          "textPercent": 100,
+          "delta": 1
+        },
+        {
+          "label": "中(4s MFT) morph起点 t=4.45s",
+          "sub": "arc=100.0% px=99.6% txt=100% Δ=0",
+          "maxBlackDeg": 657.05,
+          "pixelArcRatio": 0.9956,
+          "pixelArcPct": 99.6,
+          "pillWhitePx": 436,
+          "age": 4.455,
+          "mftRatio": 1,
+          "arc": 1,
+          "expectedPercent": 100,
+          "textPercent": 100,
+          "delta": 0
+        }
+      ],
+      "steadyMftChecks": [
+        {
+          "mftPct": 25,
+          "arcPct": 21.48,
+          "pixelArcPct": 21.3,
+          "textPercent": 25,
+          "expectedPercent": 21,
+          "deltaArcVsText": 4,
+          "deltaArcVsMft": -3.52
+        },
+        {
+          "mftPct": 50,
+          "arcPct": 60.68,
+          "pixelArcPct": 60.7,
+          "textPercent": 50,
+          "expectedPercent": 60,
+          "deltaArcVsText": -10,
+          "deltaArcVsMft": 10.68
+        },
+        {
+          "mftPct": 65,
+          "arcPct": 79.68,
+          "pixelArcPct": 79.5,
+          "textPercent": 65,
+          "expectedPercent": 79,
+          "deltaArcVsText": -14,
+          "deltaArcVsMft": 14.68
+        },
+        {
+          "mftPct": 75,
+          "arcPct": 89.31,
+          "pixelArcPct": 88.9,
+          "textPercent": 75,
+          "expectedPercent": 89,
+          "deltaArcVsText": -14,
+          "deltaArcVsMft": 14.31
+        }
+      ]
+    },
+    "indeterminate": {
+      "completeAtSec": 3.2,
+      "morphAtSec": 4.717,
+      "fakePercentFramesWhileScanning": 120,
+      "captionHasPercentWhileScanning": false,
+      "postCompleteMaxAbsDelta": 0,
+      "anyStopBarVisible": true,
+      "samples": [
+        {
+          "label": "无总量 t=0.65s",
+          "sub": "arc=20.7% badge=1.00 显20% | 已访问 1,440 项",
+          "maxBlackDeg": 405.05,
+          "pixelArcRatio": 0.2054,
+          "pixelArcPct": 20.5,
+          "pillWhitePx": 440,
+          "age": 0.65,
+          "completed": false,
+          "arc": 0.2067,
+          "badgeAlpha": 1,
+          "shown": true,
+          "textPercent": 20,
+          "captionLine2": "已访问 1,440 项"
+        },
+        {
+          "label": "无总量 t=1.25s",
+          "sub": "arc=66.9% badge=1.00 显66% | 已访问 2,880 项",
+          "maxBlackDeg": 553.05,
+          "pixelArcRatio": 0.6695,
+          "pixelArcPct": 67,
+          "pillWhitePx": 433,
+          "age": 1.25,
+          "completed": false,
+          "arc": 0.6689,
+          "badgeAlpha": 1,
+          "shown": true,
+          "textPercent": 66,
+          "captionLine2": "已访问 2,880 项"
+        },
+        {
+          "label": "无总量 t=2.50s",
+          "sub": "arc=100.0% badge=0.00 无假% | 已访问 6,240 项",
+          "maxBlackDeg": 655.55,
+          "pixelArcRatio": 0.9909,
+          "pixelArcPct": 99.1,
+          "pillWhitePx": 0,
+          "age": 2.5,
+          "completed": false,
+          "arc": 1,
+          "badgeAlpha": 0,
+          "shown": false,
+          "textPercent": null,
+          "captionLine2": "已访问 6,240 项"
+        },
+        {
+          "label": "无总量 t=3.23s(收尾)",
+          "sub": "arc=100.0% badge=0.00 无假% | 已访问 15 项",
+          "maxBlackDeg": 655.55,
+          "pixelArcRatio": 0.9909,
+          "pixelArcPct": 99.1,
+          "pillWhitePx": 0,
+          "age": 3.233,
+          "completed": true,
+          "arc": 1,
+          "badgeAlpha": 0.001,
+          "shown": false,
+          "textPercent": null,
+          "captionLine2": "已访问 15 项"
+        },
+        {
+          "label": "无总量 morph起点 t=4.72s",
+          "sub": "arc=100.0% px=99.6% txt=100% badge=1.00",
+          "maxBlackDeg": 657.05,
+          "pixelArcRatio": 0.9956,
+          "pixelArcPct": 99.6,
+          "pillWhitePx": 436,
+          "age": 4.717,
+          "arc": 1,
+          "textPercent": 100,
+          "badgeAlpha": 1,
+          "delta": 0
+        }
+      ]
+    }
+  },
+  "splashStopButton": {
+    "stage": "splash",
+    "startupStage": "splash",
+    "stopBarVisible": true,
+    "hiddenAttr": false,
+    "display": "flex",
+    "rect": {
+      "w": 98,
+      "h": 32
+    },
+    "hasSplashClass": true,
+    "arc": 0.37755755852700823,
+    "percent": 35,
+    "btnDisabled": false
+  },
+  "errorRetry": {
+    "stage": "home",
+    "scanStatus": "error",
+    "bubbleKind": "scanError",
+    "hasRescanBtn": true
+  },
+  "homeRunningBars": {
+    "tauriHomeRescanStopBar": {
+      "stage": "home",
+      "startupStage": "home",
+      "scanStatus": "scanning",
+      "stopBarVisible": true,
+      "hidden": false,
+      "statusText": "重扫中",
+      "btnText": "停止",
+      "rect": {
+        "x": 410,
+        "y": 530,
+        "w": 139,
+        "h": 35
+      },
+      "stopCallsAfterClick": 1
+    },
+    "aiRunningFixedPauseBar": {
+      "stage": "hold",
+      "fixedAction": {
+        "kind": "aiPause",
+        "label": "暂停",
+        "btn": {
+          "x": 636,
+          "y": 712,
+          "w": 88,
+          "h": 34
+        },
+        "r": {
+          "x": 546,
+          "y": 706,
+          "w": 188,
+          "h": 46
+        }
+      },
+      "bubbleKind": "running"
+    }
+  },
+  "assertions": [],
+  "screenshots": [
+    "D:\\ssssswiztree\\tauri-ui\\verify\\startup3-before-compare.png"
+  ],
+  "ok": true,
+  "exceptions": [],
+  "consoleErrors": []
+}

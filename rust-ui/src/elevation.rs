@@ -55,7 +55,7 @@ pub(super) fn relaunch() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[core::prelude::v1::test]
     fn only_a_successful_first_request_replaces_the_ordinary_process() {
         for (args, admin, enabled) in [
             (true, false, true),

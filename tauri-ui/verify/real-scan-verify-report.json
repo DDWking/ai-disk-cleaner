@@ -1,0 +1,468 @@
+{
+  "ok": true,
+  "pid": 20784,
+  "cdpPort": 9241,
+  "fixture": {
+    "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-9W8Fdb",
+    "folderName": "dashaohuo-scan-fixture-9W8Fdb",
+    "files": [
+      {
+        "rel": "Photos\\2026\\holiday_4k.mp4",
+        "bytes": 167772160,
+        "bucket": "data"
+      },
+      {
+        "rel": "Photos\\notes.txt",
+        "bytes": 4096,
+        "bucket": "data"
+      },
+      {
+        "rel": "Steam\\game_a\\assets.pak",
+        "bytes": 230686720,
+        "bucket": "app"
+      },
+      {
+        "rel": "Temp\\shader_dump.tmp",
+        "bytes": 83886080,
+        "bucket": "cache"
+      },
+      {
+        "rel": "Temp\\sub\\old.log",
+        "bytes": 1048576,
+        "bucket": "cache"
+      },
+      {
+        "rel": "Windows\\kernel_img.sys",
+        "bytes": 94371840,
+        "bucket": "sys"
+      },
+      {
+        "rel": "Workspace\\blob.bin",
+        "bytes": 62914560,
+        "bucket": "other"
+      }
+    ],
+    "expectedTotalBytes": 640684032,
+    "expectedVisited": 15,
+    "expectedByBucket": {
+      "cache": 84934656,
+      "app": 230686720,
+      "sys": 94371840,
+      "data": 167776256,
+      "other": 62914560
+    }
+  },
+  "checks": [
+    {
+      "name": "无边框自定义标题栏（无原生重复 Logo，拖区与三按钮不遮挡画布导航）",
+      "ok": true,
+      "detail": {
+        "ncTop": 0,
+        "winSize": "1294x808",
+        "clientSize": "1280x800",
+        "titlebarH": 30,
+        "btnBottom": 28,
+        "navTopCss": 35
+      }
+    },
+    {
+      "name": "开场后自动开始扫描当前盘根（扫描中态 + 跟随气泡无按钮 + HTML 底部停止胶囊）",
+      "ok": true,
+      "detail": {
+        "root": "C:\\",
+        "visited": 87362,
+        "bubbleLines": [
+          "我在扫 Program Files · 已访问 87,362 项",
+          "已统计 38.9 GB"
+        ],
+        "center": {
+          "A": "正在扫描 · 已访问 87,362 项",
+          "B": "38.9",
+          "U": "GB",
+          "C": "C: OS · 累计统计",
+          "D": "",
+          "alpha": 1
+        }
+      }
+    },
+    {
+      "name": "点击底部 HTML「停止」按钮 → 收到 scan-cancelled，不冒充完整结果，静止气泡带「重新扫描」",
+      "ok": true,
+      "detail": {
+        "root": "C:\\",
+        "doneChildren": 16,
+        "totalChildren": 29,
+        "visited": 96209,
+        "bytesSoFar": 30062788975,
+        "incomplete": true,
+        "childrenCount": 16
+      }
+    },
+    {
+      "name": "临时测试文件夹真实扫描核对（totalBytes / visited / 五桶之和 100% 精确一致）",
+      "ok": true,
+      "detail": {
+        "totalBytes": 640684032,
+        "visited": 15,
+        "categories": {
+          "cache": 84934656,
+          "app": 230686720,
+          "sys": 94371840,
+          "data": 167776256,
+          "other": 62914560
+        },
+        "renderedCenter": {
+          "A": "当前文件夹",
+          "B": "0.6",
+          "U": "GB",
+          "C": "dashaohuo-sca… · 5 类",
+          "D": "",
+          "alpha": 1
+        },
+        "renderedArcVals": [
+          "cache:0.1",
+          "app:0.2",
+          "sys:0.1",
+          "data:0.2",
+          "other:0.1"
+        ]
+      }
+    },
+    {
+      "name": "最小 capabilities 校验（plugin:shell|open 被拒绝）",
+      "ok": true,
+      "detail": "rejected: shell.open not allowed. Plugin not found"
+    },
+    {
+      "name": "点击右上另一盘芯片 → 切换真实盘并启动扫描该盘根",
+      "ok": true,
+      "detail": {
+        "beforeDisk": "C:",
+        "afterDisk": "D:",
+        "afterOtherDisk": "C:",
+        "scanRoot": "D:\\"
+      }
+    },
+    {
+      "name": "标题栏窗口按钮真实点击验证（最大化/还原 + 最小化）",
+      "ok": true,
+      "detail": {
+        "maximized": true,
+        "restored": true,
+        "minimizedIconic": true
+      }
+    },
+    {
+      "name": "标题栏关闭按钮真实点击验证（进程干净退出 code=0）",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    }
+  ],
+  "screenshots": [
+    "D:\\ssssswiztree\\tauri-ui\\verify\\21-real-tauri-scanning-c-drive.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\22-real-tauri-stopped-state.png",
+    "D:\\ssssswiztree\\tauri-ui\\verify\\23-real-tauri-fixture-complete.png"
+  ],
+  "pageUrl": "http://tauri.localhost/",
+  "win32Initial": {
+    "winH": 808,
+    "style": 349110272,
+    "iconic": false,
+    "winW": 1294,
+    "clientW": 1280,
+    "clientH": 800,
+    "zoomed": false,
+    "found": true,
+    "ncTop": 0,
+    "hwnd": 1510368
+  },
+  "titlebarLayout": {
+    "dataTauri": "1",
+    "titlebarText": "",
+    "hasDragRegion": true,
+    "titlebar": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 30,
+      "bottom": 30
+    },
+    "minBtn": {
+      "x": 1162,
+      "y": 2,
+      "w": 36,
+      "h": 26,
+      "bottom": 28
+    },
+    "maxBtn": {
+      "x": 1200,
+      "y": 2,
+      "w": 36,
+      "h": 26,
+      "bottom": 28
+    },
+    "closeBtn": {
+      "x": 1238,
+      "y": 2,
+      "w": 36,
+      "h": 26,
+      "bottom": 28
+    },
+    "canvas": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "bottom": 800
+    },
+    "navTopCss": 35
+  },
+  "autoScanMidState": {
+    "status": "scanning",
+    "root": "C:\\",
+    "visited": 87362,
+    "bytesSoFar": 41721986298,
+    "childName": "Program Files",
+    "stopBarVisible": true,
+    "center": [
+      {
+        "A": "正在扫描 · 已访问 87,362 项",
+        "B": "38.9",
+        "U": "GB",
+        "C": "C: OS · 累计统计",
+        "D": "",
+        "alpha": 1
+      }
+    ],
+    "bubble": {
+      "kind": "rescanRunning",
+      "alpha": 1,
+      "lines": [
+        "我在扫 Program Files · 已访问 87,362 项",
+        "已统计 38.9 GB"
+      ],
+      "buttons": []
+    }
+  },
+  "stopVerification": {
+    "status": "stopped",
+    "cancelled": {
+      "root": "C:\\",
+      "doneChildren": 16,
+      "totalChildren": 29,
+      "visited": 96209,
+      "bytesSoFar": 30062788975,
+      "incomplete": true,
+      "childrenCount": 16
+    },
+    "completeIsNull": true,
+    "center": [
+      {
+        "A": "扫描已停止",
+        "B": "--",
+        "U": "",
+        "C": "C: OS · 未扫完",
+        "D": "已访问 96,209 项",
+        "alpha": 1
+      }
+    ],
+    "bubble": {
+      "kind": "rescanStopped",
+      "alpha": 1,
+      "lines": [
+        "我先停啦，还没扫完这份不算数"
+      ],
+      "buttons": [
+        {
+          "key": "rescan",
+          "label": "重新扫描",
+          "disabled": false,
+          "r": {
+            "x": 876,
+            "y": 230,
+            "w": 228,
+            "h": 32
+          }
+        }
+      ]
+    }
+  },
+  "fixtureStartAck": {
+    "scanId": 2,
+    "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-9W8Fdb"
+  },
+  "fixtureScanResult": {
+    "ack": {
+      "scanId": 2,
+      "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-9W8Fdb"
+    },
+    "complete": {
+      "scanId": 2,
+      "root": "C:\\Users\\32098\\AppData\\Local\\Temp\\dashaohuo-scan-fixture-9W8Fdb",
+      "totalBytes": 640684032,
+      "visited": 15,
+      "incomplete": false,
+      "unreadable": 0,
+      "categories": [
+        {
+          "id": "cache",
+          "label": "缓存与残留",
+          "bytes": 84934656
+        },
+        {
+          "id": "app",
+          "label": "应用与游戏",
+          "bytes": 230686720
+        },
+        {
+          "id": "sys",
+          "label": "系统",
+          "bytes": 94371840
+        },
+        {
+          "id": "data",
+          "label": "个人数据",
+          "bytes": 167776256
+        },
+        {
+          "id": "other",
+          "label": "其他",
+          "bytes": 62914560
+        }
+      ],
+      "children": [
+        {
+          "name": "Steam",
+          "bytes": 230686720,
+          "isDir": true,
+          "bucket": "app"
+        },
+        {
+          "name": "Photos",
+          "bytes": 167776256,
+          "isDir": true,
+          "bucket": "data"
+        },
+        {
+          "name": "Windows",
+          "bytes": 94371840,
+          "isDir": true,
+          "bucket": "sys"
+        },
+        {
+          "name": "Temp",
+          "bytes": 84934656,
+          "isDir": true,
+          "bucket": "cache"
+        },
+        {
+          "name": "Workspace",
+          "bytes": 62914560,
+          "isDir": true,
+          "bucket": "other"
+        }
+      ]
+    },
+    "categoriesSum": 640684032,
+    "exactChecks": {
+      "totalBytesEqual": true,
+      "visitedEqual": true,
+      "fiveBucketsSumEqualTotal": true,
+      "eachBucketMatchesExpected": true,
+      "noDemoConstantsOnScreen": true
+    },
+    "renderedCenter": [
+      {
+        "A": "当前文件夹",
+        "B": "0.6",
+        "U": "GB",
+        "C": "dashaohuo-sca… · 5 类",
+        "D": "",
+        "alpha": 1
+      }
+    ],
+    "renderedArcs": [
+      {
+        "cat": "cache",
+        "labelVisible": true,
+        "a0": 339.95,
+        "a1": 386.77473580237444,
+        "val": "0.1",
+        "bytes": 84934656
+      },
+      {
+        "cat": "app",
+        "labelVisible": true,
+        "a0": 387.6747358023744,
+        "a1": 516.3974750187,
+        "val": "0.2",
+        "bytes": 230686720
+      },
+      {
+        "cat": "sys",
+        "labelVisible": true,
+        "a0": 517.2974750187001,
+        "a1": 569.4249592435605,
+        "val": "0.1",
+        "bytes": 94371840
+      },
+      {
+        "cat": "data",
+        "labelVisible": true,
+        "a0": 570.3249592435606,
+        "a1": 663.698343850093,
+        "val": "0.2",
+        "bytes": 167776256
+      },
+      {
+        "cat": "other",
+        "labelVisible": true,
+        "a0": 664.5983438500931,
+        "a1": 699.05,
+        "val": "0.1",
+        "bytes": 62914560
+      }
+    ],
+    "renderedBubble": {
+      "kind": "unconfigured",
+      "alpha": 1,
+      "lines": [
+        "我还没配模型，点我配置",
+        "配好我就能帮你看整盘"
+      ],
+      "buttons": [
+        {
+          "key": "go",
+          "label": "去配置",
+          "disabled": false,
+          "r": {
+            "x": 1057,
+            "y": 216,
+            "w": 66,
+            "h": 32
+          }
+        }
+      ]
+    },
+    "otherDisk": {
+      "key": "D",
+      "letter": "D:",
+      "name": "新加卷"
+    }
+  },
+  "shellDenyCheck": "rejected: shell.open not allowed. Plugin not found",
+  "driveSwitchCheck": {
+    "beforeDisk": "C:",
+    "afterDisk": "D:",
+    "afterOtherDisk": "C:",
+    "scanRoot": "D:\\"
+  },
+  "closeButtonExit": {
+    "code": 0,
+    "signal": null
+  },
+  "exceptions": []
+}

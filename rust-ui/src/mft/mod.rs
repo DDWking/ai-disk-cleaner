@@ -233,7 +233,7 @@ pub(super) fn scan(
     path: &Path,
     cancel: &AtomicBool,
     orphans: &mut Option<u64>,
-    progress: impl FnMut(u64),
+    progress: impl FnMut(u64, u64),
 ) -> Result<(Index, u64)> {
     let mut stream = volume::open(path)?;
     let (size, len) = (stream.record_size, stream.len);
@@ -247,12 +247,15 @@ fn read(
     mut len: u64,
     cancel: &AtomicBool,
     orphans: &mut Option<u64>,
-    mut progress: impl FnMut(u64),
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<(Index, u64)> {
     if !(512..=65536).contains(&size) || !size.is_power_of_two() || !len.is_multiple_of(size as u64)
     {
         return Err(invalid());
     }
+    // The stream length is the exact record count, so progress can report
+    // a real (records read, total records) pair instead of a bare count.
+    let total_records = len / size as u64;
     let mut tree = Tree::default();
     let mut block = vec![0; len.min(4 * 1024 * 1024) as usize];
     let (mut number, mut count) = (0, 0);
@@ -274,7 +277,7 @@ fn read(
             number += 1;
         }
         len -= n as u64;
-        progress(count);
+        progress(number, total_records);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(stopped());
