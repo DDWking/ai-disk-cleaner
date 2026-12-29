@@ -51,7 +51,10 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await check('P4 summary keeps ring centered before drill', `(()=>{ const p=mock.screenPose(); return Math.abs(p.cx-${p4ReadyPose.cx})<0.01 && Math.abs(p.cy-${p4ReadyPose.cy})<0.01 && state().analysis.layoutMode==='overlay'; })()`);
   await press('all');
   await run('jump(40)');
-  await check('P4 cards enters split lane', `state().analysis.layoutMode==='lane' && mock.screenPose().cx < ${p4ReadyPose.cx} - 80`);
+  await check('P4 drill during publish animation stays strictly queued until flash ends', `state().analysis.phase==='summary' && state().analysis.pendingIntent==='openBucket' && (state().analysis.finishing || state().analysis.flashActive)`);
+  await run('jump(220)');
+  await settle();
+  await check('P4 queued cards enters split lane after full circle and 1.5s flash', `state().analysis.phase==='cards' && state().analysis.layoutMode==='lane' && mock.screenPose().cx < ${p4ReadyPose.cx} - 80`);
   await check('protected local item blocked, no preselection',`has('本地识别') && btn('add').disabled && state().analysis.selected===0 && !orb().hidden`);
   await shot('protected');
   await press('select','2');

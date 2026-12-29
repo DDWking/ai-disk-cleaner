@@ -95,11 +95,21 @@ function install() {
         if (mock.expireNextStart) { mock.expireNextStart = false; throw '确认票据已过期，请重新确认'; }
         if (args.ticket!==`ticket-${ticket}`) throw '确认票据不匹配或已失效';
         generation++; seq=0;
+        if (mock.instantSnapshotPublish) {
+          mock.instantSnapshotPublish = false;
+          jobs('published', 230, 0, 0, { ...receipt, total: 230, percent: 100 });
+          return event.jobId;
+        }
         if (mock.deferFirstPacket) {
           mock.deferFirstPacket = false;
           mock._pendingStartJobId = `job-${generation}`;
           mock._snapshotGate = new Promise(resolve => { mock._releaseSnapshot = resolve; });
           return mock._pendingStartJobId;
+        }
+        if (mock.initialZero) {
+          mock.initialZero = false;
+          jobs('running', 0, 0, 12, { total: 230, percent: 0 });
+          return event.jobId;
         }
         jobs('running',60,0,2); return event.jobId;
       }
@@ -152,7 +162,7 @@ function install() {
   window.noReidentify=()=>!panel().innerText.includes('重新识别') && !(state().bubble?.lines||[]).join(' ').includes('重新识别') && !(state().bubble?.buttons||[]).map(b=>b.label).join(' ').includes('重新识别');
   window.btn=(action,value)=>[...document.querySelectorAll('[data-action]')].find(b=>b.dataset.action===action && (value==null||b.dataset.value===value));
   window.mock = { calls,targets,jobs,receipt,
-    rows, delayStartMs: 0, expireNextStart: false, deferFirstPacket: false,
+    rows, delayStartMs: 0, expireNextStart: false, deferFirstPacket: false, instantSnapshotPublish: false, initialZero: false,
     _snapshotGate: null, _releaseSnapshot: null, _pendingStartJobId: null,
     releaseFirstPacket(checked = 60, failed = 0, checking = 2, extra = {}) {
       jobs('running', checked, failed, checking, extra);
@@ -181,6 +191,7 @@ function install() {
     blade(){const p=state().blade.centerLogical;__dashao.clickLogical(p.x,p.y);},
     staleEvents(){for(const delta of [{generation:90},{scanId:110},{jobId:'old'},{seq:1}])emit('ai-analysis-event',{...event,seq:seq+1,...delta,type:'published',payload:receipt});},
     skip(){seq++; jobs('incomplete',95,2);},
+    invalidPublish(){emit('ai-analysis-event',{...event,seq:seq+1,type:'published',payload:{total:230,checked:230,percent:100,publicationId:'bad-receipt'}});},
     publish(){jobs('published',100,0,0,{...receipt,percent:100});},
     progress(p){return state().center[0].B===String(p) && state().center[0].U==='%' && Math.abs(state().blade.ang-339.5-3.6*p)<.01;},
     screenPose(){
@@ -271,7 +282,7 @@ function install() {
       return { x:m.stageX+(r.cx+165*Math.cos(t)*r.s)*m.viewScale, y:m.stageY+(r.cy+165*Math.sin(t)*r.s)*m.viewScale };},
   };
 }
-const timer=setTimeout(()=>{console.error('P3 timeout',errors);chrome.kill();process.exitCode=1;},90000);
+const timer=setTimeout(()=>{console.error('P3 timeout',errors);chrome.kill();process.exitCode=1;},120000);
 const geometries=[],network=[];
 
 const settle=()=>run('new Promise(done=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))),25))');
@@ -389,8 +400,8 @@ try {
   await run(`mock.releaseFirstPacket(60, 0, 2)`);
   await settle();
   await check('double-click confirmOk issues ai_start once; running bubble and bottom bar update immediately',`state().analysis.percent===60 && panel().hidden && !bar().hidden && state().bubble?.kind==='running' && state().bubble.buttons.length===0 && hasBubble('已核对 60/100 · 其中缓存 7') && hasBubble('失败 0 · 未开始 38 · 核对中 2') && bar().innerText.includes('分析中') && btn('details')!=null && btn('pause')!=null && mock.count('ai_start')===1 && mock.count('ai_snapshot')===1 && noReidentify()`);
-  await run(`mock.advance(1.5, 60)`);
-  await check('after smooth catch-up, arc equals center at 60%',`mock.progress(60) && hasBubble('已核对 60/100 · 其中缓存 7') && noReidentify()`);
+  await run(`mock.advance(4.2, 60)`);
+  await check('after smooth cruise catch-up, arc equals center at 60%',`mock.progress(60) && hasBubble('已核对 60/100 · 其中缓存 7') && noReidentify()`);
   // 点「详情」展开查看用量与保存状态，再关闭回运行气泡态
   await press('details');
   await check('details overlay shows token usage and saved status without shifting ring',`!panel().hidden && state().analysis.detailsOpen && has('2321 token') && has('已保存 60 项 · 未发布') && !state().bubble`);
@@ -417,7 +428,7 @@ try {
   await run(`mock.jobs('incomplete',97)`);
   await settle();
   await check('zero failed after retry: target 95 and static incomplete bubble offers continue-unstarted',`bar().hidden && panel().hidden && state().bubble?.kind==='incomplete' && !hasBubbleBtn('retry') && hasBubbleBtn('resume','继续未开始') && hasBubbleBtn('cancel','取消') && state().analysis.percent===95 && noReidentify()`);
-  await run(`mock.advance(0.8, 60)`);
+  await run(`mock.advance(3.6, 60)`);
   await check('zero failed after retry: display settles at 95% cap',`!hasBubbleBtn('retry') && hasBubbleBtn('resume','继续未开始') && mock.progress(95) && noReidentify()`);
   ringLockMeasurements.states960.incomplete = await assertRingLocked('incomplete', readyPose960);
   await run(`mock.click('resume')`);
@@ -433,11 +444,14 @@ try {
   await check('save retry has no model targets',`mock.targets.at(-1).length===0 && state().analysis.phase==='saving'`);
   ringLockMeasurements.states960.saving = await assertRingLocked('saving', readyPose960);
   await run('mock.publish()');
-  await check('publication receipt enables summary & counts immediately before 95->100 tail finishes',`state().analysis.phase==='summary'&&has('建议整理 33')&&has('待核对 34')&&has('已保护 32')&&has('依据不足 1')&&has('已选 0')&&btn('all')!=null&&noReidentify()&&!btn('prepare','refresh')`);
+  await check('publication receipt enables summary & counts immediately before 95->100 tail finishes',`state().analysis.phase==='summary'&&state().analysis.finishing&&!state().analysis.flashActive&&state().center[0].A==='分析完成'&&state().center[0].B==='95'&&state().center[0].U==='%'&&has('建议整理 33')&&has('待核对 34')&&has('已保护 32')&&has('依据不足 1')&&has('已选 0')&&btn('all')!=null&&noReidentify()&&!btn('prepare','refresh')`);
   await run(`mock.advance(0.25, 60)`);
-  await check('publication gates 100 and real counts without reidentify',`mock.progress(100)&&has('建议整理 33')&&has('待核对 34')&&has('已保护 32')&&has('依据不足 1')&&has('已选 0')&&noReidentify()&&!btn('prepare','refresh')`);
+  await check('publication gates 100 and real counts without reidentify',`mock.progress(100)&&state().analysis.flashActive&&state().center[0].A==='已发布'&&has('建议整理 33')&&has('待核对 34')&&has('已保护 32')&&has('依据不足 1')&&has('已选 0')&&noReidentify()&&!btn('prepare','refresh')`);
   ringLockMeasurements.states960.summary = await assertRingLocked('summary', readyPose960);
   await shot('published');
+  // 完整播完 1.5s 发布闪现交接后再进入多视口扇区下钻几何验收（排队下钻契约由 18G 专项检验）
+  await run(`mock.advance(1.6, 60)`);
+  await check('1.5s flash completes and hands off before multi-viewport drill suite',`!state().analysis.flashActive && state().analysis.displayPhase==='done'`);
 
   for(const [w,h] of [[960,600],[720,450],[720,900],[1360,620]]){
     await viewport(w,h);
@@ -578,7 +592,7 @@ try {
     await run('mock.click("start")');await settle();
     await check(`${w}x${h} confirming bubble hits without DOM panel`, `state().bubble?.kind==='confirming' && panel().hidden`);
     await run('mock.click("confirmOk")');await settle();
-    await run('mock.advance(1.5, 60)');
+    await run('mock.advance(4.2, 60)');
     await press('pause');
     await check(`${w}x${h} confirm/pause hits`, `mock.progress(60) && bar().hidden && state().bubble?.kind==='paused' && hasBubble('已暂停')`);
     await run('mock.click("resume")');await settle();
@@ -688,6 +702,7 @@ try {
   await assertRingLocked('1280x800-summary', base1280);
   await shotRingLock('1280x800-summary');
   await press('all');
+  await run(`mock.advance(3.6, 60)`);
   await settle();
   const cards1280 = await run('mock.screenPose()');
   assert.ok(cards1280.cx < base1280.cx - 100, `1280x800 cards should split lane: ${cards1280.cx}`);
@@ -699,13 +714,13 @@ try {
   await assertRingLocked('1280x800-after-close-summary', base1280);
   writeFileSync(new URL('measurements.json', ringLockDir), JSON.stringify(ringLockMeasurements, null, 2));
 
-  // 18) 棒 B：AI 进度每帧平滑追赶 + 首尾短入轨/回位逐帧实测（确定性手动时钟）
+  // 18) 距离巡航控制（180°/s 硬上限 + 完整 360° + 真正到 100% 才计 1.5s 闪现 + 严格排队下钻）
   await viewport(1280, 800, 1);
   await run(`(async()=>{mock.recovery=null;mock.versions=[];mock.stale=false;mock.empty=false;await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
   await settle();
   const smoothReport = {};
 
-  // 18A) 入轨（319° -> 339.5°，0.24s）：入轨中环心无 % 且显示阶段字样，入轨步进受限（≤216°/s），完成后同帧 % 与角度同源；未知总数仍只报阶段
+  // 18A) 入轨（319° -> 339.5°，0.24s，限速 ≤180°/s）+ 入轨中途暂停与恢复（不补暂停时长）+ 未知总数只报阶段
   await run(`mock.click('start')`);
   await settle();
   const entryData = await run(`(async () => {
@@ -718,6 +733,7 @@ try {
       ms: Number(ms.toFixed(2)),
       displayPhase: s.analysis.displayPhase,
       bladeAng: Number(s.bladeAng.toFixed(4)),
+      renderedAng: s.blade.ang,
       centerA: s.center[0].A,
       centerB: s.center[0].B,
       centerU: s.center[0].U,
@@ -727,21 +743,20 @@ try {
     for (let i = 1; i <= 16; i++) {
       frames.push(sample(__dashao.tickManual(dt), i * dt * 1000));
     }
-    // 未知总数（total=0）仍只报阶段、无 %
     mock.releaseFirstPacket(0, 0, 2, { total: 0, percent: 0 });
     for (let k = 0; k < 10 && !state().analysis.seq; k++) await Promise.resolve();
     const unknownTotalSample = sample(__dashao.tickManual(dt), 17 * dt * 1000);
-    // 收到首个已知总数包（0/230, 0%）：同采样帧核对 % 与角度同源
     mock.jobs('running', 0, 0, 12, { total: 230, percent: 0 });
     const firstKnownSample = sample(__dashao.tickManual(dt), 18 * dt * 1000);
     return { frames, unknownTotalSample, firstKnownSample };
   })()`);
   {
     const f = entryData.frames;
-    assert.ok(Math.abs(f[0].bladeAng - 319) < 0.05, `entry must start at 319°, got ${f[0].bladeAng}`);
+    assert.ok(Math.abs(f[0].bladeAng - 319) < 0.05 && Math.abs(f[0].renderedAng - 319) < 0.05, `entry must start at 319°, got ${JSON.stringify(f[0])}`);
     assert.equal(f[0].displayPhase, 'entering');
     let maxStepDeg = 0, maxDegPerSec = 0, enteringCount = 0;
     for (let i = 0; i < f.length; i++) {
+      assert.ok(Math.abs(f[i].renderedAng - Number(f[i].bladeAng.toFixed(2))) <= 0.015, `entry renderedAng mismatch: ${JSON.stringify(f[i])}`);
       if (f[i].displayPhase === 'entering') {
         enteringCount++;
         assert.equal(f[i].centerU, '', `entry frame ${i} must not show %: ${JSON.stringify(f[i])}`);
@@ -755,381 +770,577 @@ try {
         maxDegPerSec = Math.max(maxDegPerSec, step * 60);
       }
     }
-    assert.ok(enteringCount >= 10, `expected smooth multi-frame entry, got ${enteringCount} entering frames`);
-    assert.ok(maxStepDeg <= 3.6 + 1e-3, `entry step exceeded 3.6°: ${maxStepDeg}`);
-    assert.ok(maxDegPerSec <= 216 + 1e-2, `entry speed exceeded 216°/s: ${maxDegPerSec}`);
-    assert.ok(Math.abs(f.at(-1).bladeAng - 339.5) < 0.01, `entry did not reach SEAM 339.5°: ${f.at(-1).bladeAng}`);
+    assert.ok(enteringCount >= 10, `expected smooth multi-frame entry, got ${enteringCount}`);
+    assert.ok(maxStepDeg <= 3.0 + 1e-4, `entry step exceeded 180/60=3.0°: ${maxStepDeg}`);
+    assert.ok(maxDegPerSec <= 180 + 1e-2, `entry speed exceeded 180°/s: ${maxDegPerSec}`);
+    assert.ok(Math.abs(f.at(-1).bladeAng - 339.5) < 0.01 && Math.abs(f.at(-1).renderedAng - 339.5) < 0.02, `entry did not reach 339.5°`);
     assert.equal(entryData.unknownTotalSample.centerU, '', 'unknown total must not show %');
     assert.equal(entryData.firstKnownSample.centerB, '0');
     assert.equal(entryData.firstKnownSample.centerU, '%');
-    assert.ok(Math.abs(entryData.firstKnownSample.bladeAng - 339.5) < 0.01, 'first 0% frame angle mismatch');
-    smoothReport.entry = {
-      startAng: f[0].bladeAng,
-      endAng: f.at(-1).bladeAng,
-      enteringFrames: enteringCount,
-      maxStepDeg: Number(maxStepDeg.toFixed(4)),
-      maxDegPerSec: Number(maxDegPerSec.toFixed(2)),
-      frames: f,
-    };
-    checks.push('smooth:entry-319-to-339.5');
-    console.log('PASS', 'smooth:entry-319-to-339.5', `maxStep=${maxStepDeg.toFixed(3)}°`, `maxSpeed=${maxDegPerSec.toFixed(1)}°/s`);
+    assert.ok(Math.abs(entryData.firstKnownSample.renderedAng - 339.5) < 0.02, 'first 0% frame s.blade.ang mismatch');
+    smoothReport.entry = { startAng: f[0].bladeAng, endAng: f.at(-1).bladeAng, enteringFrames: enteringCount, maxStepDeg: +maxStepDeg.toFixed(4), maxDegPerSec: +maxDegPerSec.toFixed(2) };
+    checks.push('cruise:entry-319-to-339.5-cap-180');
+    console.log('PASS', 'cruise:entry-319-to-339.5-cap-180', `maxStep=${maxStepDeg.toFixed(3)}°`, `maxSpeed=${maxDegPerSec.toFixed(1)}°/s`);
   }
 
-  // 18B) 复刻差距报告孤立 +5pp（49/230=21% -> 61/230=26%，60Hz 手动时钟）+ 同百分比重复事件不重启缓动
+  // 18A2) 入轨中途暂停与恢复（冻结入轨相位、不补暂停时长、恢复后平滑到 339.5° 再进 tracking）
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  const entryPause = await run(`(async () => {
+    mock.initialZero = true;
+    mock.click('confirmOk');
+    for (let k = 0; k < 20 && !state().analysis.seq; k++) await Promise.resolve();
+    const dt = 1 / 60;
+    for (let i = 0; i < 6; i++) __dashao.tickManual(dt);
+    const before = state();
+    btn('pause').click();
+    await Promise.resolve();
+    mock.jobs('paused', 12, 0, 0, { total: 230, saved: 12 });
+    const frozenAngs = [];
+    for (let i = 0; i < 12; i++) frozenAngs.push(__dashao.tickManual(dt).blade.ang);
+    mock.click('resume');
+    await Promise.resolve();
+    mock.jobs('running', 23, 0, 12, { total: 230 }); // 10%
+    let prev = state().bladeAng, maxStep = 0, minStep = Infinity, reachedTrack = false;
+    for (let i = 0; i < 30; i++) {
+      const s = __dashao.tickManual(dt);
+      const step = s.bladeAng - prev;
+      minStep = Math.min(minStep, step);
+      maxStep = Math.max(maxStep, step);
+      if (s.analysis.displayPhase === 'tracking') reachedTrack = true;
+      prev = s.bladeAng;
+    }
+    return { beforePhase: before.analysis.displayPhase, beforeAng: before.blade.ang, frozenAngs, minStep, maxStep, reachedTrack, finalAng: state().blade.ang };
+  })()`);
+  assert.equal(entryPause.beforePhase, 'entering');
+  assert.ok(entryPause.beforeAng > 320 && entryPause.beforeAng < 338, `expected mid-entry ang, got ${entryPause.beforeAng}`);
+  assert.ok(entryPause.frozenAngs.every(a => Math.abs(a - entryPause.beforeAng) <= 0.02), `entry drifted while paused: ${JSON.stringify(entryPause.frozenAngs)}`);
+  assert.ok(entryPause.minStep >= -1e-6 && entryPause.maxStep <= 3.0 + 1e-4, `entry resume step violation: min=${entryPause.minStep}, max=${entryPause.maxStep}`);
+  assert.equal(entryPause.reachedTrack, true);
+  assert.ok(entryPause.finalAng >= 339.5, `entry resume did not enter tracking past 339.5°: ${entryPause.finalAng}`);
+  smoothReport.entryPause = entryPause;
+  checks.push('cruise:entry-mid-pause-freeze-and-resume');
+  console.log('PASS', 'cruise:entry-mid-pause-freeze-and-resume', `frozenAt=${entryPause.beforeAng}°`, `maxStep=${entryPause.maxStep.toFixed(3)}°`);
+
+  // 18B) 距离巡航孤立 +5pp（21% -> 26%，60Hz）+ 同值重复事件不重启 + 0<g<=0.40 平稳收口不越界
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  await run(`mock.initialZero = true; mock.click('confirmOk')`);
+  await settle();
   const isolated60 = await run(`(() => {
-    mock.jobs('running', 49, 0, 12, { total: 230 });
-    mock.advance(1.0, 60);
+    mock.advance(0.3, 60); // finish entry
+    mock.jobs('running', 49, 0, 12, { total: 230 }); // 21%
+    mock.advance(3.2, 60); // settled at 21%
     const dt = 1 / 60;
     const sample = (s, ms) => ({
       ms: Number(ms.toFixed(2)),
       target: s.analysis.percent,
       displayPercent: s.analysis.displayPercent,
       displayVel: s.analysis.displayVel,
-      bladeAng: Number(s.bladeAng.toFixed(4)),
+      bladeAng: Number(s.bladeAng.toFixed(5)),
+      renderedAng: s.blade.ang,
       centerB: s.center[0].B,
       centerU: s.center[0].U,
-      centerC: s.center[0].C,
     });
-    const frames = [];
-    frames.push(sample(state(), 0));
-    mock.jobs('running', 61, 59, 12, { total: 230 });
+    const frames = [sample(state(), 0)];
+    mock.jobs('running', 61, 59, 12, { total: 230 }); // 26%
     const beforeTick = sample(state(), 0);
-    const bubbleTextImmediate = bubbleText();
-    for (let i = 1; i <= 14; i++) {
+    let bubbleAfterFirstFrame = '';
+    for (let i = 1; i <= 150; i++) {
       if (i === 3) {
-        // 同百分比重复事件（62/230 仍为 floor(6200/230)=26%）：不得重置速度或重启缓动
+        // 同百分比重复事件（62/230 仍为 26%）：不得重置速度或重启巡航
         mock.jobs('running', 62, 59, 12, { total: 230 });
       }
-      frames.push(sample(__dashao.tickManual(dt), i * dt * 1000));
+      const s = __dashao.tickManual(dt);
+      if (i === 1) bubbleAfterFirstFrame = bubbleText();
+      frames.push(sample(s, i * dt * 1000));
     }
-    return { beforeTick, bubbleTextImmediate, frames };
+    return { beforeTick, bubbleAfterFirstFrame, frames };
   })()`);
   {
-    const { beforeTick, bubbleTextImmediate, frames } = isolated60;
+    const { beforeTick, bubbleAfterFirstFrame, frames } = isolated60;
     assert.equal(beforeTick.target, 26, 'authoritative target must update immediately on packet');
-    assert.ok(bubbleTextImmediate.includes('已核对 61/230'), 'running bubble counts must update immediately');
-    assert.ok(Math.abs(beforeTick.bladeAng - frames[0].bladeAng) < 1e-4, `event arrival must not jump angle before tick: ${beforeTick.bladeAng} vs ${frames[0].bladeAng}`);
-    assert.equal(beforeTick.centerB, '21', 'center % must stay synced with display before tick');
+    assert.ok(bubbleAfterFirstFrame.includes('已核对 61/230'), 'running bubble counts must reflect latest packet on rAF');
+    assert.ok(Math.abs(beforeTick.bladeAng - frames[0].bladeAng) < 1e-4, 'event arrival must not jump angle before tick');
+    assert.equal(beforeTick.centerB, '21', 'center % must stay synced before tick');
     const targetAng = 339.5 + 3.6 * 26;
-    let maxStepDeg = 0, settleMs = null;
+    let maxStepDeg = 0;
     for (let i = 1; i < frames.length; i++) {
       const step = frames[i].bladeAng - frames[i - 1].bladeAng;
-      assert.ok(step >= -1e-6, `isolated +5pp went backward at frame ${i}: ${step}`);
-      assert.ok(frames[i].bladeAng <= targetAng + 1e-4, `isolated +5pp overshot target at frame ${i}: ${frames[i].bladeAng}`);
+      assert.ok(step >= -1e-6 && step <= 3.0 + 1e-4, `isolated +5pp step out of [0,3°] at frame ${i}: ${step}`);
+      assert.ok(frames[i].bladeAng <= targetAng + 1e-4, `isolated +5pp overshot at frame ${i}: ${frames[i].bladeAng}`);
+      assert.ok(Math.abs(frames[i].renderedAng - Number(frames[i].bladeAng.toFixed(2))) <= 0.015, `s.blade.ang mismatch at frame ${i}`);
       const expectedCenter = String(Math.min(95, Math.floor((frames[i].bladeAng - 339.5) / 3.6 + 1e-6)));
-      assert.equal(frames[i].centerB, expectedCenter, `center % diverged from angle at frame ${i}: ${JSON.stringify(frames[i])}`);
+      assert.equal(frames[i].centerB, expectedCenter, `center B diverged at frame ${i}: ${JSON.stringify(frames[i])}`);
       assert.equal(frames[i].centerU, '%');
       maxStepDeg = Math.max(maxStepDeg, step);
-      if (settleMs === null && Math.abs(targetAng - frames[i].bladeAng) <= 0.05) settleMs = frames[i].ms;
     }
-    // 核对第 3 帧重复 26% 事件未重启缓动（第 4 帧步进仍正常推进，未回落到 0 起步）
     const step3 = frames[3].bladeAng - frames[2].bladeAng;
     const step4 = frames[4].bladeAng - frames[3].bladeAng;
-    assert.ok(step4 >= step3 * 0.8, `duplicate same-percent event restarted easing: step3=${step3}, step4=${step4}`);
-    assert.ok(maxStepDeg <= 3.2, `isolated +5pp 60Hz peak step exceeded 3.2°: ${maxStepDeg}`);
-    assert.ok(settleMs !== null && settleMs >= 120 && settleMs <= 180, `isolated +5pp settle time out of [120,180]ms: ${settleMs}`);
-    assert.ok(Math.abs(frames.at(-1).bladeAng - targetAng) <= 0.01, `isolated +5pp final error too large`);
-    smoothReport.isolated60 = {
-      beforeTick,
-      maxStepDeg: Number(maxStepDeg.toFixed(4)),
-      maxDegPerSec: Number((maxStepDeg * 60).toFixed(2)),
-      settleMs,
-      frames,
-    };
-    checks.push('smooth:isolated-+5pp-60Hz');
-    console.log('PASS', 'smooth:isolated-+5pp-60Hz', `maxStep=${maxStepDeg.toFixed(3)}°`, `settleMs=${settleMs}`);
+    assert.ok(step4 >= step3 * 0.85, `duplicate same-percent event interrupted cruise: step3=${step3}, step4=${step4}`);
+    assert.ok(Math.abs(frames.at(-1).bladeAng - targetAng) <= 1e-4 && Math.abs(frames.at(-1).renderedAng - Number(targetAng.toFixed(2))) <= 0.015, `isolated +5pp did not land cleanly at 26%: ${JSON.stringify(frames.at(-1))}`);
+    assert.equal(frames.at(-1).displayVel, 0, 'settled velocity must be 0');
+    smoothReport.isolated60 = { maxStepDeg: +maxStepDeg.toFixed(4), finalAng: frames.at(-1).renderedAng, finalCenterB: frames.at(-1).centerB };
+    checks.push('cruise:isolated-+5pp-60Hz-and-land');
+    console.log('PASS', 'cruise:isolated-+5pp-60Hz-and-land', `maxStep=${maxStepDeg.toFixed(3)}°`, `final=${frames.at(-1).renderedAng}°`);
   }
 
-  // 18C) 30Hz / 60Hz / 120Hz 按 dt 归一速度与落定断言（非固定步数）
-  const multiHz = await run(`(() => {
-    const out = {};
-    const pairs = [[30, 72], [60, 83], [120, 95]]; // +5pp each: 26->31, 31->36, 36->41 (total=230)
-    for (const [hz, nextChecked] of pairs) {
-      const dt = 1 / hz;
-      const startAng = state().bladeAng;
-      mock.jobs('running', nextChecked, 20, 10, { total: 230 });
-      const targetPct = state().analysis.percent;
-      const targetAng = 339.5 + 3.6 * targetPct;
-      let prev = startAng, maxDegPerSec = 0, maxStep = 0, settleMs = null, minStep = Infinity, maxOver = 0;
-      const totalSteps = Math.ceil(0.25 * hz);
-      for (let i = 1; i <= totalSteps; i++) {
+  // 18C) 30Hz / 60Hz / 120Hz 与抖动时钟循环 [16.67,16.67,33.33,50,100,16.67,16.67] 实页瞬发回执验收（非固定步数）
+  const clockResults = {};
+  for (const [label, clockMs, minLap, maxLap, maxPeak, minFlashFrames] of [
+    ['30Hz', [1000 / 30], 2099, 2101, 6.0001, 45],
+    ['60Hz', [1000 / 60], 2082, 2085, 3.0001, 90],
+    ['120Hz', [1000 / 120], 2082, 2085, 1.5001, 180],
+    ['jank', [16.67, 16.67, 33.33, 50, 100, 16.67, 16.67], 3100, 3140, 6.0001, 30],
+  ]) {
+    await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+    await run(`mock.click('start')`);
+    await settle();
+    await run(`mock.initialZero = true; mock.click('confirmOk')`);
+    await settle();
+    const res = await run(`(() => {
+      mock.advance(0.3, 60); // finish entry at 0%
+      const clock = ${JSON.stringify(clockMs)};
+      const angBeforePub = state().bladeAng;
+      mock.jobs('published', 230, 0, 0, { ...mock.receipt, total: 230, percent: 100 });
+      const eventJump = Math.abs(state().bladeAng - angBeforePub);
+      let t = 0, prev = state().bladeAng, maxStep = 0, minStep = Infinity, speedBad = 0, angMismatch = 0, premature = 0;
+      let first100 = null, flashEnd = null, flashFrames = 0, totalDeg = 0;
+      for (let i = 0; i < 800; i++) {
+        const ms = clock[i % clock.length], dt = ms / 1000, h = Math.min(dt, 1 / 30);
         const s = __dashao.tickManual(dt);
+        t += ms;
+        if (s.analysis.displayPhase === 'done') { flashEnd = t; break; }
         const step = s.bladeAng - prev;
         minStep = Math.min(minStep, step);
-        maxStep = Math.max(maxStep, step);
-        maxDegPerSec = Math.max(maxDegPerSec, step / dt);
-        maxOver = Math.max(maxOver, s.bladeAng - targetAng);
-        if (settleMs === null && Math.abs(targetAng - s.bladeAng) <= 0.05) settleMs = Number((i * dt * 1000).toFixed(2));
+        if (step > 180 * h + 1e-4) speedBad++;
+        if (Math.abs(s.blade.ang - Number(s.bladeAng.toFixed(2))) > 0.015) angMismatch++;
+        if (!s.analysis.flashActive) {
+          maxStep = Math.max(maxStep, step);
+          totalDeg += step;
+          if (s.center[0].A === '已发布' || (s.center[0].B === '100' && s.center[0].U === '%')) premature++;
+        } else {
+          if (first100 === null) { first100 = t; totalDeg += step; maxStep = Math.max(maxStep, step); }
+          if (s.center[0].B === '100' && s.center[0].U === '%' && s.center[0].A === '已发布') flashFrames++;
+        }
         prev = s.bladeAng;
       }
-      out[hz] = { targetPct, maxStepDeg: Number(maxStep.toFixed(4)), maxDegPerSec: Number(maxDegPerSec.toFixed(2)), settleMs, minStep: Number(minStep.toFixed(6)), maxOver: Number(maxOver.toFixed(6)) };
-    }
-    return out;
-  })()`);
-  for (const hz of [30, 60, 120]) {
-    const r = multiHz[hz];
-    assert.ok(r.minStep >= -1e-6, `${hz}Hz backward step: ${r.minStep}`);
-    assert.ok(r.maxOver <= 1e-4, `${hz}Hz overshoot: ${r.maxOver}`);
-    assert.ok(r.maxDegPerSec <= 192 && r.maxDegPerSec <= 216, `${hz}Hz speed too high: ${r.maxDegPerSec}`);
-    assert.ok(r.settleMs !== null && r.settleMs >= 120 && r.settleMs <= 180, `${hz}Hz settleMs out of [120,180]: ${r.settleMs}`);
+      return { eventJump, lapMs: +first100.toFixed(2), totalDeg: +totalDeg.toFixed(4), flashMs: +(flashEnd - first100).toFixed(2), flashFrames, maxStep: +maxStep.toFixed(4), minStep: +minStep.toFixed(6), speedBad, angMismatch, premature };
+    })()`);
+    assert.equal(res.eventJump, 0, `${label} event jumped angle`);
+    assert.ok(res.minStep >= -1e-6 && res.speedBad === 0 && res.angMismatch === 0 && res.premature === 0, `${label} violations: ${JSON.stringify(res)}`);
+    assert.ok(res.lapMs >= minLap && res.lapMs <= maxLap && res.lapMs >= 2000, `${label} lapMs=${res.lapMs}`);
+    assert.ok(Math.abs(res.totalDeg - 360) < 0.01, `${label} totalDeg=${res.totalDeg}`);
+    assert.ok(res.maxStep <= maxPeak, `${label} maxStep=${res.maxStep} > ${maxPeak}`);
+    assert.ok(res.flashMs >= 1500 - 1e-2 && res.flashFrames >= minFlashFrames, `${label} flash=${res.flashMs}ms/${res.flashFrames}f`);
+    clockResults[label] = res;
   }
-  smoothReport.multiHz = multiHz;
-  checks.push('smooth:30-60-120Hz-dt-normalized');
-  console.log('PASS', 'smooth:30-60-120Hz-dt-normalized', JSON.stringify(multiHz));
+  smoothReport.multiHzAndJank = clockResults;
+  checks.push('cruise:30-60-120Hz-and-jank-instant-lap-and-flash');
+  console.log('PASS', 'cruise:30-60-120Hz-and-jank-instant-lap-and-flash', JSON.stringify(clockResults));
 
-  // 18D) 连续来包单调接续（不得每包清零速度），角速度 ≤216°/s（60Hz & 30Hz & 120Hz 检验）
-  const continuous = await run(`(() => {
-    const dt = 1 / 60;
-    const startPct = state().analysis.percent; // 41
-    const frames = [];
-    const packetCheckpoints = [];
-    let nextChecked = 102; // ~44%, then +7 items (~+3pp) every 3 frames (50ms) for 8 packets -> ~65%
-    let maxDegPerSec = 0, minStep = Infinity, maxOver = 0;
-    let prevAng = state().bladeAng;
-    for (let i = 1; i <= 54; i++) {
-      if (i <= 24 && (i - 1) % 3 === 0) {
-        const velBefore = state().analysis.displayVel;
-        mock.jobs('running', nextChecked, 10, 10, { total: 230 });
-        const velAfter = state().analysis.displayVel;
-        packetCheckpoints.push({ frame: i, target: state().analysis.percent, velBefore, velAfter });
-        nextChecked += 7;
+  // 18D) 真实页面三组合成回放（mixed/network/uniform 60Hz）+ 长断包 stall 压测 + 连续流速度保留
+  const pageReplays = {};
+  const replayDefs = {
+    mixed: (() => {
+      const ts = [1280, 1320, 2110, 2200, 3240, 3300, 3960, 3980, 5260, 5400, 6170, 6260];
+      let n = 96; const evs = [{ ms: 0, n, phase: 'running' }];
+      for (let i = 0; i < ts.length; i++) {
+        if (i % 2 === 0) { const send = i ? ts[i - 1] + 10 : 10; evs.push({ ms: send, n, phase: 'running' }, { ms: send + 5, n, phase: 'running' }); }
+        n = Math.min(230, n + 12); evs.push({ ms: ts[i], n, phase: 'running' });
       }
-      const s = __dashao.tickManual(dt);
-      const step = s.bladeAng - prevAng;
-      const degPerSec = step / dt;
-      minStep = Math.min(minStep, step);
-      maxDegPerSec = Math.max(maxDegPerSec, degPerSec);
-      const targetAng = 339.5 + 3.6 * s.analysis.percent;
-      maxOver = Math.max(maxOver, s.bladeAng - targetAng);
-      const expectedCenter = String(Math.min(95, Math.floor((s.bladeAng - 339.5) / 3.6 + 1e-6)));
-      frames.push({
-        ms: Number((i * dt * 1000).toFixed(2)),
-        target: s.analysis.percent,
-        displayPercent: Number(s.analysis.displayPercent.toFixed(3)),
-        velDegPerSec: Number((s.analysis.displayVel * 3.6).toFixed(2)),
-        bladeAng: Number(s.bladeAng.toFixed(4)),
-        stepDeg: Number(step.toFixed(4)),
-        centerB: s.center[0].B,
-        centerMatch: s.center[0].B === expectedCenter && s.center[0].U === '%',
-      });
-      prevAng = s.bladeAng;
-    }
-    return { startPct, finalTarget: state().analysis.percent, finalDisplay: state().analysis.displayPercent, maxDegPerSec: Number(maxDegPerSec.toFixed(2)), minStep: Number(minStep.toFixed(6)), maxOver: Number(maxOver.toFixed(6)), packetCheckpoints, frames };
-  })()`);
-  {
-    assert.ok(continuous.minStep >= -1e-6, `continuous stream went backward: ${continuous.minStep}`);
-    assert.ok(continuous.maxOver <= 1e-4, `continuous stream overshot: ${continuous.maxOver}`);
-    assert.ok(continuous.maxDegPerSec <= 216 + 1e-2, `continuous stream exceeded 216°/s: ${continuous.maxDegPerSec}`);
-    assert.ok(continuous.frames.every(x => x.centerMatch), 'continuous stream center % diverged from blade angle');
-    // 第 2..8 个连续包到达时，速度均 > 0 且未在来包时被清零
-    for (const cp of continuous.packetCheckpoints.slice(1)) {
-      assert.ok(cp.velBefore > 1 && cp.velAfter === cp.velBefore, `continuous packet reset velocity: ${JSON.stringify(cp)}`);
-    }
-    assert.ok(Math.abs(continuous.finalDisplay - continuous.finalTarget) < 0.01, `continuous stream failed to settle`);
-    smoothReport.continuous = {
-      startPct: continuous.startPct,
-      finalTarget: continuous.finalTarget,
-      maxDegPerSec: continuous.maxDegPerSec,
-      packetCheckpoints: continuous.packetCheckpoints,
-      frames: continuous.frames.slice(0, 30),
-    };
-    checks.push('smooth:continuous-packets-monotonic-capped');
-    console.log('PASS', 'smooth:continuous-packets-monotonic-capped', `maxSpeed=${continuous.maxDegPerSec}°/s`);
+      return [...evs, { ms: ts.at(-1) + 30, n: 230, phase: 'saving' }, { ms: 6600, n: 230, phase: 'published' }];
+    })(),
+    network: (() => {
+      const ts = [620, 680, 1660, 1700, 2400, 2480, 3380, 3420, 4620, 4820, 5310, 5370, 6050, 6170, 7200, 7220, 7860, 7890, 8810, 8920];
+      let n = 0; const evs = [{ ms: 0, n, phase: 'running' }];
+      for (let i = 0; i < ts.length; i++) {
+        if (i % 2 === 0) { const send = i ? ts[i - 1] + 10 : 10; evs.push({ ms: send, n, phase: 'running' }, { ms: send + 5, n, phase: 'running' }); }
+        n = Math.min(230, n + 12); evs.push({ ms: ts[i], n, phase: 'running' });
+      }
+      return [...evs, { ms: ts.at(-1) + 30, n: 230, phase: 'saving' }, { ms: 9120, n: 230, phase: 'published' }];
+    })(),
+    uniform: [...Array.from({ length: 230 }, (_, i) => ({ ms: i * 25, n: i + 1, phase: 'running' })), { ms: 5800, n: 230, phase: 'saving' }, { ms: 6000, n: 230, phase: 'published' }],
+    stall: [{ ms: 0, n: 96, phase: 'running' }, { ms: 4000, n: 230, phase: 'saving' }, { ms: 8000, n: 230, phase: 'saveFailed' }, { ms: 9000, n: 230, phase: 'published' }],
+  };
+  const baselineVarB = { mixed: 7359.9705, network: 5891.9293 };
+  for (const [key, events] of Object.entries(replayDefs)) {
+    await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+    await run(`mock.click('start')`);
+    await settle();
+    await run(`mock.initialZero = true; mock.click('confirmOk')`);
+    await settle();
+    const res = await run(`(() => {
+      mock.advance(0.3, 60); // finish entry
+      const evs = ${JSON.stringify(events)};
+      const dt = 1 / 60, msStep = 1000 / 60;
+      let idx = 0, t = 0, start = null, receipt = null, first100 = null, flashEnd = null, flashFrames = 0;
+      let prev = state().bladeAng, maxStep = 0, speedBad = 0, backBad = 0, overBad = 0, evJump = 0, angBad = 0, premature = 0;
+      let peakLag = 0, maxAfter4sPreReceipt = 0;
+      const moving = [];
+      for (let k = 0; k < 1400; k++) {
+        if (state().analysis.displayPhase === 'done') break;
+        while (idx < evs.length && evs[idx].ms <= t + 1e-6) {
+          const e = evs[idx++];
+          const before = state().bladeAng;
+          if (e.phase === 'published') {
+            receipt = t;
+            mock.jobs('published', 230, 0, 0, { ...mock.receipt, total: 230, percent: 100 });
+          } else {
+            mock.jobs(e.phase, e.n, 0, e.phase === 'running' ? Math.min(230 - e.n, 24) : 0, { total: 230 });
+            if (start === null && Math.floor(e.n * 100 / 230) > 0) start = t;
+          }
+          if (Math.abs(state().bladeAng - before) > 1e-6) evJump++;
+        }
+        const s = __dashao.tickManual(dt);
+        t += msStep;
+        if (s.analysis.displayPhase === 'done') { flashEnd = t; break; }
+        const step = s.bladeAng - prev;
+        const speed = step / dt;
+        const target = s.analysis.displayTarget ?? 0;
+        const x = s.analysis.displayPercent ?? 0;
+        if (step < -1e-6) backBad++;
+        if (step > 3.0 + 1e-4) speedBad++;
+        if (x > target + 1e-6) overBad++;
+        if (Math.abs(s.blade.ang - Number(s.bladeAng.toFixed(2))) > 0.015) angBad++;
+        if (receipt === null) {
+          peakLag = Math.max(peakLag, target - (x - step / 3.6));
+          maxAfter4sPreReceipt = Math.max(maxAfter4sPreReceipt, x);
+        }
+        if (!s.analysis.flashActive) {
+          maxStep = Math.max(maxStep, step);
+          if (s.center[0].A === '已发布' || (s.center[0].B === '100' && s.center[0].U === '%')) premature++;
+          if (start !== null && t > start + 1e-6) moving.push([msStep, step, speed]);
+        } else {
+          if (first100 === null) {
+            first100 = t;
+            maxStep = Math.max(maxStep, step);
+            if (start !== null) moving.push([msStep, step, speed]);
+          }
+          if (s.center[0].B === '100' && s.center[0].U === '%' && s.center[0].A === '已发布') flashFrames++;
+        }
+        prev = s.bladeAng;
+      }
+      const activeMs = moving.reduce((a, r) => a + r[0], 0);
+      const totalDeg = moving.reduce((a, r) => a + r[1], 0);
+      const mean = totalDeg * 1000 / activeMs;
+      const variance = moving.reduce((a, r) => a + r[0] * (r[2] - mean) ** 2, 0) / activeMs;
+      const ep = lim => { let l = 0, out = []; for (const r of moving) { if (r[2] <= lim) l += r[0]; else { if (l >= 100 - 1e-6) out.push(l); l = 0; } } if (l >= 100 - 1e-6) out.push(l); return { count: out.length, totalMs: +out.reduce((a, b) => a + b, 0).toFixed(2) }; };
+      return { activeMs: +activeMs.toFixed(2), totalDeg: +totalDeg.toFixed(4), postMs: +(first100 - receipt).toFixed(2), flashMs: +(flashEnd - first100).toFixed(2), flashFrames, maxStep: +maxStep.toFixed(4), variance: +variance.toFixed(2), stops: ep(1), slow: ep(5), peakLag: +peakLag.toFixed(4), maxPreReceipt: +maxAfter4sPreReceipt.toFixed(4), bad: { speedBad, backBad, overBad, evJump, angBad, premature } };
+    })()`);
+    for (const [bk, bv] of Object.entries(res.bad)) assert.equal(bv, 0, `${key} bad ${bk}=${bv}`);
+    assert.ok(res.activeMs >= 2000 - 1e-2 && Math.abs(res.totalDeg - 360) < 0.01, `${key} lap=${res.activeMs}/${res.totalDeg}`);
+    assert.ok(res.maxStep <= 3.0 + 1e-4, `${key} maxStep=${res.maxStep}`);
+    assert.ok(res.flashMs >= 1500 - 1e-2 && res.flashFrames >= 90, `${key} flash=${res.flashMs}ms/${res.flashFrames}f`);
+    if (key !== 'stall') assert.equal(res.stops.count, 0, `${key} expected 0 stops, got ${JSON.stringify(res.stops)}`);
+    else assert.ok(res.maxPreReceipt <= 95 + 1e-6, `stall exceeded 95 before receipt: ${res.maxPreReceipt}`);
+    if (baselineVarB[key]) assert.ok(res.variance <= 0.30 * baselineVarB[key], `${key} variance ${res.variance} > 30% of B ${baselineVarB[key]}`);
+    pageReplays[key] = res;
   }
+  smoothReport.pageReplays = pageReplays;
+  checks.push('cruise:page-replays-mixed-network-uniform-stall');
+  console.log('PASS', 'cruise:page-replays-mixed-network-uniform-stall', JSON.stringify(Object.fromEntries(Object.entries(pageReplays).map(([k, v]) => [k, { maxStep: v.maxStep, variance: v.variance, stops: v.stops.count, lag: v.peakLag, flashF: v.flashFrames }]))));
 
-  // 18E) 暂停中途冻结显示值（计数继续按包更新）+ 恢复从冻结值接续
+  // 18E) 暂停冻结（含 mixed [500,1500] 精准压力用例 x=19.73279 / 恢复首步 0.422°）+ 自动重试延续 + 旧代迟包拦截
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  await run(`mock.initialZero = true; mock.click('confirmOk')`);
+  await settle();
   const pauseResume = await run(`(async () => {
+    mock.advance(0.3, 60); // finish entry
     const dt = 1 / 60;
-    // 推送新目标（151 -> 196, ~65% -> 85%），追 4 帧后中途点暂停
-    mock.jobs('running', 196, 5, 10, { total: 230 });
-    for (let i = 0; i < 4; i++) __dashao.tickManual(dt);
+    mock.jobs('running', 96, 0, 24, { total: 230 }); // 41%
+    for (let i = 0; i < 30; i++) __dashao.tickManual(dt); // 500ms -> x=19.73279
     const beforePause = state();
-    // 直接触发暂停按钮
     btn('pause').click();
     await Promise.resolve();
-    const atPause = state();
-    // 在途回包增加已保存计数（202/230）
-    mock.jobs('paused', 202, 5, 0, { total: 230, saved: 202 });
+    mock.jobs('paused', 120, 5, 0, { total: 230, saved: 120 }); // in-flight count increases while paused
     const pausedFrames = [];
-    for (let i = 1; i <= 12; i++) {
+    for (let i = 1; i <= 60; i++) {
       const s = __dashao.tickManual(dt);
-      pausedFrames.push({ ms: Number((i * dt * 1000).toFixed(2)), bladeAng: Number(s.bladeAng.toFixed(4)), displayPercent: s.analysis.displayPercent, centerB: s.center[0].B, centerC: s.center[0].C });
+      pausedFrames.push({ bladeAng: Number(s.bladeAng.toFixed(5)), renderedAng: s.blade.ang, centerB: s.center[0].B, centerC: s.center[0].C });
     }
     const pausedBubbleText = bubbleText();
-    // 点击静态暂停气泡「继续」并推进，核对从冻结值单调接续到目标
+    // Stale old-gen packet during pause must be ignored
+    mock.staleEvents();
     mock.click('resume');
     await Promise.resolve();
-    const resumeFrames = [];
-    let prev = state().bladeAng, maxDegPerSec = 0, minStep = Infinity;
-    for (let i = 1; i <= 40; i++) {
+    mock.jobs('running', 120, 5, 12, { total: 230 }); // 52%
+    const prev = state().bladeAng;
+    const firstResume = __dashao.tickManual(dt);
+    const resumeFirstStep = firstResume.bladeAng - prev;
+    let p = firstResume.bladeAng, maxDegPerSec = resumeFirstStep / dt, minStep = resumeFirstStep;
+    for (let i = 1; i < 200; i++) {
       const s = __dashao.tickManual(dt);
-      const step = s.bladeAng - prev;
+      const step = s.bladeAng - p;
       minStep = Math.min(minStep, step);
       maxDegPerSec = Math.max(maxDegPerSec, step / dt);
-      resumeFrames.push({ ms: Number((i * dt * 1000).toFixed(2)), bladeAng: Number(s.bladeAng.toFixed(4)), displayPercent: Number(s.analysis.displayPercent.toFixed(3)), centerB: s.center[0].B });
-      prev = s.bladeAng;
+      p = s.bladeAng;
     }
-    return {
-      frozenDisplay: beforePause.analysis.displayPercent,
-      frozenAng: Number(beforePause.bladeAng.toFixed(4)),
-      atPauseFrozen: atPause.analysis.displayFrozen,
-      atPauseAng: Number(atPause.bladeAng.toFixed(4)),
-      pausedBubbleText,
-      pausedFrames,
-      resumeFrames: resumeFrames.slice(0, 15),
-      finalDisplay: state().analysis.displayPercent,
-      finalTarget: state().analysis.percent,
-      resumeMaxDegPerSec: Number(maxDegPerSec.toFixed(2)),
-      resumeMinStep: Number(minStep.toFixed(6)),
-    };
-  })()`);
-  {
-    assert.ok(pauseResume.frozenDisplay > 65.5 && pauseResume.frozenDisplay < 84, `expected mid-flight pause display, got ${pauseResume.frozenDisplay}`);
-    assert.equal(pauseResume.atPauseFrozen, true);
-    assert.ok(Math.abs(pauseResume.atPauseAng - pauseResume.frozenAng) < 1e-4, 'pause click jumped angle');
-    assert.ok(pauseResume.pausedBubbleText.includes('已保存 202 项 · 未发布'), 'in-flight saved count must update in paused bubble');
-    for (const pf of pauseResume.pausedFrames) {
-      assert.ok(Math.abs(pf.bladeAng - pauseResume.frozenAng) < 1e-4, `paused display drifted: ${JSON.stringify(pf)}`);
-      assert.ok(pf.centerC.includes('202 / 230'), 'center count subtitle should reflect in-flight count');
-    }
-    assert.ok(pauseResume.resumeMinStep >= -1e-6, `resume went backward: ${pauseResume.resumeMinStep}`);
-    assert.ok(pauseResume.resumeMaxDegPerSec <= 216 + 1e-2, `resume exceeded 216°/s: ${pauseResume.resumeMaxDegPerSec}`);
-    assert.ok(Math.abs(pauseResume.finalDisplay - pauseResume.finalTarget) < 0.01, 'resume failed to settle at target');
-    smoothReport.pauseResume = pauseResume;
-    checks.push('smooth:mid-flight-pause-freeze-and-resume');
-    console.log('PASS', 'smooth:mid-flight-pause-freeze-and-resume', `frozenAt=${pauseResume.frozenDisplay.toFixed(2)}%`, `resumeMaxSpeed=${pauseResume.resumeMaxDegPerSec}°/s`);
-  }
-
-  // 18E2) incomplete + 自动重试链延续同一显示轨迹（不重置、只进不退）
-  const retryContinuity = await run(`(async () => {
-    const beforeDisplay = state().analysis.displayPercent;
-    const beforeAng = state().bladeAng;
+    // incomplete + auto-retry continuity
+    const beforeRetryDisp = state().analysis.displayPercent;
     const retriesBefore = mock.count('ai_retry_failed');
     mock.jobs('incomplete', 207, 3, 0, { total: 230 }); // 90%
     await new Promise(r => setTimeout(r, 10));
-    const afterAutoRetry = state();
-    let prev = beforeAng, minStep = Infinity;
+    let rp = state().bladeAng, retryMinStep = Infinity;
     for (let i = 0; i < 30; i++) {
-      const s = __dashao.tickManual(1 / 60);
-      minStep = Math.min(minStep, s.bladeAng - prev);
-      prev = s.bladeAng;
+      const s = __dashao.tickManual(dt);
+      retryMinStep = Math.min(retryMinStep, s.bladeAng - rp);
+      rp = s.bladeAng;
     }
     return {
-      beforeDisplay,
-      afterDisplay: afterAutoRetry.analysis.displayPercent,
-      afterTarget: afterAutoRetry.analysis.percent,
-      finalDisplay: state().analysis.displayPercent,
+      frozenDisplay: beforePause.analysis.displayPercent,
+      frozenAng: beforePause.bladeAng,
+      frozenCount: pausedFrames.length,
+      pausedMaxDrift: Math.max(...pausedFrames.map(f => Math.abs(f.bladeAng - beforePause.bladeAng))),
+      pausedCountUpdated: pausedFrames.every(f => f.centerC.includes('120 / 230')) && pausedBubbleText.includes('已保存 120 项 · 未发布'),
+      resumeFirstStep: +resumeFirstStep.toFixed(5),
+      resumeMaxDegPerSec: +maxDegPerSec.toFixed(2),
+      resumeMinStep: +minStep.toFixed(6),
       retryFired: mock.count('ai_retry_failed') === retriesBefore + 1,
-      minStep: Number(minStep.toFixed(6)),
+      retryContinuous: state().analysis.displayPercent >= beforeRetryDisp && retryMinStep >= -1e-6,
     };
   })()`);
-  {
-    assert.equal(retryContinuity.retryFired, true, 'auto-retry should fire on incomplete with failed items');
-    assert.ok(retryContinuity.afterDisplay >= retryContinuity.beforeDisplay - 1e-6, 'auto-retry reset displayPercent');
-    assert.ok(retryContinuity.minStep >= -1e-6, `auto-retry display went backward: ${retryContinuity.minStep}`);
-    assert.ok(Math.abs(retryContinuity.finalDisplay - retryContinuity.afterTarget) < 0.01);
-    smoothReport.retryContinuity = retryContinuity;
-    checks.push('smooth:incomplete-auto-retry-continuity');
-    console.log('PASS', 'smooth:incomplete-auto-retry-continuity', `${retryContinuity.beforeDisplay.toFixed(1)}% -> ${retryContinuity.finalDisplay.toFixed(1)}%`);
-  }
+  assert.ok(Math.abs(pauseResume.frozenDisplay - 19.73279) < 0.01, `expected hold ~19.73279, got ${pauseResume.frozenDisplay}`);
+  assert.equal(pauseResume.frozenCount, 60);
+  assert.ok(pauseResume.pausedMaxDrift < 1e-5, `paused drifted: ${pauseResume.pausedMaxDrift}`);
+  assert.equal(pauseResume.pausedCountUpdated, true);
+  assert.ok(Math.abs(pauseResume.resumeFirstStep - 0.4218) < 0.01, `expected resume step ~0.422°, got ${pauseResume.resumeFirstStep}`);
+  assert.ok(pauseResume.resumeMinStep >= -1e-6 && pauseResume.resumeMaxDegPerSec <= 180 + 1e-2);
+  assert.equal(pauseResume.retryFired, true);
+  assert.equal(pauseResume.retryContinuous, true);
+  smoothReport.pauseResume = pauseResume;
+  checks.push('cruise:pause-freeze-resume-retry-and-stale-reject');
+  console.log('PASS', 'cruise:pause-freeze-resume-retry-and-stale-reject', `hold=${pauseResume.frozenDisplay.toFixed(5)}%`, `resume1st=${pauseResume.resumeFirstStep}°`);
 
-  // 18F) 95% 封顶 -> saveFailed 仍封顶 -> 有效回执打开 95->100 末段 -> 动画未完下钻即刻可用 -> 100% 闪现结束短回位 319°
-  const publishTail = await run(`(() => {
+  // 18F) 发布链四入口（95→回执、入轨中→回执、0%→回执、跟踪中途→回执）+ saveFailed/无效回执封顶 + 隐藏暂停闪现计时 + handoff 180°/s 一次性限幅
+  const publishChain = {};
+  // 18F-1: 95 静止 -> saveFailed/无效回执不越 95 -> 有效回执 -> 250ms 收尾（中性文案）-> ≥90 帧 100% 闪现（含隐藏/恢复不补帧测试）-> handoff ≤180°/s & ≤1/30s 限幅回位 319°
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  await run(`mock.initialZero = true; mock.click('confirmOk')`);
+  await settle();
+  publishChain.from95 = await run(`(() => {
     const dt = 1 / 60;
+    mock.advance(0.3, 60);
     mock.jobs('running', 225, 0, 5, { total: 230 }); // 95% cap
-    mock.advance(0.6, 60);
-    const atCap = { target: state().analysis.percent, display: state().analysis.displayPercent, bladeAng: Number(state().bladeAng.toFixed(4)) };
+    mock.advance(4.2, 60);
+    const atCap = { target: state().analysis.percent, display: state().analysis.displayPercent, ang: state().blade.ang };
     mock.jobs('saveFailed', 230, 0, 0, { total: 230 });
     mock.advance(0.2, 60);
-    const atSaveFailed = { target: state().analysis.percent, display: state().analysis.displayPercent, bladeAng: Number(state().bladeAng.toFixed(4)) };
-    // 有效回执到达
+    const atSaveFailed = { target: state().analysis.percent, display: state().analysis.displayPercent, ang: state().blade.ang };
+    // 无效回执（缺 summary）不得放开 95%
+    mock.invalidPublish();
+    mock.advance(0.2, 60);
+    const afterInvalid = { phase: state().analysis.phase, target: state().analysis.percent, ang: state().blade.ang };
+    // 有效回执
     mock.jobs('published', 230, 0, 0, { ...mock.receipt, total: 230, percent: 100 });
-    const immediate = {
-      phase: state().analysis.phase,
-      busy: state().analysis.busy,
-      displayPercent: state().analysis.displayPercent,
-      bladeAng: Number(state().bladeAng.toFixed(4)),
-      hasSummary: panel().innerText.includes('建议整理 33'),
-      canDrillNow: Boolean(btn('all') && !btn('all').disabled),
-    };
-    const tailFrames = [];
-    let prev = state().bladeAng, tailMaxStep = 0, tailSettleMs = null;
-    for (let i = 1; i <= 15; i++) {
+    const immediate = { phase: state().analysis.phase, finishing: state().analysis.finishing, flashActive: state().analysis.flashActive, centerA: state().center[0].A, centerB: state().center[0].B, centerC: state().center[0].C, ang: state().blade.ang, hasSummary: panel().innerText.includes('建议整理 33') };
+    let prev = state().bladeAng, tailMaxStep = 0, tailMs = null, premature = 0;
+    for (let i = 1; i <= 20; i++) {
       const s = __dashao.tickManual(dt);
       const step = s.bladeAng - prev;
       tailMaxStep = Math.max(tailMaxStep, step);
-      if (tailSettleMs === null && Math.abs(699.5 - s.bladeAng) <= 0.05) tailSettleMs = Number((i * dt * 1000).toFixed(2));
-      tailFrames.push({
-        ms: Number((i * dt * 1000).toFixed(2)),
-        displayPercent: Number(s.analysis.displayPercent.toFixed(3)),
-        bladeAng: Number(s.bladeAng.toFixed(4)),
-        stepDeg: Number(step.toFixed(4)),
-        centerB: s.center[0].B,
-        centerU: s.center[0].U,
-        flashActive: s.analysis.flashActive,
-      });
       prev = s.bladeAng;
+      if (s.analysis.flashActive) { tailMs = +(i * dt * 1000).toFixed(2); break; }
+      if (s.center[0].A === '已发布' || (s.center[0].B === '100' && s.center[0].U === '%')) premature++;
     }
-    // 推进至 1.5s 闪现结束并采集回位 339.5° -> 319° 逐帧
-    const returnFrames = [];
-    let returnMaxStep = 0, flashEndMs = null;
-    let prevReturn = state().bladeAng;
-    for (let i = 16; i <= 150; i++) {
+    // 闪现可见 30 帧 (0.5s) -> 模拟隐藏 60 帧 (1.0s) 不消耗 -> 恢复首帧 0.5s 不补帧 -> 再可见 60 帧 (1.0s) 结束
+    let visFrames = 1; // frame where flashActive became true
+    for (let i = 0; i < 30; i++) {
       const s = __dashao.tickManual(dt);
-      const ms = Number((i * dt * 1000).toFixed(2));
-      if (flashEndMs === null && !s.analysis.flashActive) flashEndMs = ms;
-      // 模 360 等价最小角差核对无硬跳
-      const rawDiff = s.bladeAng - prevReturn;
-      const modDiff = ((((rawDiff % 360) + 540) % 360) - 180);
-      if (flashEndMs !== null) {
-        returnMaxStep = Math.max(returnMaxStep, Math.abs(modDiff));
-        if (returnFrames.length < 36) {
-          returnFrames.push({ ms, bladeAng: Number(s.bladeAng.toFixed(4)), stepDeg: Number(modDiff.toFixed(4)), centerB: s.center[0].B, centerU: s.center[0].U });
-        }
-      }
-      prevReturn = s.bladeAng;
+      if (s.analysis.flashActive && s.center[0].B === '100' && s.center[0].U === '%') visFrames++;
     }
-    return { atCap, atSaveFailed, immediate, tailMaxStep: Number(tailMaxStep.toFixed(4)), tailSettleMs, tailFrames, flashEndMs, returnMaxStep: Number(returnMaxStep.toFixed(4)), finalReturnAng: Number(state().bladeAng.toFixed(4)), returnFrames };
+    const elapsedBeforeHide = state().analysis.flashElapsed;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    for (let i = 0; i < 60; i++) __dashao.tickManual(dt);
+    const duringHide = { flashActive: state().analysis.flashActive, elapsed: state().analysis.flashElapsed };
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    // 恢复首帧给一个 0.5s 大步长，不得补扣隐藏耗时
+    __dashao.tickManual(0.5);
+    const afterResumeFirst = { flashActive: state().analysis.flashActive, elapsed: state().analysis.flashElapsed };
+    delete document.hidden;
+    let handoffDone = false;
+    for (let i = 0; i < 70; i++) {
+      const s = __dashao.tickManual(dt);
+      if (s.analysis.displayPhase === 'done') { handoffDone = true; break; }
+      if (s.analysis.flashActive && s.center[0].B === '100' && s.center[0].U === '%') visFrames++;
+    }
+    // 检验 handoff 一次性 180°/s + 1/30s 限幅（含 0.1s 抖动帧步进 ≤ 6.0°）与归位 319°
+    let retPrev = state().bladeAng, retMaxStep60 = 0, retJankStep = 0;
+    const jankS = __dashao.tickManual(0.1);
+    retJankStep = Math.abs((((jankS.bladeAng - retPrev) % 360) + 540) % 360 - 180);
+    retPrev = jankS.bladeAng;
+    for (let i = 0; i < 90; i++) {
+      const s = __dashao.tickManual(dt);
+      const diff = Math.abs((((s.bladeAng - retPrev) % 360) + 540) % 360 - 180);
+      retMaxStep60 = Math.max(retMaxStep60, diff);
+      retPrev = s.bladeAng;
+    }
+    return { atCap, atSaveFailed, afterInvalid, immediate, tailMaxStep: +tailMaxStep.toFixed(4), tailMs, premature, visFrames, elapsedBeforeHide, duringHide, afterResumeFirst, handoffDone, retJankStep: +retJankStep.toFixed(4), retMaxStep60: +retMaxStep60.toFixed(4), finalRetAng: state().blade.ang };
   })()`);
-  {
-    assert.equal(publishTail.atCap.target, 95);
-    assert.ok(Math.abs(publishTail.atCap.bladeAng - 681.5) < 0.01);
-    assert.equal(publishTail.atSaveFailed.target, 95);
-    assert.ok(Math.abs(publishTail.atSaveFailed.bladeAng - 681.5) < 0.01, 'saveFailed broke 95% cap');
-    assert.equal(publishTail.immediate.phase, 'summary');
-    assert.equal(publishTail.immediate.busy, false);
-    assert.equal(publishTail.immediate.hasSummary, true);
-    assert.equal(publishTail.immediate.canDrillNow, true);
-    assert.ok(Math.abs(publishTail.immediate.bladeAng - 681.5) < 0.01, 'publish jumped immediately to 100% before tick');
-    assert.ok(publishTail.tailMaxStep <= 3.2, `publish 95->100 peak step exceeded 3.2°: ${publishTail.tailMaxStep}`);
-    assert.ok(publishTail.tailSettleMs !== null && publishTail.tailSettleMs >= 120 && publishTail.tailSettleMs <= 180, `publish tail settleMs out of [120,180]: ${publishTail.tailSettleMs}`);
-    assert.ok(publishTail.flashEndMs !== null && publishTail.flashEndMs >= 1480 && publishTail.flashEndMs <= 1560, `flash end timing unexpected: ${publishTail.flashEndMs}`);
-    assert.ok(publishTail.returnMaxStep <= 3.6 + 1e-3, `post-flash return step exceeded 3.6°: ${publishTail.returnMaxStep}`);
-    assert.ok(Math.abs(publishTail.finalReturnAng - 319) < 0.05, `post-flash return did not settle at 319°: ${publishTail.finalReturnAng}`);
-    smoothReport.publishTail = publishTail;
-    checks.push('smooth:95-cap-publish-tail-and-return-319');
-    console.log('PASS', 'smooth:95-cap-publish-tail-and-return-319', `tailMax=${publishTail.tailMaxStep}°`, `tailSettle=${publishTail.tailSettleMs}ms`, `retMax=${publishTail.returnMaxStep}°`);
-  }
+  assert.equal(publishChain.from95.atCap.ang, 681.5);
+  assert.equal(publishChain.from95.atSaveFailed.ang, 681.5, 'saveFailed broke 95% cap');
+  assert.equal(publishChain.from95.afterInvalid.ang, 681.5, 'invalid receipt broke 95% cap');
+  assert.equal(publishChain.from95.immediate.phase, 'summary');
+  assert.equal(publishChain.from95.immediate.finishing, true);
+  assert.equal(publishChain.from95.immediate.flashActive, false);
+  assert.equal(publishChain.from95.immediate.centerA, '分析完成');
+  assert.equal(publishChain.from95.immediate.centerB, '95');
+  assert.equal(publishChain.from95.immediate.hasSummary, true);
+  assert.equal(publishChain.from95.premature, 0);
+  assert.ok(publishChain.from95.tailMs >= 240 && publishChain.from95.tailMs <= 260, `95->100 tailMs=${publishChain.from95.tailMs}`);
+  assert.ok(publishChain.from95.tailMaxStep <= 1.95, `95->100 peak=${publishChain.from95.tailMaxStep}`);
+  assert.equal(publishChain.from95.duringHide.flashActive, true, 'hidden time wrongly consumed flash');
+  assert.ok(Math.abs(publishChain.from95.duringHide.elapsed - publishChain.from95.elapsedBeforeHide) < 1e-5, 'flashElapsed moved while hidden');
+  assert.equal(publishChain.from95.afterResumeFirst.flashActive, true, 'resume frame wrongly caught up flash');
+  assert.ok(Math.abs(publishChain.from95.afterResumeFirst.elapsed - publishChain.from95.elapsedBeforeHide) < 1e-5, 'resume frame added hidden dt to flashElapsed');
+  assert.equal(publishChain.from95.handoffDone, true);
+  assert.ok(publishChain.from95.visFrames >= 90, `expected >=90 visible 100% frames, got ${publishChain.from95.visFrames}`);
+  assert.ok(publishChain.from95.retJankStep <= 6.0 + 1e-4, `handoff jank step > 6°: ${publishChain.from95.retJankStep}`);
+  assert.ok(publishChain.from95.retMaxStep60 <= 3.0 + 1e-4, `handoff 60Hz step > 3°: ${publishChain.from95.retMaxStep60}`);
+  assert.ok(Math.abs(publishChain.from95.finalRetAng - 319) < 0.05, `handoff did not settle at 319°: ${publishChain.from95.finalRetAng}`);
 
-  // 18G) 末段动画未播完时，summary 下钻立即可用（不等动画结束）
+  // 18F-2: 入轨中（首快照直接回执）-> 先走完入轨 -> 0..100 完整圈 -> ≥90 帧 100% 闪现
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  publishChain.fromEntry = await run(`(async () => {
+    mock.instantSnapshotPublish = true;
+    mock.click('confirmOk');
+    for (let k = 0; k < 20 && state().analysis.phase !== 'summary'; k++) await Promise.resolve();
+    const imm = { phase: state().analysis.phase, displayPhase: state().analysis.displayPhase, finishing: state().analysis.finishing, flashActive: state().analysis.flashActive, centerA: state().center[0].A, centerU: state().center[0].U };
+    let entryF = 0, finishF = 0, flashF = 0, premature = 0, maxStep = 0, prev = state().bladeAng;
+    for (let i = 1; i <= 260; i++) {
+      const s = __dashao.tickManual(1 / 60);
+      if (s.analysis.displayPhase === 'done') break;
+      maxStep = Math.max(maxStep, s.bladeAng - prev);
+      prev = s.bladeAng;
+      if (s.analysis.displayPhase === 'entering') { entryF++; if (s.center[0].A === '已发布' || s.center[0].U === '%') premature++; }
+      else if (s.analysis.finishing) { finishF++; if (s.center[0].A === '已发布' || s.center[0].B === '100') premature++; }
+      else if (s.analysis.flashActive && s.center[0].B === '100' && s.center[0].U === '%') flashF++;
+    }
+    return { imm, entryF, finishF, flashF, premature, maxStep: +maxStep.toFixed(4) };
+  })()`);
+  assert.equal(publishChain.fromEntry.imm.phase, 'summary');
+  assert.equal(publishChain.fromEntry.imm.displayPhase, 'entering');
+  assert.equal(publishChain.fromEntry.premature, 0);
+  assert.ok(publishChain.fromEntry.entryF >= 10 && publishChain.fromEntry.finishF >= 120 && publishChain.fromEntry.flashF >= 90 && publishChain.fromEntry.maxStep <= 3.0001);
+
+  // 18F-3: 跟踪中途（~45%）-> 有效回执：连续直收 100（不在 95 跳或再刹）+ ≥90 帧 100% 闪现
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  await run(`mock.initialZero = true; mock.click('confirmOk')`);
+  await settle();
+  publishChain.fromMid = await run(`(() => {
+    mock.advance(0.3, 60);
+    mock.jobs('running', 184, 0, 12, { total: 230 }); // 80%
+    mock.advance(1.0, 60); // cruising mid-flight around ~45%
+    const midStart = state().analysis.displayPercent;
+    const midVel = state().analysis.displayVel;
+    mock.jobs('published', 230, 0, 0, { ...mock.receipt, total: 230, percent: 100 });
+    let prev = state().bladeAng, maxStep = 0, minStepNear95 = Infinity, flashF = 0, premature = 0;
+    for (let i = 1; i <= 260; i++) {
+      const s = __dashao.tickManual(1 / 60);
+      if (s.analysis.displayPhase === 'done') break;
+      const step = s.bladeAng - prev;
+      maxStep = Math.max(maxStep, step);
+      if (s.analysis.displayPercent >= 93 && s.analysis.displayPercent <= 97) minStepNear95 = Math.min(minStepNear95, step);
+      prev = s.bladeAng;
+      if (s.analysis.flashActive && s.center[0].B === '100' && s.center[0].U === '%') flashF++;
+      else if (s.center[0].A === '已发布' || s.center[0].B === '100') premature++;
+    }
+    return { midStart: +midStart.toFixed(2), midVel: +midVel.toFixed(2), maxStep: +maxStep.toFixed(4), minStepNear95: +minStepNear95.toFixed(4), flashF, premature };
+  })()`);
+  assert.ok(publishChain.fromMid.midStart > 30 && publishChain.fromMid.midStart < 65 && publishChain.fromMid.midVel > 10);
+  assert.equal(publishChain.fromMid.premature, 0);
+  assert.ok(publishChain.fromMid.maxStep <= 3.0001 && publishChain.fromMid.minStepNear95 > 2.5, `mid->100 braked at 95%: ${JSON.stringify(publishChain.fromMid)}`);
+  assert.ok(publishChain.fromMid.flashF >= 90);
+  smoothReport.publishChain = publishChain;
+  checks.push('cruise:publish-chain-4-entries-visibility-and-handoff-180');
+  console.log('PASS', 'cruise:publish-chain-4-entries-visibility-and-handoff-180', JSON.stringify({ from95TailMs: publishChain.from95.tailMs, from95VisF: publishChain.from95.visFrames, fromEntryFlashF: publishChain.fromEntry.flashF, fromMidNear95: publishChain.fromMid.minStepNear95 }));
+
+  // 18G) 严格排队语义：finishing/flash 期间点下钻/关摘要/切版本只登记最后意图、绝不提前切视图，播完交接后执行；取消/失效立即生效并丢弃队列
+  // 18G-1: 排队下钻 + 多次点击只执行最后一个（all -> close -> cache）
   await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
   await run(`mock.click('start')`);
   await settle();
   await run(`mock.click('confirmOk')`);
   await settle();
-  await run(`mock.jobs('running', 95, 0, 5); mock.advance(1.6, 60); mock.publish();`);
-  const drillBeforeTailDone = await run(`state().analysis.flashActive && state().analysis.displayPercent < 99 && state().analysis.phase === 'summary'`);
-  assert.equal(drillBeforeTailDone, true, 'expected publish tail still in progress right after publish');
+  await run(`mock.jobs('running', 95, 0, 5); mock.advance(3.6, 60); mock.publish();`);
+  await check('18G-1 finishing active right after publish', `state().analysis.finishing && !state().analysis.flashActive && state().analysis.phase === 'summary'`);
+  // Click 'all' during finishing -> queued, must NOT enter cards yet
   await press('all');
-  await check('drill opens immediately before publish tail finishes', `state().analysis.phase==='cards' && state().analysis.bucket==='all' && has('样例目录 98')`);
+  await check('18G-1 drill click during finishing is queued without premature view switch', `state().analysis.phase==='summary' && state().analysis.pendingIntent==='openBucket' && !state().analysis.bucket`);
+  // Click close during finishing -> overwrites queue with 'close'
+  await press('close');
+  await check('18G-1 close click overwrites pendingIntent to close while staying in summary', `state().analysis.phase==='summary' && !panel().hidden && state().analysis.pendingIntent==='close'`);
+  // Advance into flash (100%): still stays in summary, then click cache sector -> overwrites last intent to openBucket('cache')
+  await run(`mock.advance(0.4, 60)`);
+  await check('18G-1 mid-flash still holds summary with 100% flash active', `state().analysis.phase==='summary' && state().analysis.flashActive && state().center[0].B==='100' && state().center[0].U==='%'`);
+  await clickAt(await run('mock.point()'));
+  await check('18G-1 sector click mid-flash overwrites queue to openBucket(cache) without early switch', `state().analysis.phase==='summary' && state().analysis.flashActive && state().analysis.pendingIntent==='openBucket' && !state().analysis.bucket`);
+  // Advance past end of 1.5s flash -> hands off and executes LAST queued intent (cache)
+  await run(`mock.advance(1.5, 60)`);
+  await settle();
+  await check('18G-1 after flash & handoff, executes last queued intent (cache cards) with zero old flash', `state().analysis.phase==='cards' && state().analysis.bucket==='cache' && !state().analysis.flashActive && !state().analysis.finishing && state().analysis.displayPhase==='done' && state().analysis.pendingIntent===null && has('工具资源')`);
 
-  // 18H) 取消当场清显示状态并沿现有归位路径短程回位 319°（步进受限 ≤216°/s，无瞬移）
+  // 18G-2: 排队关摘要
   await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
   await run(`mock.click('start')`);
   await settle();
   await run(`mock.click('confirmOk')`);
   await settle();
-  await run(`mock.advance(1.5, 60)`); // settled at 60% (555.5°, equiv 195.5°)
+  await run(`mock.jobs('running', 95, 0, 5); mock.advance(3.6, 60); mock.publish();`);
+  await press('close');
+  await check('18G-2 close queued during finishing keeps summary open', `state().analysis.phase==='summary' && !panel().hidden && state().analysis.pendingIntent==='close'`);
+  await run(`mock.advance(1.9, 60)`);
+  await settle();
+  await check('18G-2 queued close executes after flash & handoff', `panel().hidden && state().bubble?.kind==='scanComplete' && state().analysis.displayPhase==='done' && state().analysis.pendingIntent===null`);
+
+  // 18G-3: 排队切版本（summary 上含历史版本）
+  await run(`(async()=>{mock.versions=[{...mock.receipt,publicationId:'prior-v1',publishedAt:1798300190}];mock.recovery={checked:60,failed:0,notStarted:40,checking:0};await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await settle();
+  await press('prepare', 'resume');
+  await press('launch');
+  await settle();
+  await run(`mock.jobs('running', 95, 0, 5); mock.advance(3.6, 60); mock.publish();`);
+  await run(`panel().querySelector('details[data-detail="versions"]').open = true`);
+  await press('version', '1');
+  await check('18G-3 version switch queued during finishing keeps new receipt', `state().analysis.publicationId==='ledger-7' && state().analysis.pendingIntent==='switchVersion' && state().analysis.finishing`);
+  await run(`mock.advance(1.9, 60)`);
+  await settle();
+  await check('18G-3 queued version switch executes after flash & handoff without old flash', `state().analysis.publicationId==='prior-v1' && !state().analysis.flashActive && !state().analysis.finishing && state().analysis.displayPhase==='done'`);
+
+  // 18G-4: 失效/重扫立即打断并丢弃排队意图（不演成功动画、不开 cards）
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  await run(`mock.click('confirmOk')`);
+  await settle();
+  await run(`mock.jobs('running', 95, 0, 5); mock.advance(3.6, 60); mock.publish();`);
+  await press('all');
+  await check('18G-4 drill queued before invalidation', `state().analysis.pendingIntent==='openBucket' && state().analysis.finishing`);
+  await run(`mock.config('offline-model-v3'); mock.advance(2.5, 60);`);
+  await settle();
+  await check('18G-4 invalidation drops queued drill immediately and plays no success flash', `panel().hidden && state().analysis.phase==='idle' && state().analysis.displayPhase==='idle' && state().analysis.pendingIntent===null && !state().analysis.bucket`);
+  await run(`mock.config('offline-model')`);
+  await settle();
+
+  // 18H) 取消当场清显示状态并沿最短弧归位 319°（AI handoff 一次性限幅 ≤180°/s & ≤1/30s，到位清除）
+  await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);
+  await run(`mock.click('start')`);
+  await settle();
+  await run(`mock.click('confirmOk')`);
+  await settle();
+  await run(`mock.advance(4.2, 60)`); // settled at 60% (555.5°, equiv 195.5°)
   const cancelReturn = await run(`(async () => {
     const dt = 1 / 60;
     const beforeCancelAng = state().bladeAng;
@@ -1142,31 +1353,36 @@ try {
       active: state().analysis.active,
       panelHidden: panel().hidden,
       bladeAng: Number(state().bladeAng.toFixed(4)),
+      renderedAng: state().blade.ang,
     };
     const initialModJump = Math.abs(((((immediateAfterCancel.bladeAng - beforeCancelAng) % 360) + 540) % 360) - 180);
-    let prev = immediateAfterCancel.bladeAng, maxStep = 0, maxDegPerSec = 0;
+    // 先测一个 0.1s 抖动帧，确认 AI handoff 一次性 1/30s 限幅生效（步进 ≤ 6.0°）
+    const jankS = __dashao.tickManual(0.1);
+    const jankStep = Math.abs(jankS.bladeAng - immediateAfterCancel.bladeAng);
+    let prev = jankS.bladeAng, maxStep = 0, maxDegPerSec = 0;
     const frames = [{ ms: 0, bladeAng: immediateAfterCancel.bladeAng, stepDeg: 0 }];
-    for (let i = 1; i <= 95; i++) {
+    for (let i = 1; i <= 110; i++) {
       const s = __dashao.tickManual(dt);
       const step = Math.abs(s.bladeAng - prev);
       maxStep = Math.max(maxStep, step);
       maxDegPerSec = Math.max(maxDegPerSec, step / dt);
-      if (i <= 25 || i === 95) frames.push({ ms: Number((i * dt * 1000).toFixed(2)), bladeAng: Number(s.bladeAng.toFixed(4)), stepDeg: Number(step.toFixed(4)) });
+      if (i <= 25 || i === 110) frames.push({ ms: Number((i * dt * 1000).toFixed(2)), bladeAng: Number(s.bladeAng.toFixed(4)), renderedAng: s.blade.ang, stepDeg: Number(step.toFixed(4)) });
       prev = s.bladeAng;
     }
-    return { beforeCancelAng: Number(beforeCancelAng.toFixed(4)), immediateAfterCancel, initialModJump: Number(initialModJump.toFixed(6)), maxStep: Number(maxStep.toFixed(4)), maxDegPerSec: Number(maxDegPerSec.toFixed(2)), finalAng: Number(state().bladeAng.toFixed(4)), frames };
+    return { beforeCancelAng: Number(beforeCancelAng.toFixed(4)), immediateAfterCancel, initialModJump: Number(initialModJump.toFixed(6)), jankStep: Number(jankStep.toFixed(4)), maxStep: Number(maxStep.toFixed(4)), maxDegPerSec: Number(maxDegPerSec.toFixed(2)), finalAng: state().blade.ang, frames };
   })()`);
   {
     assert.equal(cancelReturn.immediateAfterCancel.displayPhase, 'idle');
     assert.equal(cancelReturn.immediateAfterCancel.active, false);
     assert.equal(cancelReturn.immediateAfterCancel.panelHidden, true);
     assert.ok(cancelReturn.initialModJump < 0.01, `cancel teleported blade: ${JSON.stringify(cancelReturn)}`);
-    assert.ok(cancelReturn.maxStep <= 3.6 + 1e-3, `cancel return step exceeded 3.6°: ${cancelReturn.maxStep}`);
-    assert.ok(cancelReturn.maxDegPerSec <= 216 + 1e-2, `cancel return speed exceeded 216°/s: ${cancelReturn.maxDegPerSec}`);
+    assert.ok(cancelReturn.jankStep <= 6.0 + 1e-4, `cancel return 0.1s jank step exceeded 6°: ${cancelReturn.jankStep}`);
+    assert.ok(cancelReturn.maxStep <= 3.0 + 1e-4, `cancel return 60Hz step exceeded 3.0°: ${cancelReturn.maxStep}`);
+    assert.ok(cancelReturn.maxDegPerSec <= 180 + 1e-2, `cancel return speed exceeded 180°/s: ${cancelReturn.maxDegPerSec}`);
     assert.ok(Math.abs(cancelReturn.finalAng - 319) < 0.05, `cancel return did not settle at 319°: ${cancelReturn.finalAng}`);
     smoothReport.cancelReturn = cancelReturn;
-    checks.push('smooth:cancel-clears-display-and-rate-limited-return');
-    console.log('PASS', 'smooth:cancel-clears-display-and-rate-limited-return', `from=${cancelReturn.immediateAfterCancel.bladeAng}°`, `maxStep=${cancelReturn.maxStep}°`, `final=${cancelReturn.finalAng}°`);
+    checks.push('cruise:cancel-clears-display-and-180-rate-limited-return');
+    console.log('PASS', 'cruise:cancel-clears-display-and-180-rate-limited-return', `from=${cancelReturn.immediateAfterCancel.renderedAng}°`, `jank=${cancelReturn.jankStep}°`, `maxStep=${cancelReturn.maxStep}°`, `final=${cancelReturn.finalAng}°`);
   }
 
   writeFileSync(new URL('./ai-running-gap/smooth-measurements.json', import.meta.url), JSON.stringify(smoothReport, null, 2));

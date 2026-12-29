@@ -25,18 +25,24 @@ const MAX_AUTO_RETRY_ROUNDS = 2;
 const TICKET_TTL_SEC = 300;
 const CONFIRM_GROW_DUR = 0.24;
 const STALE_DRIVE_NOTICE = '这个盘变过了，重新扫描一下';
-// 进度平滑与首尾入轨/回位运动常量（复用 CONFIRM_GROW_DUR=0.24s 与 flow.js makeSmoothRatePlan 体系）：
-// - CATCHUP_NOMINAL_DUR=0.15s、accel=30%(45ms)、decel=38%(57ms)：孤立 +5pp(18°) 60Hz 峰值步进 3.03°(≤3.2°)，150ms 零误差落定；
-// - MAX_ANGULAR_SPEED_DEG=216°/s（60 pp/s，60Hz ≤3.6°/帧）按真实 dt 核算，对入轨与连续包统一限速；
-// - ENTRY_DUR_SEC 复用 CONFIRM_GROW_DUR=0.24s（20.5° 入轨峰值 129.4°/s ≤216°/s，60Hz 峰值 2.16°/帧）；
-// - FLASH_DUR_SEC=1.5s 沿用现行 1500ms 100% 发布闪现时长，由会话持有并在结束后平滑归位 319°。
-const CATCHUP_NOMINAL_DUR = 0.15;
+// AI 拨片距离巡航与首尾入轨/收尾/闪现运动常量（对齐 ai-blade-smooth-gap.md §3–§5）：
+// - CAP_DEG=180°/s (V=50 pp/s)、MAX_MOVE_DT=1/30s（仅 AI 局部限步，不改全局时钟）；
+// - LOOKAHEAD=0.55s、VEL_TAU=0.11s、LAND_PP=0.40、LAND_SEC=0.60s：在已确认目标内连续巡航并平稳收口；
+// - END_SEC=0.24s、ENTRY_SEC=0.24s、ACCEL=0.30、DECEL=0.38：发布收尾与入轨共用解析 C² 限速规划；
+// - FLASH_SEC=1.50s：首次真正画到 100% 才启动计时（首帧 elapsed=0），累计可见时间 ≥1.5s 后 handoff。
+const MAX_ANGULAR_SPEED_DEG = 180;
+const MAX_PERCENT_SPEED = MAX_ANGULAR_SPEED_DEG / 3.6;
+const MAX_MOVE_DT = 1 / 30;
+const CRUISE_LOOKAHEAD_SEC = 0.55;
+const CRUISE_VEL_TAU_SEC = 0.11;
+const CRUISE_LAND_PP = 0.40;
+const CRUISE_LAND_DUR_SEC = 0.60;
+const PUBLISH_END_DUR_SEC = 0.24;
+const ENTRY_DUR_SEC = CONFIRM_GROW_DUR;
 const CATCHUP_ACCEL_RATIO = 0.30;
 const CATCHUP_DECEL_RATIO = 0.38;
-const MAX_ANGULAR_SPEED_DEG = 216;
-const MAX_PERCENT_SPEED = MAX_ANGULAR_SPEED_DEG / 3.6;
-const ENTRY_DUR_SEC = CONFIRM_GROW_DUR;
-const FLASH_DUR_SEC = 1.5;
+const FLASH_DUR_SEC = 1.50;
+const DISPLAY_EPS = 1e-9;
 const PHASE_LABELS = {
   preparing: '正在准备',
   running: '正在核对',
@@ -173,9 +179,9 @@ function wrapNearRest(ang) {
  */
 function makeCatchupPlan(dX, nominalDur, v0, vMax) {
   const dist = Math.max(0, Number(dX) || 0);
-  if (dist <= 1e-9) return null;
+  if (dist <= DISPLAY_EPS) return null;
   const startV = Math.min(vMax, Math.max(0, Number(v0) || 0));
-  const nomT = Math.max(1e-3, Number(nominalDur) || CATCHUP_NOMINAL_DUR);
+  const nomT = Math.max(1e-3, Number(nominalDur) || PUBLISH_END_DUR_SEC);
   if (startV > 1e-6 && (2 * dist) / startV <= nomT) {
     const T = (2 * dist) / startV;
     return { dX: dist, T, a: 0, b: T, v0: startV, vc: startV, elapsed: 0 };
@@ -214,6 +220,10 @@ function evalCatchupPlan(p, tau) {
   return { dist: Math.min(dX, Math.max(0, dist)), v: Math.max(0, v), done: false };
 }
 
+function isPageHidden() {
+  return typeof document !== 'undefined' && (document.hidden === true || document.visibilityState === 'hidden');
+}
+
 function createDisplayState(startBladeAng) {
   const fromAng = wrapNearRest(startBladeAng);
   const entryDelta = SEAM - fromAng;
@@ -230,11 +240,17 @@ function createDisplayState(startBladeAng) {
     target: 0,
     planFrom: 0,
     plan: null,
+    planMode: null,
+    settled: true,
     frozen: false,
     bladeAng: entryPlan ? fromAng : SEAM,
     published: false,
+    finishing: false,
+    publishPlanCreated: false,
     flashActive: false,
     flashElapsed: 0,
+    flashShown: false,
+    flashWasHidden: false,
     totalKnown: false,
     checked: 0,
     total: 0,
@@ -244,7 +260,7 @@ function createDisplayState(startBladeAng) {
 
 function displayIntPercent(d) {
   const cap = d.published ? 100 : 95;
-  return Math.min(cap, Math.max(0, Math.floor(d.percent + 1e-9)));
+  return Math.min(cap, Math.max(0, Math.floor(d.percent + DISPLAY_EPS)));
 }
 
 function springPop(age) {
@@ -285,6 +301,20 @@ export function createAiAnalysis({
   const orb = createReviewOrb(panel, togglePlan);
   let generation = 0;
 
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      const d = session?.display;
+      if (d?.flashActive && isPageHidden()) {
+        d.flashWasHidden = true;
+      }
+    });
+  }
+
+  function isPublishAnimActive(s) {
+    const d = s?.display;
+    return Boolean(d && d.phase !== 'done' && (d.finishing || d.flashActive));
+  }
+
   function notify(text) {
     clearTimeout(noticeTimer);
     notice.hidden = !text;
@@ -316,32 +346,49 @@ export function createAiAnalysis({
     if (!d || d.phase === 'done') return;
     if (Number.isFinite(d.bladeAng)) {
       scan.bladeAng = wrapNearRest(d.bladeAng);
+      scan.aiHandoffClamp = { maxDegPerSec: MAX_ANGULAR_SPEED_DEG, maxDt: MAX_MOVE_DT };
     }
     d.phase = 'done';
+    d.finishing = false;
     d.flashActive = false;
+    d.flashShown = false;
+    d.flashWasHidden = false;
     d.plan = null;
+    d.planMode = null;
     d.entryPlan = null;
     d.vel = 0;
   }
 
+  function flushPendingIntent(s) {
+    if (!s || s !== session || !s.pendingIntent) return;
+    const intent = s.pendingIntent;
+    s.pendingIntent = null;
+    if (intent.type === 'openBucket') {
+      openBucket(intent.bucket);
+    } else if (intent.type === 'close') {
+      close();
+    } else if (intent.type === 'togglePlan') {
+      togglePlan();
+    } else if (intent.type === 'switchVersion') {
+      const next = s.versions.find(v => v.publicationId === intent.publicationId) || intent.version;
+      if (next) switchVersion(s, next);
+    }
+  }
+
   function replanDisplayCatchup(d, nextTarget) {
-    const clamped = Math.min(d.published ? 100 : 95, Math.max(d.target, Number(nextTarget) || 0));
-    if (clamped <= d.target + 1e-9 && (d.plan || d.percent >= clamped - 1e-9)) {
+    const cap = d.published ? 100 : 95;
+    const clamped = Math.min(cap, Math.max(d.target, Number(nextTarget) || 0));
+    if (clamped <= d.target + DISPLAY_EPS) {
       d.target = Math.max(d.target, clamped);
       return;
     }
     d.target = clamped;
-    if (d.phase !== 'tracking' || d.frozen) return;
-    const rem = d.target - d.percent;
-    if (rem <= 1e-9) {
-      d.percent = d.target;
-      d.vel = 0;
+    d.settled = false;
+    // 新目标增大时撤销旧收口计划，但保留当前 x 与速度 v，由下一帧巡航分支连续接管
+    if (!d.published && d.plan) {
       d.plan = null;
-      d.bladeAng = SEAM + 3.6 * d.percent;
-      return;
+      d.planMode = null;
     }
-    d.planFrom = d.percent;
-    d.plan = makeCatchupPlan(rem, CATCHUP_NOMINAL_DUR, d.vel, MAX_PERCENT_SPEED);
   }
 
   function setDisplayFrozen(d, shouldFreeze) {
@@ -351,6 +398,7 @@ export function createAiAnalysis({
         d.frozen = true;
         d.vel = 0;
         d.plan = null;
+        d.planMode = null;
         if (d.phase === 'entering') {
           d.entryFromAng = d.bladeAng;
           d.entryDelta = SEAM - d.bladeAng;
@@ -366,18 +414,14 @@ export function createAiAnalysis({
       if (Math.abs(remAng) <= 1e-4) {
         d.bladeAng = SEAM;
         d.phase = 'tracking';
-        if (d.target > d.percent + 1e-9) {
-          d.planFrom = d.percent;
-          d.plan = makeCatchupPlan(d.target - d.percent, CATCHUP_NOMINAL_DUR, 0, MAX_PERCENT_SPEED);
-        }
+        if (d.target > d.percent + DISPLAY_EPS) d.settled = false;
       } else {
         d.entryFromAng = d.bladeAng;
         d.entryDelta = remAng;
         d.entryPlan = makeCatchupPlan(Math.abs(remAng), ENTRY_DUR_SEC, 0, MAX_ANGULAR_SPEED_DEG);
       }
-    } else if (d.phase === 'tracking' && d.target > d.percent + 1e-9) {
-      d.planFrom = d.percent;
-      d.plan = makeCatchupPlan(d.target - d.percent, CATCHUP_NOMINAL_DUR, 0, MAX_PERCENT_SPEED);
+    } else if (d.phase === 'tracking' && d.target > d.percent + DISPLAY_EPS) {
+      d.settled = false;
     }
   }
 
@@ -392,7 +436,7 @@ export function createAiAnalysis({
     }
     const isFrozen = paused(j.phase) || j.command === 'pause';
     setDisplayFrozen(d, isFrozen);
-    if (!isFrozen && j.percent > d.target + 1e-9) {
+    if (!isFrozen && j.percent > d.target + DISPLAY_EPS) {
       replanDisplayCatchup(d, j.percent);
     }
   }
@@ -400,6 +444,8 @@ export function createAiAnalysis({
   function invalidate(reason, keepScan = false) {
     void keepScan;
     if (session) {
+      session.pendingIntent = null;
+      session.progressDirty = false;
       stopAutoRetry(session);
       handoffSessionBlade(session);
     }
@@ -667,35 +713,7 @@ export function createAiAnalysis({
     };
   }
 
-  function sync(settingsVisible) {
-    if (session && (scan.scanId !== session.scanId || scan.status !== 'complete')) invalidate('更新扫描');
-    if (
-      session &&
-      session.view === 'confirming' &&
-      !session.launching &&
-      (settingsVisible || isSwitching() || flow.state.stage === 'config' || !configStore.getModelBadge())
-    ) {
-      session.request = null;
-      session.view = null;
-      session.confirmFocusKey = null;
-      session.confirmFromRect = null;
-      if (session.preview) session.preview.ticket = null;
-    }
-    // A single local history read once enhanced data and configuration have both arrived.
-    // Drive switches may hold scan-complete until the transition finishes.
-    if (!session && isEvidenceReadyForScan(scan) && scan.status === 'complete'
-      && !isSwitching() && configStore.getModelBadge()) prepare('history');
-    stageHidden = settingsVisible || !!flow.state.startup || flow.state.stage === 'config' || isSwitching();
-    const activeStage = takesAnalysisStage(session) && !stageHidden;
-    const hidePanel = !activeStage || !isDomPanelView(session);
-    if (panel.hidden !== hidePanel) panel.hidden = hidePanel;
-    if (hidePanel) orb.hide();
-    const hideBar = !activeStage || !bar.childElementCount;
-    if (bar.hidden !== hideBar) bar.hidden = hideBar;
-  }
-  function update(s, view = s.view) {
-    if (s !== session) return;
-    s.view = view;
+  function renderDom(s) {
     if (takesAnalysisStage(s)) {
       const showPanel = isDomPanelView(s);
       const compactOverlay = !needsSplitLane(s) && renderedCompactOverlay;
@@ -722,6 +740,43 @@ export function createAiAnalysis({
       bar.replaceChildren();
       delete bar.dataset.barMode;
     }
+  }
+
+  function sync(settingsVisible) {
+    if (session && (scan.scanId !== session.scanId || scan.status !== 'complete')) invalidate('更新扫描');
+    if (
+      session &&
+      session.view === 'confirming' &&
+      !session.launching &&
+      (settingsVisible || isSwitching() || flow.state.stage === 'config' || !configStore.getModelBadge())
+    ) {
+      session.request = null;
+      session.view = null;
+      session.confirmFocusKey = null;
+      session.confirmFromRect = null;
+      if (session.preview) session.preview.ticket = null;
+    }
+    // A single local history read once enhanced data and configuration have both arrived.
+    // Drive switches may hold scan-complete until the transition finishes.
+    if (!session && isEvidenceReadyForScan(scan) && scan.status === 'complete'
+      && !isSwitching() && configStore.getModelBadge()) prepare('history');
+    if (session?.progressDirty) {
+      session.progressDirty = false;
+      renderDom(session);
+    }
+    stageHidden = settingsVisible || !!flow.state.startup || flow.state.stage === 'config' || isSwitching();
+    const activeStage = takesAnalysisStage(session) && !stageHidden;
+    const hidePanel = !activeStage || !isDomPanelView(session);
+    if (panel.hidden !== hidePanel) panel.hidden = hidePanel;
+    if (hidePanel) orb.hide();
+    const hideBar = !activeStage || !bar.childElementCount;
+    if (bar.hidden !== hideBar) bar.hidden = hideBar;
+  }
+  function update(s, view = s.view) {
+    if (s !== session) return;
+    s.view = view;
+    s.progressDirty = false;
+    renderDom(s);
     renderNow();
   }
   function overview(s) {
@@ -754,6 +809,10 @@ export function createAiAnalysis({
     }
     else if (s.view === 'plan') update(s, s.drill ? 'cards' : 'summary');
     else if (s.view === 'summary' || s.view === 'recovery') {
+      if (s.view === 'summary' && isPublishAnimActive(s)) {
+        s.pendingIntent = { type: 'close' };
+        return true;
+      }
       if (s.view === 'summary') handoffSessionBlade(s);
       update(s, null);
     }
@@ -783,6 +842,8 @@ export function createAiAnalysis({
     const failedScanId = s?.scanId || scan.scanId;
     const failedRoot = scan.root;
     if (session) {
+      session.pendingIntent = null;
+      session.progressDirty = false;
       stopAutoRetry(session);
       handoffSessionBlade(session);
     }
@@ -909,8 +970,11 @@ export function createAiAnalysis({
       s.staticBubbleKind = null;
       s.staticBubbleAge = 0;
       s.receipt = s.drill = null;
+      s.pendingIntent = null;
+      s.progressDirty = false;
       s.plan = emptyPlan();
       s.preview.recovery = null;
+      scan.aiHandoffClamp = null;
       const job = s.job = { id, seq: 0, phase: 'preparing', percent: 0, pending: new Map(), bubbleW: null };
       s.display = createDisplayState(scan.bladeAng);
       update(s, 'progress');
@@ -989,6 +1053,10 @@ export function createAiAnalysis({
     if (!matches(j, e)) return;
     const p = e.payload;
     if (e.type === 'published' && (!p.publicationId || !p.summary || !p.publishedAt || !p.scopeTotal)) return;
+    const prevPhase = j.phase;
+    const prevHardError = hardErrorText(j);
+    const prevHadProgress = Boolean(j.progress);
+    const prevTotalKnown = Boolean(j.progress?.total);
     j.generation = e.generation;
     j.seq = e.seq;
     j.phase = e.type;
@@ -1003,21 +1071,34 @@ export function createAiAnalysis({
       s.bubbleFocusKey = null;
       s.lastHardNotice = null;
       s.staticBubbleKind = null;
+      s.pendingIntent = null;
+      s.progressDirty = false;
       s.preview.recovery = null;
       s.versions = [p, ...s.versions.filter(v => v.publicationId !== p.publicationId)].slice(0, 5);
       s.job = null;
       const d = s.display ??= createDisplayState(scan.bladeAng);
       d.published = true;
+      d.finishing = true;
+      d.publishPlanCreated = false;
       d.totalKnown = true;
+      if (p.total) {
+        d.checked = Number(p.checked) || 0;
+        d.total = Number(p.total) || 0;
+      }
       d.jobPhase = 'published';
-      d.flashActive = true;
+      d.target = 100;
+      d.settled = false;
+      d.plan = null;
+      d.planMode = null;
+      d.flashActive = false;
       d.flashElapsed = 0;
+      d.flashShown = false;
+      d.flashWasHidden = false;
       if (d.phase === 'done') {
         d.phase = 'tracking';
         d.bladeAng = SEAM + 3.6 * d.percent;
       }
       setDisplayFrozen(d, false);
-      replanDisplayCatchup(d, 100);
       update(s, 'summary');
     } else if (terminal(j.phase)) {
       stopAutoRetry(s);
@@ -1041,7 +1122,21 @@ export function createAiAnalysis({
         maybeScheduleAutoRetry(s, j);
         if (!isAutoRetryActive(s)) s.detailsOpen = false;
       }
-      update(s);
+      const nextHardError = hardErrorText(j);
+      const nextTotalKnown = Boolean(p?.total);
+      const deferPaint = (j.phase === 'running' || j.phase === 'refining')
+        && prevPhase === j.phase
+        && prevHadProgress
+        && prevTotalKnown === nextTotalKnown
+        && !j.command
+        && !j.syncError
+        && !s.question
+        && prevHardError === nextHardError;
+      if (deferPaint) {
+        s.progressDirty = true;
+      } else {
+        update(s);
+      }
     }
   }
   async function resync(s, j) {
@@ -1119,7 +1214,10 @@ export function createAiAnalysis({
   async function openBucket(bucket) {
     const s = session;
     if (s?.job || !s?.receipt || !['summary', 'cards'].includes(s.view)) return false;
-    if (s.display?.flashActive) handoffSessionBlade(s);
+    if (isPublishAnimActive(s)) {
+      s.pendingIntent = { type: 'openBucket', bucket };
+      return true;
+    }
     const d = s.drill = { bucket, index: 0, cards: [], sort: 'risk', loading: true };
     update(s, 'cards');
     try {
@@ -1157,7 +1255,10 @@ export function createAiAnalysis({
     const s = session;
     if (s?.view === 'plan') return close();
     if (s?.receipt && ['cards', 'summary'].includes(s.view)) {
-      if (s.display?.flashActive) handoffSessionBlade(s);
+      if (isPublishAnimActive(s)) {
+        s.pendingIntent = { type: 'togglePlan' };
+        return true;
+      }
       update(s, 'plan');
     }
   }
@@ -1208,11 +1309,15 @@ export function createAiAnalysis({
   }
   async function switchVersion(s, next) {
     if (s.editing || !next) return;
+    if (isPublishAnimActive(s)) {
+      s.pendingIntent = { type: 'switchVersion', publicationId: next.publicationId, version: next };
+      return;
+    }
     s.editing = true;
     try {
       await api.plan(s.receipt.publicationId, '', 'reset');
       if (s !== session) return;
-      if (s.display?.flashActive) handoffSessionBlade(s);
+      handoffSessionBlade(s);
       s.plan = emptyPlan();
       s.receipt = next;
       overview(s);
@@ -1670,57 +1775,112 @@ export function createAiAnalysis({
   function advanceDisplay(s, stepDt) {
     const d = s?.display;
     if (!d || d.phase === 'done') return;
-    const dt = Math.max(0, Number(stepDt) || 0);
-    if (dt <= 0) return;
+    const rawDt = Math.max(0, Number(stepDt) || 0);
+    if (rawDt <= 0) return;
+    const h = Math.min(rawDt, MAX_MOVE_DT);
 
-    let remDt = dt;
+    let remH = h;
     if (!d.frozen && d.phase === 'entering') {
       if (!d.entryPlan) {
         d.bladeAng = SEAM;
         d.phase = 'tracking';
       } else {
         const before = d.entryPlan.elapsed;
-        const next = before + remDt;
+        const next = before + remH;
         const ev = evalCatchupPlan(d.entryPlan, next);
         const dir = d.entryDelta >= 0 ? 1 : -1;
         d.bladeAng = d.entryFromAng + dir * ev.dist;
         d.entryPlan.elapsed = next;
         if (ev.done) {
-          remDt = Math.max(0, next - d.entryPlan.T);
+          remH = Math.max(0, next - d.entryPlan.T);
           d.bladeAng = SEAM;
           d.entryPlan = null;
           d.phase = 'tracking';
         } else {
-          remDt = 0;
+          remH = 0;
         }
       }
     }
 
+    let enteredFlashThisTick = false;
     if (!d.frozen && d.phase === 'tracking') {
-      if (!d.plan && d.target > d.percent + 1e-9) {
+      const g = d.target - d.percent;
+      if (d.published) {
+        if (!d.publishPlanCreated && !d.settled) {
+          d.publishPlanCreated = true;
+          if (g <= DISPLAY_EPS) {
+            d.percent = 100;
+            d.vel = 0;
+            d.plan = null;
+            d.planMode = null;
+            d.settled = true;
+          } else {
+            d.planFrom = d.percent;
+            d.plan = makeCatchupPlan(100 - d.percent, PUBLISH_END_DUR_SEC, d.vel, MAX_PERCENT_SPEED);
+            d.planMode = 'publish';
+          }
+        }
+      } else if (!d.plan && !d.settled && g > DISPLAY_EPS && g <= CRUISE_LAND_PP) {
         d.planFrom = d.percent;
-        d.plan = makeCatchupPlan(d.target - d.percent, CATCHUP_NOMINAL_DUR, d.vel, MAX_PERCENT_SPEED);
+        d.plan = makeCatchupPlan(g, CRUISE_LAND_DUR_SEC, d.vel, MAX_PERCENT_SPEED);
+        d.planMode = 'land';
       }
-      if (d.plan && remDt > 0) {
-        d.plan.elapsed += remDt;
-        const ev = evalCatchupPlan(d.plan, d.plan.elapsed);
-        const nextPct = Math.min(d.target, Math.max(d.percent, d.planFrom + ev.dist));
-        d.percent = nextPct;
-        d.vel = ev.done ? 0 : ev.v;
-        if (ev.done) {
-          d.percent = d.target;
+
+      if (remH > 0) {
+        if (d.plan) {
+          d.plan.elapsed += remH;
+          const ev = evalCatchupPlan(d.plan, d.plan.elapsed);
+          const nextPct = Math.min(d.target, Math.max(d.percent, d.planFrom + ev.dist));
+          d.percent = nextPct;
+          d.vel = ev.done ? 0 : ev.v;
+          if (ev.done) {
+            d.percent = d.target;
+            d.vel = 0;
+            d.plan = null;
+            d.planMode = null;
+            d.settled = true;
+          }
+        } else if (!d.settled && g > CRUISE_LAND_PP) {
+          const desired = Math.min(MAX_PERCENT_SPEED, g / CRUISE_LOOKAHEAD_SEC);
+          d.vel += (desired - d.vel) * (-Math.expm1(-remH / CRUISE_VEL_TAU_SEC));
+          d.percent = Math.min(d.target, d.percent + d.vel * remH);
+          if (d.target - d.percent <= DISPLAY_EPS) {
+            d.percent = d.target;
+            d.vel = 0;
+            d.settled = true;
+          }
+        } else if (g <= DISPLAY_EPS) {
           d.vel = 0;
-          d.plan = null;
+          d.settled = true;
         }
       }
       d.bladeAng = SEAM + 3.6 * d.percent;
+
+      if (d.published && d.finishing && d.settled && d.percent >= 100 - DISPLAY_EPS && !d.plan) {
+        d.percent = 100;
+        d.vel = 0;
+        d.bladeAng = SEAM + 3.6 * 100;
+        d.finishing = false;
+        d.flashActive = true;
+        d.flashElapsed = 0;
+        d.flashShown = false;
+        d.flashWasHidden = false;
+        enteredFlashThisTick = true;
+      }
     }
 
-    if (d.flashActive) {
-      d.flashElapsed += dt;
-      const settled100 = d.phase === 'tracking' && d.percent >= 100 - 1e-4 && !d.plan;
-      if (settled100 && d.flashElapsed >= FLASH_DUR_SEC) {
-        handoffSessionBlade(s);
+    if (d.flashActive && !enteredFlashThisTick && d.flashShown) {
+      if (isPageHidden() || stageHidden) {
+        d.flashWasHidden = true;
+      } else if (d.flashWasHidden) {
+        // 隐藏/最小化恢复首帧不补耗时
+        d.flashWasHidden = false;
+      } else {
+        d.flashElapsed += rawDt;
+        if (d.flashElapsed >= FLASH_DUR_SEC - DISPLAY_EPS) {
+          handoffSessionBlade(s);
+          flushPendingIntent(s);
+        }
       }
     }
   }
@@ -1810,28 +1970,56 @@ export function createAiAnalysis({
     }
     const j = s.job;
     const d = s.display;
-    const flash = Boolean(s.view === 'summary' && d?.flashActive);
+    const finishing = Boolean(s.view === 'summary' && d && d.phase !== 'done' && d.finishing);
+    const flash = Boolean(s.view === 'summary' && d && d.phase !== 'done' && d.flashActive);
     const jobActive = Boolean(j && d && d.phase !== 'done');
-    if (jobActive || flash) {
+    if (jobActive || finishing || flash) {
       if (d.phase === 'entering') {
         S.bladeAng = S.specC.blade.ang = d.bladeAng;
         S.center = [{
-          A: flash ? '已发布' : 'AI 分析',
+          A: finishing ? '分析完成' : 'AI 分析',
           B: '--',
           U: '',
-          C: flash ? '建议已保存' : (PHASE_LABELS[j?.phase || d.jobPhase] || '正在准备'),
+          C: finishing ? '进度收尾' : (PHASE_LABELS[j?.phase || d.jobPhase] || '正在准备'),
           D: '',
           alpha: 1,
           dy: 0,
         }];
-      } else if (flash || d.totalKnown) {
+      } else if (flash) {
+        S.bladeAng = S.specC.blade.ang = SEAM + 3.6 * 100;
+        S.center = [{
+          A: '已发布',
+          B: '100',
+          U: '%',
+          C: '建议已保存',
+          D: '',
+          alpha: 1,
+          dy: 0,
+        }];
+        if (!isPageHidden() && !stageHidden && !d.flashShown) {
+          d.flashShown = true;
+          d.flashWasHidden = false;
+        }
+      } else if (finishing) {
+        const shownPct = Math.min(99, displayIntPercent(d));
+        S.bladeAng = S.specC.blade.ang = SEAM + 3.6 * d.percent;
+        S.center = [{
+          A: '分析完成',
+          B: String(shownPct),
+          U: '%',
+          C: '进度收尾',
+          D: '',
+          alpha: 1,
+          dy: 0,
+        }];
+      } else if (d.totalKnown) {
         const shownPct = displayIntPercent(d);
         S.bladeAng = S.specC.blade.ang = SEAM + 3.6 * d.percent;
         S.center = [{
-          A: flash ? '已发布' : 'AI 分析',
+          A: 'AI 分析',
           B: String(shownPct),
           U: '%',
-          C: flash ? '建议已保存' : `已核对 ${d.checked} / ${d.total} 项`,
+          C: `已核对 ${d.checked} / ${d.total} 项`,
           D: '',
           alpha: 1,
           dy: 0,
@@ -1911,7 +2099,10 @@ export function createAiAnalysis({
       displayPhase: session?.display?.phase || 'idle',
       displayFrozen: Boolean(session?.display?.frozen),
       displayTarget: session?.display ? session.display.target : null,
+      finishing: Boolean(session?.display?.finishing),
       flashActive: Boolean(session?.display?.flashActive),
+      flashElapsed: session?.display ? Number(session.display.flashElapsed.toFixed(6)) : 0,
+      pendingIntent: session?.pendingIntent?.type || null,
       evidenceStatus: scan.evidence?.status || 'idle',
       selected: session?.plan.items.length || 0,
       bytes: session?.plan.bytes || 0,

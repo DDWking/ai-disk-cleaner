@@ -652,6 +652,7 @@ export function createRealScanController() {
     staleEventsDropped: 0,
     cacheByRoot: new Map(), // Map<normRoot, { root, normRoot, volumeIdentity, cacheKey, record, evidence, settledKind }>
     bladeAng: BLADE_REST,
+    aiHandoffClamp: null,
     visualFillDeg: 0,
     bubbleSmooth: null,
     clock: 0,
@@ -796,6 +797,7 @@ export function createRealScanController() {
     scan.tailProgress = 1;
     scan.visualFillDeg = 360;
     scan.bladeAng = BLADE_REST;
+    scan.aiHandoffClamp = null;
     scan.bubbleSmooth = null;
     return true;
   }
@@ -931,6 +933,7 @@ export function createRealScanController() {
     scan.scanStartedClock = scan.clock;
     scan.tailProgress = 0;
     scan.visualFillDeg = scan.complete ? 360 : 0;
+    scan.aiHandoffClamp = null;
     scan.bubbleSmooth = null;
   }
 
@@ -1386,16 +1389,23 @@ export function createRealScanController() {
     } else if (scan.status === 'stopped' || scan.status === 'error') {
       return;
     } else {
+      const clamp = scan.aiHandoffClamp;
       const target = BLADE_REST + 360 * Math.round((scan.bladeAng - BLADE_REST) / 360);
       const diff = target - scan.bladeAng;
       if (Math.abs(diff) <= 1e-3) {
         scan.bladeAng = target;
+        if (clamp) scan.aiHandoffClamp = null;
       } else {
-        const rawStep = diff * (1 - Math.exp(-9 * d));
-        const maxStep = 216 * d;
+        const effDt = clamp ? Math.min(d, clamp.maxDt) : d;
+        const maxDegPerSec = clamp ? clamp.maxDegPerSec : 216;
+        const rawStep = diff * (1 - Math.exp(-9 * effDt));
+        const maxStep = maxDegPerSec * effDt;
         const step = Math.abs(rawStep) > maxStep ? Math.sign(rawStep) * maxStep : rawStep;
         scan.bladeAng += step;
-        if (Math.abs(target - scan.bladeAng) <= 1e-3) scan.bladeAng = target;
+        if (Math.abs(target - scan.bladeAng) <= 1e-3) {
+          scan.bladeAng = target;
+          if (clamp) scan.aiHandoffClamp = null;
+        }
       }
     }
   }
