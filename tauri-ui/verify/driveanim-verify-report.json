@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T02:52:03.004Z",
+  "generatedAt": "2026-12-29T14:24:24.454Z",
   "demoBaseline": {
     "source": "D:\\dashaohuo-motion-lab\\minimax-astra-fusion\\src\\scene.js",
     "strip": "verify/driveanim-demo-strip.png",
@@ -92,7 +92,7 @@
     "path": "verify/driveanim-app.mp4",
     "frames": 108,
     "fps": 30,
-    "bytes": 357161
+    "bytes": 370084
   },
   "exceptions": [],
   "consoleErrors": [],

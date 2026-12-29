@@ -510,11 +510,14 @@ try {
   await bootSplash();
   const fastFrames = [];
   const fastTrace = [];
-  const fastTargets = [0.27, 0.40, 0.56, 0.74, 0.92];
+  const fastTargets = [0.27, 0.56, 0.92, 1.15, 1.40];
   let fastNextIdx = 0;
   let fastMorphSnap = null;
   let fastCompleteEmitted = false;
   let fastMaxAbsDelta = 0;
+  let fastHead = 0;
+  let fastPeakOmega = 0;
+  let fastStallFrames = 0;
   let fastAnyStopBar = false;
 
   for (let i = 0; i < 240; i++) {
@@ -526,6 +529,12 @@ try {
     }
     const cur = await evaluate('window.__dashao.getState()');
     if (cur.stopBarVisible) fastAnyStopBar = true;
+    if (cur.startup) {
+      const omega = (cur.startup.headDeg - fastHead) * 60;
+      fastHead = cur.startup.headDeg;
+      fastPeakOmega = Math.max(fastPeakOmega, omega);
+      if (cur.stage === 'splash' && cur.startup.arc >= 0.996 && omega < 5) fastStallFrames++;
+    }
     if (cur.stage === 'morph') {
       fastMorphSnap = cur;
       const px = await measureCanvasBlackArcRatio();
@@ -546,7 +555,7 @@ try {
     if (cur.startup) {
       const exp = expectedPercentFromArc(cur.startup.arc);
       const shown = cur.startup.badgeAlpha > 0.005;
-      const delta = shown ? cur.startup.percent - exp : 0;
+      const delta = cur.startup.percent - exp;
       if (Math.abs(delta) > fastMaxAbsDelta) fastMaxAbsDelta = Math.abs(delta);
       fastTrace.push({
         age: Number(cur.startup.age.toFixed(3)),
@@ -584,6 +593,8 @@ try {
     morphArc: fastMorphSnap ? fastMorphSnap.startup.arc : null,
     morphPercent: fastMorphSnap ? fastMorphSnap.startup.percent : null,
     maxAbsDelta: fastMaxAbsDelta,
+    peakOmega: fastPeakOmega,
+    stallFrames: fastStallFrames,
     anyStopBarVisible: fastAnyStopBar,
     sampleCount: fastTrace.length,
     samples: fastTable,
@@ -594,10 +605,13 @@ try {
   } else {
     const pFast = await makeContactSheet(fastFrames, 'startup3-fast-sweep.png', { cols: 3, tileW: 340, tileH: 376, crop: SPLASH_CROP });
     report.screenshots.push(pFast);
-    assert(fastMorphSnap && fastMorphSnap.startup.age >= 1.0 - 1e-9 && fastMorphSnap.startup.age <= 1.35,
-      `fast snapshot must play >=1.0s before morph: ${JSON.stringify(report.rates.fast005s)}`);
+    // 用户拍板预算 B：峰值 ≤360°/s，快照目标 1.45s；保留独立 1.0s 下限，只容许一个采样帧误差。
+    assert(fastMorphSnap && fastMorphSnap.startup.age >= 1.0 - 1e-9 && Math.abs(fastMorphSnap.startup.age - 1.45) <= 1 / 60 + 1e-9,
+      `fast snapshot must morph at ~1.45s: ${JSON.stringify(report.rates.fast005s)}`);
     assert(fastMorphSnap.startup.arc === 1 && fastMorphSnap.startup.percent === 100,
       `fast snapshot must reach 100% arc & 100% text together: ${JSON.stringify(report.rates.fast005s)}`);
+    assert(fastTrace.every(f => f.badgeAlpha === 0) && fastMorphSnap.startup.badgeAlpha === 0, 'snapshot without denominator must keep the badge hidden');
+    assert(fastPeakOmega <= 360 + 1e-6 && fastStallFrames === 0, `fast snapshot peak=${fastPeakOmega}, stalls=${fastStallFrames}`);
     assert(fastMaxAbsDelta === 0, `fast snapshot arc vs percent delta must be 0, got ${fastMaxAbsDelta}`);
     assert(!fastAnyStopBar, 'stop bar must never appear in fast splash/morph');
     pass('速率1-快(0.05s 快照秒回)：≥1s 完整播完、全程弧=% 偏差恒为 0、100% 同帧进 morph、无停止按钮', {
@@ -619,6 +633,9 @@ try {
   let medMaxAbsDelta = 0;
   let medMaxMftFollowDiff = 0;
   let medAnyStopBar = false;
+  const medOmega = [];
+  let medHead = 0;
+  let medFirstStep = null;
   let lastMftEmitStep = -1;
   let medCompleteEmitted = false;
   let curMftRatio = 0;
@@ -642,6 +659,12 @@ try {
     }
     const cur = await evaluate('window.__dashao.tickManual(1 / 60)');
     if (cur.stopBarVisible) medAnyStopBar = true;
+    if (cur.startup && !medCompleteEmitted) {
+      const stepDeg = cur.startup.headDeg - medHead;
+      if (!cur.startup.indeterminate && medFirstStep == null) medFirstStep = stepDeg;
+      medHead = cur.startup.headDeg;
+      medOmega.push(stepDeg * 60);
+    }
     if (cur.stage === 'morph') {
       medMorphSnap = cur;
       const px = await measureCanvasBlackArcRatio();
@@ -742,6 +765,9 @@ try {
   } else {
     const pMed = await makeContactSheet(medFrames, 'startup3-medium-4s.png', { cols: 4, tileW: 300, tileH: 332, crop: SPLASH_CROP });
     report.screenshots.push(pMed);
+    assert(medFirstStep != null && medFirstStep < 1, `MFT first frame moved ${medFirstStep}°`);
+    assert(Math.max(...medOmega) <= 360 + 1e-6, `MFT sweep peak ${Math.max(...medOmega)}°/s`);
+    assert(medMorphSnap?.startup.badgeAlpha === 1, 'determinate MFT badge must be visible at handoff');
     assert(medMaxAbsDelta === 0, `4s MFT arc vs text delta must be 0, got ${medMaxAbsDelta}`);
     assert(medMaxMftFollowDiff < 0.06, `4s MFT arc must linearly follow real MFT ratio (lag < 6%), got ${(medMaxMftFollowDiff * 100).toFixed(2)}%`);
     for (const c of steadyMftChecks) {
@@ -809,12 +835,12 @@ try {
     if (cur.startup) {
       const cap = cur.startup.caption || {};
       const capStr = `${cap.line1 || ''} ${cap.line2 || ''}`;
-      if (!indetCompleteEmitted && capStr.includes('%')) indetCaptionHasPercent = true;
+      if (capStr.includes('%')) indetCaptionHasPercent = true;
       const shown = cur.startup.badgeAlpha > 0.005;
-      if (!indetCompleteEmitted && shown) indetFakePercentFrames += 1;
+      if (cur.startup.badgeAlpha !== 0) indetFakePercentFrames += 1;
       const exp = expectedPercentFromArc(cur.startup.arc);
-      const delta = shown ? cur.startup.percent - exp : 0;
-      if (indetCompleteEmitted && shown && Math.abs(delta) > indetPostCompleteMaxDelta) {
+      const delta = cur.startup.percent - exp;
+      if (indetCompleteEmitted && Math.abs(delta) > indetPostCompleteMaxDelta) {
         indetPostCompleteMaxDelta = Math.abs(delta);
       }
       indetTrace.push({
@@ -853,8 +879,8 @@ try {
   report.rates.indeterminate = {
     completeAtSec: 3.2,
     morphAtSec: indetMorphSnap ? Number(indetMorphSnap.startup.age.toFixed(3)) : null,
-    fakePercentFramesWhileScanning: indetFakePercentFrames,
-    captionHasPercentWhileScanning: indetCaptionHasPercent,
+    fakePercentFrames: indetFakePercentFrames,
+    captionHasPercent: indetCaptionHasPercent,
     postCompleteMaxAbsDelta: indetPostCompleteMaxDelta,
     anyStopBarVisible: indetAnyStopBar,
     samples: indetTable,
@@ -867,15 +893,15 @@ try {
   } else {
     const pIndet = await makeContactSheet(indetFrames, 'startup3-indeterminate.png', { cols: 3, tileW: 340, tileH: 376, crop: SPLASH_CROP });
     report.screenshots.push(pIndet);
-    assert(indetFakePercentFrames === 0, `indeterminate mode showed fake % badge for ${indetFakePercentFrames} frames while scanning`);
-    assert(!indetCaptionHasPercent, 'indeterminate caption must not show % while scanning');
+    assert(indetFakePercentFrames === 0, `indeterminate mode showed fake % badge for ${indetFakePercentFrames} frames through ready`);
+    assert(!indetCaptionHasPercent, 'indeterminate caption must not show % through ready');
     assert(indetPostCompleteMaxDelta === 0, `indeterminate catchup delta must be 0, got ${indetPostCompleteMaxDelta}`);
-    assert(indetMorphSnap && indetMorphSnap.startup.arc === 1 && indetMorphSnap.startup.percent === 100 && indetMorphSnap.startup.badgeAlpha >= 0.99,
-      'indeterminate must reach 100% arc & 100% badge before morph');
+    assert(indetMorphSnap && indetMorphSnap.startup.arc === 1 && indetMorphSnap.startup.percent === 100 && indetMorphSnap.startup.badgeAlpha === 0,
+      'indeterminate must reach 100% arc with the badge hidden at morph');
     assert(!indetAnyStopBar, 'stop bar must never appear in indeterminate splash/morph');
-    pass('速率3-无总量扫描：扫描期零假%（仅报已访问数）、完成后 100% 满圈进 morph、无停止按钮', {
+    pass('速率3-无总量扫描：扫描至 ready 全程零假%、完成后 100% 满圈进 morph、无停止按钮', {
       morphAtSec: report.rates.indeterminate.morphAtSec,
-      fakePercentFramesWhileScanning: indetFakePercentFrames,
+      fakePercentFrames: indetFakePercentFrames,
       postCompleteMaxAbsDelta: indetPostCompleteMaxDelta,
     });
   }

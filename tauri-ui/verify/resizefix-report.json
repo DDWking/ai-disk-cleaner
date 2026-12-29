@@ -1,6 +1,6 @@
 {
   "phase": "after",
-  "baseUrl": "http://127.0.0.1:61858",
+  "baseUrl": "http://127.0.0.1:54058",
   "sizes": [
     {
       "key": "default-960x600",
@@ -35,8 +35,8 @@
       "topBlankPct": 5,
       "brandTopPx": 30,
       "brandLeftPx": 32,
-      "navTopPx": 135,
-      "navRightMarginPx": 95,
+      "navTopPx": 136,
+      "navRightMarginPx": 98,
       "ringCenterScreen": {
         "x": 480,
         "y": 300
@@ -97,7 +97,7 @@
       "brandTopPx": 30,
       "brandLeftPx": 32,
       "navTopPx": 287,
-      "navRightMarginPx": 99,
+      "navRightMarginPx": 101,
       "ringCenterScreen": {
         "x": 480,
         "y": 450
@@ -158,7 +158,7 @@
       "brandTopPx": 29,
       "brandLeftPx": 24,
       "navTopPx": 328,
-      "navRightMarginPx": 75,
+      "navRightMarginPx": 77,
       "ringCenterScreen": {
         "x": 360,
         "y": 450
@@ -218,8 +218,8 @@
       "topBlankPct": 5,
       "brandTopPx": 31,
       "brandLeftPx": 33,
-      "navTopPx": 139,
-      "navRightMarginPx": 283,
+      "navTopPx": 140,
+      "navRightMarginPx": 286,
       "ringCenterScreen": {
         "x": 680,
         "y": 310
@@ -279,8 +279,8 @@
       "topBlankPct": 6.22,
       "brandTopPx": 28,
       "brandLeftPx": 24,
-      "navTopPx": 105,
-      "navRightMarginPx": 72,
+      "navTopPx": 106,
+      "navRightMarginPx": 77,
       "ringCenterScreen": {
         "x": 360,
         "y": 228

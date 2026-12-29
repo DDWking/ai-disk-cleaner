@@ -143,10 +143,10 @@ function install() {
       if (cmd==='ai_clear_checkpoints') mock.recovery=null;
       if (mock.review && ['ai_ask','ai_plan'].includes(cmd)) return mock.review(cmd,args,rows);
       if (cmd==='ai_items') {
-        if (args.publicationId!==receipt.publicationId || mock.stale) throw '本机版本已失效';
+        if ((args.publicationId!==receipt.publicationId && !mock.versions?.some(v=>v.publicationId===args.publicationId)) || mock.stale) throw '本机版本已失效';
         const items=rows.filter(v=>args.bucket==='all'||v.bucket===args.bucket);
         const start=Number(args.cursor?.split(':').at(-1)||0);
-        return {items:items.slice(start,start+40), nextCursor:items.length>start+40?`${receipt.publicationId}:${args.bucket}:${start+40}`:null};
+        return {items:items.slice(start,start+40), nextCursor:items.length>start+40?`${args.publicationId}:${args.bucket}:${start+40}`:null};
       }
       return null;
     }},
@@ -455,8 +455,37 @@ try {
 
   for(const [w,h] of [[960,600],[720,450],[720,900],[1360,620]]){
     await viewport(w,h);
+    const vpBasePose = await run('mock.screenPose()');
     await clickAt(await run('mock.point()'));
-    await check(`${w}x${h} sector and card`, `state().analysis.bucket==='cache'&&has('工具资源')&&has('移除后')&&!has('多层路径')&&has('本机证据线索')`);
+    await run(`mock.advance(0.85, 60)`);
+    await settle();
+    await check(`${w}x${h} sector enters in-place drill without lane shift`, `(()=>{ const s=state(), p=mock.screenPose(); return s.analysis.phase==='drill' && s.analysis.bucket==='cache' && s.analysis.drill?.phase==='active' && s.analysis.layoutMode!=='lane' && panel().hidden && !bar().hidden && s.arcs.some(a=>a.drillSegment) && Math.abs(p.cx-${vpBasePose.cx})<0.01 && Math.abs(p.cy-${vpBasePose.cy})<0.01 && Math.abs(p.radius-${vpBasePose.radius})<0.01; })()`);
+    await press('tour-next');
+    await run(`mock.advance(1.6); window.beforeDetails=state().analysis.drill.tour; window.beforePages=mock.count('ai_items')`);
+    await check(`${w}x${h} item and plan controls fit the drill strip`, `(()=>{
+      const strip=bar().getBoundingClientRect();
+      return [...bar().querySelectorAll('button'),document.querySelector('.ai-orb')].every(b=>{
+        const r=b.getBoundingClientRect(); return r.left>=strip.left && r.right<=strip.right && r.top>=strip.top && r.bottom<=strip.bottom
+        && b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+    })()`);
+    await press('tour-details');
+    await check(`${w}x${h} explicit bucket detail scrolls to focused ID in clear lane`, `(()=>{
+      const a=state().analysis, row=panel().querySelector('.ai-row[aria-current=true]'), r=row.getBoundingClientRect(),
+        body=panel().querySelector('article').getBoundingClientRect(), m=state().stageMetrics, pose=state().ringPose;
+      return a.phase==='cards' && a.bucket==='cache' && a.layoutMode==='lane' && beforePages===mock.count('ai_items')
+        && row.dataset.objectId===beforeDetails.objectId && r.top>=body.top-1 && r.bottom<=body.bottom+1
+        && panel().getBoundingClientRect().left>=m.stageX+(pose.cx+330*pose.s)*m.viewScale;
+    })()`);
+    await run(`mock.advance(2)`);
+    await press('close');
+    await check(`${w}x${h} details return to same drill and blade`, `(()=>{const t=state().analysis.drill.tour; return panel().hidden && t.objectId===beforeDetails.objectId && t.batchIndex===beforeDetails.batchIndex && t.bladeAng===beforeDetails.bladeAng && !t.autoPending;})()`);
+    await run(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
+    await run(`mock.advance(0.75, 60)`);
+    await settle();
+    await check(`${w}x${h} drill Esc returns cleanly to summary`, `state().analysis.phase==='summary' && !panel().hidden && state().analysis.layoutMode!=='lane'`);
+    await press('all');
+    await check(`${w}x${h} all pages sorted globally`, `has('样例目录 98') && has('1/99') && has('工具资源') && has('移除后') && !has('多层路径') && has('本机证据线索') && mock.calls.at(-1).args.cursor==='ledger-7:all:80'`);
     const g=await run(`(()=>{const p=panel().getBoundingClientRect(),m=state().stageMetrics,r=state().ringPose;return {w:innerWidth,h:innerHeight,right:p.right,bottom:p.bottom,clearance:p.left-m.stageX-(r.cx+330*r.s)*m.viewScale};})()`);
     geometries.push(g);
     assert(g.clearance>=0&&g.right<=w&&g.bottom<=h,JSON.stringify(g));
@@ -464,10 +493,7 @@ try {
     await press('path');
     await check('path opt-in and wraps',`has('多层路径') && panel().querySelector('article').scrollWidth<=panel().querySelector('article').clientWidth`);
     await run(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))`);
-    await check('keyboard switches and collapses path',`has('2/20')&&!has('多层路径')`);
-    await run(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
-    await press('all');
-    await check(`${w}x${h} all pages sorted globally`, `has('样例目录 98') && has('1/99') && mock.calls.at(-1).args.cursor==='ledger-7:all:80'`);
+    await check('keyboard switches and collapses path',`has('2/99')&&!has('多层路径')`);
     await press('sort','size');
     await press('select','5');
     await check('list and card share identity',`has('6/99')&&has('离线工具资源 93')`);
@@ -1287,10 +1313,12 @@ try {
   await check('18G-1 mid-flash still holds summary with 100% flash active', `state().analysis.phase==='summary' && state().analysis.flashActive && state().center[0].B==='100' && state().center[0].U==='%'`);
   await clickAt(await run('mock.point()'));
   await check('18G-1 sector click mid-flash overwrites queue to openBucket(cache) without early switch', `state().analysis.phase==='summary' && state().analysis.flashActive && state().analysis.pendingIntent==='openBucket' && !state().analysis.bucket`);
-  // Advance past end of 1.5s flash -> hands off and executes LAST queued intent (cache)
+  // Advance past end of 1.5s flash -> hands off and executes LAST queued intent (cache in-place drill)
   await run(`mock.advance(1.5, 60)`);
   await settle();
-  await check('18G-1 after flash & handoff, executes last queued intent (cache cards) with zero old flash', `state().analysis.phase==='cards' && state().analysis.bucket==='cache' && !state().analysis.flashActive && !state().analysis.finishing && state().analysis.displayPhase==='done' && state().analysis.pendingIntent===null && has('工具资源')`);
+  await run(`mock.advance(0.85, 60)`);
+  await settle();
+  await check('18G-1 after flash & handoff, executes last queued intent (cache in-place drill) with zero old flash', `state().analysis.phase==='drill' && state().analysis.bucket==='cache' && state().analysis.drill?.phase==='active' && state().analysis.layoutMode!=='lane' && !state().analysis.flashActive && !state().analysis.finishing && state().analysis.displayPhase==='done' && state().analysis.pendingIntent===null && state().arcs.some(a=>a.drillSegment)`);
 
   // 18G-2: 排队关摘要
   await run(`(async()=>{mock.recovery=null;mock.versions=[];await __dashao.startScan();mock.finish();mock.advance(1.0, 60);})()`);

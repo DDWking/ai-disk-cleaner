@@ -1,9 +1,11 @@
 import { REAL_BUCKETS } from './flow.js';
+import { DRILL_BATCH_SIZE } from './aiDrill.js';
+import { buildDrillItemBrief } from './aiDrillTour.js';
 
 const buckets = Object.fromEntries(REAL_BUCKETS.map(b => [b.id, b.label]));
 const phases = { preparing: '正在准备', running: '正在核对', refining: '正在补证', pausing: '正在暂停', paused: '已暂停',
   incomplete: '未完成', saving: '正在保存建议', saveFailed: '本机保存失败', cancelling: '正在取消' };
-const verdicts = { suggested: '建议整理', review: '待核对', protected: '已保护' };
+const verdicts = { suggested: '建议整理', review: '待核对', protected: '已保护', insufficient: '依据不足' };
 const sources = { ai: '实时 AI', local: '本地识别', cache: '缓存命中' };
 const clues = { name: '目录名', context: '环境', dirs: '子目录', markers: '标记', mix: '本层类型', types: '采样类型', below: '子层特征' };
 export const questions = { why: '为什么这样判断', impact: '处理后会怎样' };
@@ -12,12 +14,15 @@ export function capacity(bytes) {
   const unit = Math.min(4, Math.floor(Math.log2(bytes || 1) / 10));
   return `${+(bytes / (1024 ** unit)).toFixed(1)} ${['B','KB','MB','GB','TB'][unit]}`;
 }
-const risk = { protected: 0, review: 1, suggested: 2 };
-const pageSize = 5;
+const risk = { protected: 0, review: 1, suggested: 2, insufficient: 3 };
+const pageSize = DRILL_BATCH_SIZE;
 const date = v => new Date(v.publishedAt * 1000).toLocaleString('zh-CN', { hour12: false });
 const gapCount = r => r.failed + r.notStarted + r.checking;
 export function sortCards(d) {
   d.cards.sort((a, b) => (d.sort === 'risk' && risk[a.verdict] - risk[b.verdict]) || b.bytes - a.bytes);
+}
+export function isLatestPublication(s) {
+  return !!s?.receipt?.publicationId && (!s.versions?.length || s.versions[0].publicationId === s.receipt.publicationId);
 }
 
 // Never parse model text, local paths or IPC errors as markup.
@@ -71,7 +76,134 @@ function confirmRecovery(body, foot, s) {
   line(body, '确认后可能多次请求计费，取消不发送请求。', 'ai-cost');
   foot.append(button('取消', 'close', '', '', s.launching), button(s.launching ? '启动中…' : label, 'launch', '', 'ai-primary', s.launching));
 }
+function renderDrillBar(bar, s) {
+  const d = s?.drill;
+  if (s?.view !== 'drill' || !d) return false;
+  const bucketLabel = buckets[d.bucket] || '当前分类';
+  const leaving = d.phase === 'leaving';
+  const active = d.phase === 'active';
+  const t = d.tour;
+  const hasTour = Boolean(active && d.projection?.status === 'ok' && t && t.queue.length > 0);
+  const curItem = hasTour && t.index >= 0 ? t.currentItem : null;
+
+  const activeBtnAction =
+    bar.contains(document.activeElement) && document.activeElement?.dataset?.action
+      ? document.activeElement.dataset.action
+      : null;
+
+  if (curItem) {
+    const batchIndex = t.batchIndex || 0;
+    const batchNum = batchIndex + 1;
+    const batchCount = Math.max(1, t.batchCount || 1);
+    const batchLen = Math.max(1, Math.min(DRILL_BATCH_SIZE, t.queue.length - batchIndex * DRILL_BATCH_SIZE));
+    const inBatchPos = Math.max(1, Math.min(batchLen, t.index - batchIndex * DRILL_BATCH_SIZE + 1));
+    const isFirst = t.index <= 0;
+    const isBatchLast = inBatchPos >= batchLen;
+    const hasNextBatch = batchIndex < batchCount - 1;
+    const isLastOverall = isBatchLast && !hasNextBatch;
+
+    const itemName = curItem.displayName || curItem.objectId || bucketLabel;
+    const verdictKey = curItem.verdict || '';
+    const verdictLabel = verdicts[verdictKey];
+    const posText = `第 ${inBatchPos}/${batchLen} 项 · 第 ${batchNum} 批`;
+    const q = d.followUp;
+    const briefText = q ? `来自本次分析：${(q.id === 'why' ? curItem.reason : curItem.impact) || '本次分析未提供说明'}` : buildDrillItemBrief(curItem);
+
+    bar.replaceChildren();
+    bar.dataset.barMode = 'drill';
+    bar.dataset.drillTour = 'item';
+
+    const mainRow = node('div', null, 'ai-drill-bar-main');
+    const dot = node('span', '', 'scan-stop-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    if (verdictKey) dot.dataset.verdict = verdictKey;
+    const nameEl = node('span', itemName, 'scan-stop-status ai-drill-name');
+    nameEl.title = itemName;
+    mainRow.append(dot, nameEl);
+
+    if (verdictLabel) {
+      const vBadge = node('span', verdictLabel, 'ai-drill-verdict');
+      vBadge.dataset.verdict = verdictKey;
+      mainRow.append(vBadge);
+    }
+
+    const posEl = node('span', posText, 'ai-drill-pos');
+    mainRow.append(posEl);
+
+    const actions = node('div', null, 'ai-drill-actions');
+    actions.append(button('详情', 'tour-details', curItem.objectId, 'ai-bar-detail-btn'));
+    actions.append(button('上一项', 'tour-prev', '', 'ai-bar-detail-btn', leaving || isFirst));
+    if (isLastOverall) {
+      actions.append(
+        button('回分类', 'close', '', 'ai-bar-detail-btn', leaving),
+        button('看清单', 'plan', '', 'ai-bar-detail-btn ai-bar-primary-btn', leaving),
+      );
+    } else if (isBatchLast && hasNextBatch) {
+      actions.append(
+        button('下一批', 'tour-next-batch', '', 'ai-bar-detail-btn ai-bar-primary-btn', leaving),
+        button('返回', 'close', '', 'ai-bar-detail-btn', leaving),
+      );
+    } else {
+      actions.append(
+        button('下一项', 'tour-next', '', 'ai-bar-detail-btn', leaving),
+        button('返回', 'close', '', 'ai-bar-detail-btn', leaving),
+      );
+    }
+    mainRow.append(actions);
+    bar.append(mainRow);
+
+    const tools = node('div', null, 'ai-drill-tools');
+    if (briefText) {
+      const briefEl = node('div', briefText, 'ai-drill-brief');
+      briefEl.title = briefText;
+      tools.append(briefEl);
+    }
+    for (const [key, label] of [['why', '为什么'], ['impact', '影响']]) {
+      const chip = button(label, 'explain', key, 'ai-bar-detail-btn');
+      chip.setAttribute('aria-expanded', String(q?.id === key));
+      tools.append(chip);
+    }
+    if (q) tools.append(button('进一步询问模型 · 可能计费', 'follow', q.id, 'ai-bar-detail-btn'));
+    else decisions(tools, s, curItem, true);
+    bar.append(tools);
+
+    if (activeBtnAction) {
+      const nextFocus = bar.querySelector(`button[data-action="${activeBtnAction}"]:not(:disabled)`);
+      nextFocus?.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  let statusText;
+  if (!d.dataReady && d.phase === 'loading') statusText = `${bucketLabel} · 读取中…`;
+  else if (leaving) statusText = `${bucketLabel} · 收回中`;
+  else if (d.projection?.status === 'unattributed') statusText = `${bucketLabel} · 目录重叠，保留原环`;
+  else if (d.focusedLabel) statusText = `${bucketLabel} · ${d.focusedLabel}`;
+  else statusText = `${bucketLabel} · ${d.cards?.length || 0} 项`;
+
+  bar.replaceChildren();
+  bar.dataset.barMode = 'drill';
+  bar.dataset.drillTour = active ? 'ready' : 'idle';
+  const dot = node('span', '', 'scan-stop-dot');
+  dot.setAttribute('aria-hidden', 'true');
+  const status = node('span', statusText, 'scan-stop-status');
+  bar.append(dot, status);
+  if (hasTour) {
+    bar.append(
+      button('上一项', 'tour-prev', '', 'ai-bar-detail-btn', true),
+      button('下一项', 'tour-next', '', 'ai-bar-detail-btn', false),
+    );
+  }
+  bar.append(button('返回', 'close', '', 'ai-bar-detail-btn', leaving));
+
+  if (activeBtnAction) {
+    const nextFocus = bar.querySelector(`button[data-action="${activeBtnAction}"]:not(:disabled)`);
+    nextFocus?.focus({ preventScroll: true });
+  }
+  return true;
+}
 function renderProgressBar(bar, s, pausable, autoRetryActive) {
+  if (renderDrillBar(bar, s)) return;
   const j = s?.job;
   const show = Boolean(
     s?.view === 'progress' &&
@@ -81,9 +213,10 @@ function renderProgressBar(bar, s, pausable, autoRetryActive) {
     (pausable || j.phase === 'pausing' || (j.phase === 'incomplete' && autoRetryActive)),
   );
   if (!show) {
-    if (bar.childElementCount || bar.dataset.barMode) {
+    if (bar.childElementCount || bar.dataset.barMode || bar.dataset.drillTour) {
       bar.replaceChildren();
       delete bar.dataset.barMode;
+      delete bar.dataset.drillTour;
     }
     return;
   }
@@ -103,6 +236,7 @@ function renderProgressBar(bar, s, pausable, autoRetryActive) {
   }
   bar.replaceChildren();
   bar.dataset.barMode = 'running';
+  delete bar.dataset.drillTour;
   const dot = node('span', '', 'scan-stop-dot');
   dot.setAttribute('aria-hidden', 'true');
   const status = node('span', statusText, 'scan-stop-status');
@@ -152,25 +286,52 @@ function progressDetails(body, foot, j, autoRetry) {
   const locked = !!j.command;
   if (j.phase !== 'cancelling') foot.append(button('取消本轮', 'ask', 'cancel', 'ai-link', locked));
 }
+const choiceLabels = { kept: '已保留', selected: '已纳入', covered: '已含于上级', blocked: '子项已保留' };
 function choice(plan, id) {
-  if (plan.kept.includes(id)) return '已保留';
-  if (plan.items.some(v => v.objectId === id)) return '已纳入';
-  if (plan.covered.includes(id)) return '已含于上级';
-  if (plan.blocked.includes(id)) return '子项已保留';
+  if (plan.kept.includes(id)) return 'kept';
+  if (plan.items.some(v => v.objectId === id)) return 'selected';
+  if (plan.covered.includes(id)) return 'covered';
+  if (plan.blocked.includes(id)) return 'blocked';
   return '';
 }
-function decisions(body, s, item, state) {
+// Rendering and dispatch both consult this policy. Only the server receipt changes a choice.
+export function decisionPolicy(s, item) {
+  const state = choice(s.plan, item.objectId);
+  const latest = isLatestPublication(s) && s.drill?.publicationId === s.receipt.publicationId;
+  const allowed = Array.isArray(item.allowedActions) ? item.allowedActions : [];
+  const kept = state === 'kept', selected = state === 'selected';
+  let reason = '';
+  if (!latest) reason = '历史版本，仅供查看';
+  else if (item.verdict === 'protected') reason = '这一项要保护，不能加入';
+  else if (item.verdict === 'review') reason = '这一项待核对，不能加入';
+  else if (item.verdict !== 'suggested') reason = '依据不足，不能加入';
+  else if (!allowed.includes('add')) reason = '这一项暂不能加入';
+  else if (state === 'blocked') reason = '含已保留的子项，不能加入';
+  else if (state === 'covered') reason = '已含于上级，无需再加入';
+  else if (kept) reason = '已保留，请先取消保留';
+  const canKeep = latest && ['suggested', 'review', 'protected'].includes(item.verdict) && allowed.includes('keep');
+  return {
+    state, reason, add: !reason && !state, remove: latest && selected,
+    keep: canKeep && !kept, unkeep: canKeep && kept,
+  };
+}
+function decisions(body, s, item, compact = false) {
+  const policy = decisionPolicy(s, item);
+  const { state, reason } = policy;
   const actions = node('div', '', 'ai-decisions');
-  const selected = state === '已纳入', kept = state === '已保留';
-  const allowed = item.allowedActions.includes('add') && !['protected','insufficient'].includes(item.verdict);
-  actions.append(button(selected ? '撤回' : '纳入', selected ? 'remove' : 'add', item.objectId, 'ai-primary',
-    !!s.editing || (!selected && (!allowed || !!state))));
-  if (item.allowedActions.includes('keep')) actions.append(button(kept ? '取消保留' : '保留', kept ? 'unkeep' : 'keep', item.objectId, '', !!s.editing));
-  if (state) actions.append(node('small', state, kept ? 'ai-shield' : 'ai-strong'));
+  const cls = compact ? 'ai-bar-detail-btn' : '';
+  if (policy.add || policy.remove) {
+    actions.append(button(policy.remove ? '撤回' : compact ? '纳入清单' : '纳入', policy.remove ? 'remove' : 'add',
+      item.objectId, compact ? `${cls} ai-bar-primary-btn` : 'ai-primary', !!s.editing));
+  } else if (reason) {
+    const why = node('small', reason, 'ai-shield');
+    why.title = reason;
+    actions.append(why);
+  }
+  if (policy.keep || policy.unkeep) actions.append(button(policy.unkeep ? '取消保留' : '保留', policy.unkeep ? 'unkeep' : 'keep', item.objectId, cls, !!s.editing));
+  if (state && !reason) actions.append(node('small', choiceLabels[state], 'ai-strong'));
+  if (s.editing) actions.querySelectorAll('button').forEach(b => { b.title = '正在更新清单'; });
   body.append(actions);
-  if (item.verdict === 'protected') line(body, '此项或其子项受保护，不能纳入。', 'ai-shield');
-  else if (!item.allowedActions.includes('keep')) line(body, '历史版本 · 仅供查看', 'ai-muted');
-  else if (state === '子项已保留') line(body, '含已保留的子项，不能纳入整个目录。', 'ai-muted');
 }
 function followUp(body, d, item) {
   const area = node('section', '', 'ai-qa');
@@ -212,7 +373,8 @@ function planPanel(body, foot, s) {
     row.append(text, button('移出', 'remove', item.objectId, '', !!s.editing));
     body.append(row);
   }
-  foot.append(button(s.drill ? '返回对象' : '返回概览', 'close'));
+  const from = s.sources?.at(-1)?.view;
+  foot.append(button(from === 'drill' ? '返回展开' : from === 'cards' ? '返回对象' : '返回概览', 'close'));
 }
 function cards(body, foot, s) {
   const d = s.drill;
@@ -224,12 +386,11 @@ function cards(body, foot, s) {
   }
   const item = d.cards[i];
   line(body, item.displayName, 'ai-name');
-  const state = choice(s.plan, item.objectId);
   line(body, `${buckets[item.bucket]} · ${item.bytes.toLocaleString()} 字节 · ${verdicts[item.verdict]}`, 'ai-strong');
   line(body, `来源：${sources[item.source] || '未标注'}${item.refined ? ' · 补证' : ''}${item.localOverride ? ' · 本地规则收紧判定' : ''}`, 'ai-muted');
   body.append(button(d.expanded ? '收起位置' : '展开真实位置', 'path', '', 'ai-link'));
   if (d.expanded) line(body, item.displayPath, 'ai-path');
-  decisions(body, s, item, state);
+  decisions(body, s, item);
   for (const [label, value] of [['用途', item.purpose], ['依据', item.reason], ['影响', item.impact]]) {
     const row = node('p');
     row.append(node('b', `${label}  `), document.createTextNode(value));
@@ -247,8 +408,9 @@ function cards(body, foot, s) {
   list.append(button('按风险', 'sort', 'risk', '', d.sort === 'risk'), button('按体积', 'sort', 'size', '', d.sort === 'size'));
   d.cards.slice(start, start + pageSize).forEach((v, k) => {
     const row = button('', 'select', start + k, 'ai-row');
+    row.dataset.objectId = v.objectId;
     const status = choice(s.plan, v.objectId);
-    row.append(node('span', v.displayName), node('small', `${status || verdicts[v.verdict]} · ${v.bytes.toLocaleString()} B`, status === '已保留' ? 'ai-shield' : ''));
+    row.append(node('span', v.displayName), node('small', `${choiceLabels[status] || verdicts[v.verdict]} · ${v.bytes.toLocaleString()} B`, status === 'kept' ? 'ai-shield' : ''));
     row.setAttribute('aria-current', String(start + k === i));
     list.append(row);
   });

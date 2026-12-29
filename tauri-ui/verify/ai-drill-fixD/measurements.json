@@ -1,0 +1,109 @@
+{
+  "ok": true,
+  "checks": [
+    "D1-permission-and-auto-pause",
+    "D2-local-and-late-answer",
+    "D3-card-plan-sort-and-return",
+    "D4-outermost-and-orb-return",
+    "D5-keep-block-withdraw-and-last-exit",
+    "D6-summary-history-reset",
+    "D7-rescan-expiry-drive-disposal"
+  ],
+  "network": [],
+  "errors": [],
+  "samples": {
+    "D1-permission-and-auto-pause": {
+      "denied": [
+        "protected",
+        "review",
+        "no-add"
+      ],
+      "calls": 0
+    },
+    "D2-local-and-late-answer": {
+      "local": 0,
+      "explicit": 1,
+      "sent": {
+        "publicationId": "custom-pub-42",
+        "objectId": "parent",
+        "questionId": "impact"
+      },
+      "leaked": false
+    },
+    "D3-card-plan-sort-and-return": {
+      "cardSource": {
+        "view": "cards",
+        "publicationId": "custom-pub-42",
+        "bucket": "cache",
+        "objectId": "parent",
+        "batchIndex": 0,
+        "sort": "size"
+      },
+      "angle": 2945.214286,
+      "angleDelta": 0,
+      "timerDelta": 0,
+      "batchIndex": 1,
+      "bytes": 6000000
+    },
+    "D4-outermost-and-orb-return": {
+      "projectionBytes": 99000000,
+      "parentShare": 10000000,
+      "planBytes": [
+        6000000,
+        16000000,
+        0
+      ],
+      "selected": [
+        1,
+        1,
+        0
+      ]
+    },
+    "D5-keep-block-withdraw-and-last-exit": {
+      "actions": [
+        [
+          "child",
+          "add"
+        ],
+        [
+          "parent",
+          "add"
+        ],
+        [
+          "parent",
+          "add"
+        ],
+        [
+          "parent",
+          "remove"
+        ],
+        [
+          "child",
+          "keep"
+        ],
+        [
+          "child",
+          "unkeep"
+        ],
+        [
+          "parent",
+          "add"
+        ],
+        [
+          "parent",
+          "remove"
+        ]
+      ]
+    },
+    "D6-summary-history-reset": {
+      "historyEdits": 0,
+      "selected": 0
+    },
+    "D7-rescan-expiry-drive-disposal": {
+      "previous": "D",
+      "next": "C",
+      "before": 3,
+      "after": 0
+    }
+  }
+}

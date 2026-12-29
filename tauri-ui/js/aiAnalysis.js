@@ -1,6 +1,7 @@
 import { analysisApi as api } from './bridge.js';
 import {
   DESKTOP_CY,
+  REAL_BUCKETS,
   evidenceFailedShortMessage,
   fixedBubbleShortTail,
   formatScanTotal,
@@ -12,8 +13,42 @@ import {
 } from './flow.js';
 import { CX, SEAM } from './demo/layout.js';
 import { BLADE_REST } from './demo/state.js';
-import { D2R, clamp01, lerp } from './demo/kit.js';
-import { renderAnalysis, sortCards, questions, emptyPlan } from './aiPanel.js';
+import { D2R, clamp01, lerp, seg } from './demo/kit.js';
+import {
+  DRILL_BATCH_SIZE,
+  DRILL_CENTER_IN_END_SEC,
+  DRILL_CENTER_IN_START_SEC,
+  DRILL_CENTER_OUT_END_SEC,
+  DRILL_DELAY_SEC,
+  DRILL_EXPAND_DUR_SEC,
+  DRILL_LEAVE_DUR_SEC,
+  DRILL_OV_LABEL_OUT_SEC,
+  buildDrillRenderArcs,
+  computeDrillPop,
+  computeDrillProjection,
+  drillEase,
+  findRawBucketBounds,
+  formatDrillCenterBytes,
+} from './aiDrill.js';
+import {
+  DRILL_FOCUS_LIFT_PX,
+  DRILL_TOUR_AUTO_DELAY_SEC,
+  advanceFocusTracks,
+  advanceTourBlade,
+  buildTourQueue,
+  closeAllFocusTracks,
+  computeBatchProjection,
+  createTourBladeState,
+  findSegmentForObject,
+  getFocusExpand,
+  setTourBladeTarget,
+  transitionFocusTracks,
+} from './aiDrillTour.js';
+import {
+  computeDrillOverlay,
+  computePublishMarkers,
+} from './aiDrillOverlay.js';
+import { renderAnalysis, sortCards, questions, emptyPlan, decisionPolicy, isLatestPublication } from './aiPanel.js';
 import { createReviewOrb } from './aiOrb.js';
 
 const pausable = ['preparing', 'running', 'refining', 'saving'];
@@ -69,6 +104,7 @@ const RUNNING_BUBBLE_H = 64;
 const STATIC_BUBBLE_H = 98;
 const FIXED_BAR_LOGICAL_TOP = 706;
 const FIXED_BAR_HEIGHT = 46;
+const DRILL_TOUR_BAR_HEIGHT = 66;
 const BUBBLE_VIEW = Object.freeze({ x0: 24, y0: 96, x1: 1256, y1: 756 });
 const TOPBAR_AVOID_RECT = Object.freeze({ x: 24, y: 24, w: 460, h: 132 });
 
@@ -298,8 +334,12 @@ export function createAiAnalysis({
   let stageHidden = true;
   let renderedCompactOverlay = false;
   let lastReadyBubbleRect = null;
+  let lastViewScale = 1;
+  let lastPublishMarkers = null;
+  let lastDrillOverlay = null;
   const orb = createReviewOrb(panel, togglePlan);
   let generation = 0;
+  let drillRequestSeq = 0;
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
@@ -342,21 +382,39 @@ export function createAiAnalysis({
   }
 
   function handoffSessionBlade(s) {
-    const d = s?.display;
-    if (!d || d.phase === 'done') return;
-    if (Number.isFinite(d.bladeAng)) {
-      scan.bladeAng = wrapNearRest(d.bladeAng);
+    if (!s) return;
+    let displayAng = null;
+    let tourAng = null;
+    const d = s.display;
+    if (d && d.phase !== 'done') {
+      if (Number.isFinite(d.bladeAng)) displayAng = d.bladeAng;
+      d.phase = 'done';
+      d.finishing = false;
+      d.flashActive = false;
+      d.flashShown = false;
+      d.flashWasHidden = false;
+      d.plan = null;
+      d.planMode = null;
+      d.entryPlan = null;
+      d.vel = 0;
+    }
+    const tb = s.tourBlade;
+    if (tb && tb.active) {
+      if (Number.isFinite(tb.ang)) tourAng = tb.ang;
+      tb.active = false;
+      tb.vel = 0;
+      tb.brakePlan = null;
+      tb.movePlan = null;
+      tb.settled = true;
+    }
+    scan.bladeOwnedByAi = false;
+    if (Number.isFinite(tourAng)) {
+      scan.bladeAng = tourAng;
+      scan.aiHandoffClamp = { maxDegPerSec: MAX_ANGULAR_SPEED_DEG, maxDt: MAX_MOVE_DT };
+    } else if (Number.isFinite(displayAng)) {
+      scan.bladeAng = wrapNearRest(displayAng);
       scan.aiHandoffClamp = { maxDegPerSec: MAX_ANGULAR_SPEED_DEG, maxDt: MAX_MOVE_DT };
     }
-    d.phase = 'done';
-    d.finishing = false;
-    d.flashActive = false;
-    d.flashShown = false;
-    d.flashWasHidden = false;
-    d.plan = null;
-    d.planMode = null;
-    d.entryPlan = null;
-    d.vel = 0;
   }
 
   function flushPendingIntent(s) {
@@ -448,12 +506,15 @@ export function createAiAnalysis({
       session.progressDirty = false;
       stopAutoRetry(session);
       handoffSessionBlade(session);
+      clearReview(session);
     }
     if (reason && session?.view) notify(`已${reason}，上次 AI 分析已失效`);
     session = null;
     layoutKey = null;
     barLayoutKey = null;
     renderedCompactOverlay = false;
+    lastPublishMarkers = null;
+    lastDrillOverlay = null;
     orb.hide();
     panel.hidden = bar.hidden = true;
     panel.removeAttribute('data-layout');
@@ -461,6 +522,7 @@ export function createAiAnalysis({
     panel.replaceChildren();
     bar.replaceChildren();
     delete bar.dataset.barMode;
+    delete bar.dataset.drillTour;
   }
   function configChanged() {
     invalidate('更新配置', true);
@@ -608,10 +670,12 @@ export function createAiAnalysis({
   }
 
   // 判定 2：是否显示 DOM 详情/摘要/下钻卡片（#ai-result）
-  // progress 运行态默认收起 DOM 大卡（改由画布运行小气泡 + 底部固定条呈现），仅展开详情或丢稿确认时显示 #ai-result。
+  // progress 运行态默认收起 DOM 大卡（改由画布运行小气泡 + 底部固定条呈现），仅展开详情或丢稿确认时显示 #ai-result；
+  // drill 原位展开态不显示右侧 DOM 卡片（环心锁位，由画布原位子圆环 + 底部返回条承载）。
   function isDomPanelView(s) {
     if (!takesAnalysisStage(s)) return false;
     if (s.view === 'progress') return Boolean(s.detailsOpen || s.question);
+    if (s.view === 'drill') return false;
     return true;
   }
 
@@ -627,7 +691,9 @@ export function createAiAnalysis({
   function computePanelLayout(s, m, offset) {
     const scale = m.viewScale;
     const barScale = Math.max(0.78, Math.min(1.25, scale));
-    const barRenderedH = FIXED_BAR_HEIGHT * barScale;
+    const isDrillTourItem = Boolean(s?.view === 'drill' && s.drill?.phase === 'active' && s.drill?.tour?.currentObjectId);
+    const barBaseH = isDrillTourItem ? DRILL_TOUR_BAR_HEIGHT : FIXED_BAR_HEIGHT;
+    const barRenderedH = barBaseH * barScale;
     const idealBarVpTop = m.stageY + FIXED_BAR_LOGICAL_TOP * scale;
     const barVpTop = Math.min(idealBarVpTop, m.vpH - barRenderedH - 8);
     const barTop = barVpTop - m.stageY;
@@ -739,6 +805,7 @@ export function createAiAnalysis({
       panel.replaceChildren();
       bar.replaceChildren();
       delete bar.dataset.barMode;
+      delete bar.dataset.drillTour;
     }
   }
 
@@ -768,7 +835,7 @@ export function createAiAnalysis({
     const activeStage = takesAnalysisStage(session) && !stageHidden;
     const hidePanel = !activeStage || !isDomPanelView(session);
     if (panel.hidden !== hidePanel) panel.hidden = hidePanel;
-    if (hidePanel) orb.hide();
+    if (!activeStage) orb.hide();
     const hideBar = !activeStage || !bar.childElementCount;
     if (bar.hidden !== hideBar) bar.hidden = hideBar;
   }
@@ -779,8 +846,87 @@ export function createAiAnalysis({
     renderDom(s);
     renderNow();
   }
+  function saveDrillMemory(s, d) {
+    if (!s || !d || !d.bucket || d.bucket === 'all' || !d.publicationId) return;
+    s.drillMemory ??= new Map();
+    s.drillMemory.set(`${d.publicationId}:${d.bucket}`, {
+      bucket: d.bucket,
+      publicationId: d.publicationId,
+      scanId: s.scanId,
+      cards: Array.isArray(d.cards) ? d.cards.slice() : [],
+      complete: Boolean(d.complete),
+      pagesLoaded: d.pagesLoaded || 0,
+      nextCursor: d.nextCursor ?? null,
+      lastCursor: d.lastCursor ?? null,
+      sort: d.sort || 'risk',
+      index: d.index || 0,
+      focusedKey: d.focusedKey || null,
+      focusedObjectId: d.focusedObjectId || null,
+      focusedGroupId: d.focusedGroupId || null,
+      focusedLabel: d.focusedLabel || null,
+    });
+  }
+  function clearReview(s) {
+    s.sources = [];
+    s.drill = s.tourBlade = s.p4Sort = null;
+    s.drillMemory?.clear();
+    lastDrillOverlay = null;
+  }
+  // A refused action still returns a plan. An expired publication must instead drop
+  // the entire review context, including any suspended cards and partial pages.
+  function reviewExpired(s, err) {
+    if (isScanInvalidatedError(err)) {
+      handleScanInvalidated(s, err);
+      return true;
+    }
+    if (!['当前扫描、配置或目录已变化', '扫描、保护范围、目录证据或 AI 配置已变化',
+      '没有对应的已发布版本', '仅当前发布版可修改清单'].some(prefix => message(err).startsWith(prefix))) return false;
+    invalidate(null);
+    notify(message(err));
+    renderNow();
+    return true;
+  }
+  // Each layer owns its list/order. A suspended drill keeps the exact projection,
+  // focus tracks and in-flight blade plan; advanceDrill only ticks the visible layer.
+  function pushSource(s) {
+    const d = s.drill;
+    const tour = s.view === 'drill' ? d.tour : null;
+    if (tour) {
+      tour.autoPending = false;
+      tour.autoCancelled = true;
+    }
+    (s.sources ??= []).push({
+      view: s.view, publicationId: s.receipt.publicationId, bucket: d?.bucket,
+      objectId: tour ? tour.currentObjectId : d?.cards[d.index]?.objectId,
+      batchIndex: tour ? tour.batchIndex : Math.floor((d?.index || 0) / DRILL_BATCH_SIZE),
+      sort: d?.sort, context: d, blade: s.tourBlade,
+    });
+  }
+  function revealCard(s) {
+    if (s.view !== 'cards') return;
+    panel.querySelector('.ai-row[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+  function popSource(s) {
+    const source = s.sources?.pop();
+    if (!source || source.publicationId !== s.receipt?.publicationId) return overview(s);
+    const d = s.drill = source.context;
+    s.tourBlade = source.blade;
+    if (s.tourBlade?.active) {
+      scan.bladeOwnedByAi = true;
+      scan.aiHandoffClamp = null;
+    }
+    if (source.view === 'cards' && source.objectId) {
+      d.index = d.cards.findIndex(c => c.objectId === source.objectId);
+      if (d.index < 0) return overview(s);
+    }
+    update(s, source.view);
+    revealCard(s);
+  }
   function overview(s) {
-    s.drill = null;
+    if (s.view === 'drill' && s.drill) saveDrillMemory(s, s.drill);
+    if (s.tourBlade?.active) handoffSessionBlade(s);
+    s.sources = [];
+    s.drill = s.tourBlade = null;
     s.question = null;
     update(s, s.job ? 'progress' : s.receipt ? 'summary' : s.preview?.recovery ? 'recovery' : null);
   }
@@ -788,6 +934,35 @@ export function createAiAnalysis({
     const s = session;
     if (!s?.view || s.launching) return false;
     if (s.view === 'confirming') return cancelConfirm();
+    if (s.view === 'drill') {
+      const d = s.drill;
+      if (!d) {
+        handoffSessionBlade(s);
+        popSource(s);
+        return true;
+      }
+      if (d.phase === 'leaving') return true;
+      if (d.tour) {
+        d.tour.autoPending = false;
+        d.tour.autoCancelled = true;
+        closeAllFocusTracks(d.tour.focusTracks);
+      }
+      saveDrillMemory(s, d);
+      if (d.phase === 'loading' || d.progress <= DISPLAY_EPS || d.projection?.status !== 'ok') {
+        handoffSessionBlade(s);
+        popSource(s);
+        return true;
+      }
+      d.leaveStartProgress = d.progress;
+      d.leaveStartPop = d.popDrill || 0;
+      d.phase = 'leaving';
+      if (s.tourBlade?.active) {
+        setTourBladeTarget(s.tourBlade, BLADE_REST);
+      }
+      renderDom(s);
+      renderNow();
+      return true;
+    }
     if (s.view === 'progress') {
       if (s.question) {
         s.question = null;
@@ -807,7 +982,7 @@ export function createAiAnalysis({
       s.question = null;
       update(s);
     }
-    else if (s.view === 'plan') update(s, s.drill ? 'cards' : 'summary');
+    else if (s.view === 'plan' || s.view === 'cards') popSource(s);
     else if (s.view === 'summary' || s.view === 'recovery') {
       if (s.view === 'summary' && isPublishAnimActive(s)) {
         s.pendingIntent = { type: 'close' };
@@ -846,11 +1021,14 @@ export function createAiAnalysis({
       session.progressDirty = false;
       stopAutoRetry(session);
       handoffSessionBlade(session);
+      clearReview(session);
     }
     session = null;
     layoutKey = null;
     barLayoutKey = null;
     renderedCompactOverlay = false;
+    lastPublishMarkers = null;
+    lastDrillOverlay = null;
     orb.hide();
     panel.hidden = bar.hidden = true;
     panel.removeAttribute('data-layout');
@@ -905,6 +1083,9 @@ export function createAiAnalysis({
       s.versions = p.publications || [];
       if (mode === 'history') {
         s.receipt = s.versions[0];
+        s.publishAge = 0;
+        s.publishAgePubId = s.receipt?.publicationId || null;
+        if (s.receipt) notify('');
         return overview(s);
       }
       if (p.recovery && mode === 'new') return update(s, 'recovery');
@@ -969,12 +1150,16 @@ export function createAiAnalysis({
       s.lastHardNotice = null;
       s.staticBubbleKind = null;
       s.staticBubbleAge = 0;
-      s.receipt = s.drill = null;
+      s.receipt = null;
+      s.publishAge = 0;
+      s.publishAgePubId = null;
+      clearReview(s);
       s.pendingIntent = null;
       s.progressDirty = false;
       s.plan = emptyPlan();
       s.preview.recovery = null;
       scan.aiHandoffClamp = null;
+      scan.bladeOwnedByAi = false;
       const job = s.job = { id, seq: 0, phase: 'preparing', percent: 0, pending: new Map(), bubbleW: null };
       s.display = createDisplayState(scan.bladeAng);
       update(s, 'progress');
@@ -1065,6 +1250,9 @@ export function createAiAnalysis({
       stopAutoRetry(s);
       j.percent = 100;
       s.receipt = p;
+      s.publishAge = 0;
+      s.publishAgePubId = p.publicationId;
+      clearReview(s);
       s.plan = emptyPlan();
       s.question = null;
       s.detailsOpen = false;
@@ -1211,41 +1399,405 @@ export function createAiAnalysis({
     }
   }
 
+  // 领飞读取该版本最近的 P4 顺序；每次「查看全部」仍从原来的按风险排序开始。
+  function sortP4(s, d) {
+    sortCards(d);
+    s.p4Sort = { publicationId: d.publicationId, mode: d.sort, order: new Map(d.cards.map((c, i) => [c.objectId, i])) };
+  }
+
+  function openDetails(s, objectId, asking = false) {
+    const d = s.drill;
+    if (s.view !== 'drill' || d?.phase !== 'active' || d.publicationId !== s.receipt?.publicationId
+      || !objectId || objectId !== d.tour?.currentObjectId) return false;
+    // Keep scan order intact for the ring. The card list starts in the exact tour order,
+    // including stable ties inherited from a previous P4 sort.
+    const cards = d.tour.queue.slice();
+    const index = cards.findIndex(c => c.objectId === objectId && c.bucket === d.bucket);
+    if (index < 0) return false;
+    pushSource(s);
+    s.drill = { publicationId: d.publicationId, bucket: d.bucket, sort: d.sort, cards, index, followUp: d.followUp };
+    d.followUp = null;
+    update(s, 'cards');
+    if (asking) panel.querySelector('.ai-qa')?.scrollIntoView({ block: 'nearest' });
+    else revealCard(s);
+    return true;
+  }
+
   async function openBucket(bucket) {
     const s = session;
-    if (s?.job || !s?.receipt || !['summary', 'cards'].includes(s.view)) return false;
+    if (s?.job || !s?.receipt || !s.receipt.publicationId || !['summary', 'cards', 'drill'].includes(s.view)) {
+      return false;
+    }
     if (isPublishAnimActive(s)) {
       s.pendingIntent = { type: 'openBucket', bucket };
       return true;
     }
-    const d = s.drill = { bucket, index: 0, cards: [], sort: 'risk', loading: true };
-    update(s, 'cards');
-    try {
-      // P2 cursors use scan order. Collect the requested bucket, then sort globally and
-      // page the small list locally. Only one cursor request is in flight at a time.
-      let cursor = null;
-      do {
-        const page = await api.items(s.receipt.publicationId, bucket, cursor);
-        if (s !== session || s.drill !== d) return;
-        d.cards.push(...page.items);
-        cursor = page.nextCursor;
-      } while (cursor);
-      d.loading = false;
-      sortCards(d);
-      update(s);
-    } catch (err) {
-      if (s !== session || s.drill !== d) return;
-      d.cards = [];
-      d.loading = false;
-      d.error = message(err);
-      s.plan = emptyPlan();
-      update(s);
+    if (s.drill?.loading || (s.view === 'drill' && s.drill.phase !== 'active')) return false;
+    if (s.view === 'cards' && s.drill.followUp?.pending) s.drill.followUp = null;
+
+    // 「查看全部」仍直接进入 P4 cards 分栏，行为不变
+    if (bucket === 'all') {
+      pushSource(s);
+      const pubId = s.receipt.publicationId;
+      const reqScanId = s.scanId;
+      const token = ++drillRequestSeq;
+      const d = (s.drill = {
+        bucket: 'all',
+        publicationId: pubId,
+        requestToken: token,
+        index: 0,
+        cards: [],
+        sort: 'risk',
+        loading: true,
+      });
+      update(s, 'cards');
+      try {
+        // P2 cursors use scan order. Collect the requested bucket, then sort globally and
+        // page the small list locally. Only one cursor request is in flight at a time.
+        let cursor = null;
+        do {
+          const page = await api.items(pubId, 'all', cursor);
+          if (
+            s !== session
+            || s.scanId !== reqScanId
+            || s.receipt?.publicationId !== pubId
+            || s.drill !== d
+            || d.requestToken !== token
+          ) return false;
+          d.cards.push(...page.items);
+          cursor = page.nextCursor;
+        } while (cursor);
+        d.loading = false;
+        sortP4(s, d);
+        update(s);
+      } catch (err) {
+        if (
+          s !== session
+          || s.scanId !== reqScanId
+          || s.receipt?.publicationId !== pubId
+          || s.drill !== d
+          || d.requestToken !== token
+        ) return false;
+        if (reviewExpired(s, err)) return false;
+        d.cards = [];
+        d.loading = false;
+        d.error = message(err);
+        update(s);
+      }
+      return true;
     }
+
+    // 点击扇区：summary → drill（原位展开成子圆环，不走 lane，不改动清单）
+    const rec = scan.complete;
+    const rawBounds = findRawBucketBounds(rec?.categories, rec?.totalBytes, bucket);
+    if (!rawBounds || !(rawBounds.bytes > 0)) {
+      notify('该分类暂无可展开数据');
+      return false;
+    }
+    if (s.view === 'drill' && s.drill && s.drill.bucket !== bucket) {
+      saveDrillMemory(s, s.drill);
+    }
+    notify('');
+    pushSource(s);
+
+    // 会话接管展开态拨片所有权（继承当前实际角，防止 realScan.update 闲置归位把拨片拉回）
+    const entryBladeAng =
+      s.tourBlade?.active && Number.isFinite(s.tourBlade.ang)
+        ? s.tourBlade.ang
+        : s.display && s.display.phase !== 'done' && Number.isFinite(s.display.bladeAng)
+          ? s.display.bladeAng
+          : Number.isFinite(scan.bladeAng)
+            ? scan.bladeAng
+            : BLADE_REST;
+    s.tourBlade = createTourBladeState(entryBladeAng);
+    scan.bladeOwnedByAi = true;
+    scan.aiHandoffClamp = null;
+
+    const pubId = s.receipt.publicationId;
+    const reqScanId = s.scanId;
+    const token = ++drillRequestSeq;
+    const memKey = `${pubId}:${bucket}`;
+    const mem = s.drillMemory?.get(memKey) || null;
+    const reuseComplete = Boolean(mem && mem.scanId === reqScanId && mem.complete && mem.cards.length > 0);
+    const reusePartial = Boolean(mem && mem.scanId === reqScanId && !mem.complete && mem.nextCursor && mem.cards.length > 0);
+
+    const d = (s.drill = {
+      bucket,
+      publicationId: pubId,
+      requestToken: token,
+      phase: 'loading',
+      clickElapsed: 0,
+      progress: 0,
+      m: 0,
+      popDrill: 0,
+      leaveStartProgress: 0,
+      leaveStartPop: 0,
+      dataReady: false,
+      dataReadyAt: null,
+      expandStartAt: null,
+      bucketBytes: rawBounds.bytes,
+      totalBytes: Number(rec?.totalBytes) || rawBounds.bytes,
+      cards: reuseComplete || reusePartial ? mem.cards.slice() : [],
+      complete: reuseComplete,
+      pagesLoaded: reuseComplete || reusePartial ? mem.pagesLoaded : 0,
+      nextCursor: reusePartial ? mem.nextCursor : null,
+      lastCursor: reuseComplete || reusePartial ? mem.lastCursor : null,
+      sort: s.p4Sort?.publicationId === pubId ? s.p4Sort.mode : mem?.sort || 'risk',
+      index: mem?.index || 0,
+      focusedKey: null,
+      focusedObjectId: null,
+      focusedGroupId: null,
+      focusedLabel: null,
+      expandedLabelKey: null,
+      legendCollapsed: false,
+      legendUserToggled: false,
+      projection: null,
+      fullProjectionStatus: null,
+      isBatchLocal: false,
+      projectionScale: lastViewScale,
+      tour: null,
+      loading: !reuseComplete,
+      error: null,
+    });
+
+    const isCurrent = () => (
+      s === session
+      && s.scanId === reqScanId
+      && s.receipt?.publicationId === pubId
+      && s.drill === d
+      && d.bucket === bucket
+      && d.requestToken === token
+      && s.view === 'drill'
+      && d.phase === 'loading'
+    );
+
+    const finalizeLoaded = () => {
+      if (!isCurrent()) return false;
+      d.loading = false;
+      d.complete = true;
+      // 分页边界可能重发同一 ID：计数、底条、标签和投影统一保留首次出现的记录。
+      const seen = new Set();
+      d.cards = d.cards.filter(c => {
+        if (!c?.objectId || seen.has(c.objectId)) return false;
+        seen.add(c.objectId);
+        return true;
+      });
+      const proj = computeDrillProjection(d.cards, d.bucketBytes, { viewScale: lastViewScale, poseScale: 1 });
+      d.projection = proj;
+      d.fullProjectionStatus = proj.status;
+      d.isBatchLocal = false;
+      d.projectionScale = lastViewScale;
+      if (proj.status === 'empty') {
+        handoffSessionBlade(s);
+        notify('该分类暂无可展开的建议项');
+        popSource(s);
+        return false;
+      }
+      const tourQueue = buildTourQueue(d.cards, d.sort, s.p4Sort?.publicationId === pubId ? s.p4Sort.order : null);
+      const batchCount = Math.ceil(tourQueue.length / DRILL_BATCH_SIZE);
+      d.tour = {
+        queue: tourQueue,
+        batchIndex: 0,
+        batchCount,
+        index: -1,
+        currentObjectId: null,
+        currentItem: null,
+        autoPending: proj.status === 'ok' && tourQueue.length > 0,
+        autoCancelled: false,
+        activeElapsed: 0,
+        focusTracks: {},
+      };
+      if (d.focusedKey && !proj.segments.some(segItem => segItem.key === d.focusedKey)) {
+        d.focusedKey = null;
+        d.focusedObjectId = null;
+        d.focusedGroupId = null;
+        d.focusedLabel = null;
+      }
+      saveDrillMemory(s, d);
+      d.dataReady = true;
+      d.dataReadyAt = d.clickElapsed;
+      if (proj.status === 'unattributed') {
+        d.expandStartAt = Math.max(DRILL_DELAY_SEC, d.clickElapsed);
+        d.phase = 'active';
+        d.progress = 0;
+        d.m = 0;
+        d.popDrill = 0;
+        notify('存在目录重叠，暂不拆分占比，已保留原分类环');
+        update(s);
+        return true;
+      }
+      d.expandStartAt = Math.max(DRILL_DELAY_SEC, d.clickElapsed);
+      if (d.clickElapsed >= DRILL_DELAY_SEC - DISPLAY_EPS) {
+        d.phase = 'entering';
+        d.progress = 0;
+        d.m = 0;
+        d.popDrill = 0;
+      }
+      update(s);
+      return true;
+    };
+
+    update(s, 'drill');
+
+    if (reuseComplete) {
+      return finalizeLoaded();
+    }
+
+    try {
+      let cursor = reusePartial ? d.nextCursor : null;
+      do {
+        const page = await api.items(pubId, bucket, cursor);
+        if (!isCurrent()) return false;
+        const items = Array.isArray(page?.items) ? page.items : [];
+        d.cards.push(...items);
+        d.pagesLoaded += 1;
+        d.lastCursor = cursor;
+        cursor = page?.nextCursor || null;
+        d.nextCursor = cursor;
+        saveDrillMemory(s, d);
+      } while (cursor);
+      return finalizeLoaded();
+    } catch (err) {
+      if (!isCurrent() || reviewExpired(s, err)) return false;
+      handoffSessionBlade(s);
+      notify(message(err));
+      popSource(s);
+      return false;
+    }
+  }
+  function syncTourTarget(s, d) {
+    const rawBounds = findRawBucketBounds(scan.complete?.categories, scan.complete?.totalBytes, d.bucket);
+    const found = findSegmentForObject(d.projection, rawBounds, d.focusedObjectId);
+    const nextKey = found?.segItem.key || null;
+    if (d.expandedLabelKey !== nextKey) d.expandedLabelKey = null;
+    transitionFocusTracks(d.tour.focusTracks, d.focusedKey, nextKey);
+    d.focusedKey = nextKey;
+    d.focusedGroupId = found?.segItem.groupId || null;
+    // 零份额仍逐项展示，但不能继续飞向上一项，也不为其编造新弧。
+    const blade = s.tourBlade;
+    if (blade?.active && blade.rawTargetDeg !== found?.midAng) {
+      setTourBladeTarget(blade, found?.midAng ?? blade.ang);
+    }
+  }
+
+  function focusTourItem(s, targetIndex, opts = null) {
+    if (!s || s.view !== 'drill' || !s.drill) return false;
+    const d = s.drill;
+    const t = d.tour;
+    if (!t || !t.queue.length) return false;
+    const idx = Math.max(0, Math.min(t.queue.length - 1, Number(targetIndex) || 0));
+    const item = t.queue[idx];
+    if (!item) return false;
+
+    const nextBatchIndex = Math.floor(idx / DRILL_BATCH_SIZE);
+    const batchChanged = nextBatchIndex !== t.batchIndex;
+
+    if (!opts?.auto) {
+      t.autoPending = false;
+      t.autoCancelled = true;
+    }
+
+    if (t.currentObjectId !== item.objectId) d.followUp = null;
+    t.index = idx;
+    t.batchIndex = nextBatchIndex;
+    t.currentObjectId = String(item.objectId);
+    t.currentItem = item;
+
+    if (batchChanged) {
+      const bp = computeBatchProjection(
+        d.cards,
+        t.queue,
+        d.bucketBytes,
+        nextBatchIndex,
+        d.fullProjectionStatus,
+        { viewScale: lastViewScale, poseScale: 1 },
+      );
+      d.projection = bp.projection;
+      d.isBatchLocal = bp.isBatchLocal;
+      d.projectionScale = lastViewScale;
+      d.expandedLabelKey = null;
+    }
+
+    d.focusedObjectId = t.currentObjectId;
+    d.focusedLabel = item.displayName || t.currentObjectId;
+    syncTourTarget(s, d);
+
+    const cardIdx = d.cards.findIndex((c) => c.objectId === t.currentObjectId);
+    if (cardIdx >= 0) d.index = cardIdx;
+
+    saveDrillMemory(s, d);
+    if (!opts?.silentRender) {
+      renderDom(s);
+      renderNow();
+    }
+    return true;
+  }
+  function stepDrillTour(delta) {
+    const s = session;
+    if (!s || s.view !== 'drill' || !s.drill || s.drill.phase !== 'active') return false;
+    const t = s.drill.tour;
+    if (!t || !t.queue.length || s.drill.projection?.status !== 'ok') return false;
+    const step = Number(delta) || 0;
+    if (step === 0) return false;
+    if (t.index < 0) {
+      if (step > 0) return focusTourItem(s, 0);
+      return false;
+    }
+    const nextIdx = t.index + step;
+    if (nextIdx < 0 || nextIdx >= t.queue.length) return false;
+    return focusTourItem(s, nextIdx);
+  }
+  function nextDrillBatch() {
+    const s = session;
+    if (!s || s.view !== 'drill' || !s.drill || s.drill.phase !== 'active') return false;
+    const t = s.drill.tour;
+    if (!t || !t.queue.length || s.drill.projection?.status !== 'ok') return false;
+    const nextBatch = t.batchIndex + 1;
+    if (nextBatch >= t.batchCount) return false;
+    return focusTourItem(s, nextBatch * DRILL_BATCH_SIZE);
+  }
+  function selectDrillSegment(segKey, opts = null) {
+    const s = session;
+    if (!s || s.view !== 'drill' || !s.drill || s.drill.phase !== 'active') return false;
+    const d = s.drill;
+    const segItem = d.projection?.segments?.find(x => x.key === segKey && x.interactive);
+    if (!segItem) return false;
+
+    // 组/尾不代表单个 verdict，进入其在 P4 顺序中的首个成员（可能跨批）。
+    const members = new Set(segItem.objectId ? [segItem.objectId] : segItem.memberIds);
+    const idx = d.tour?.queue.findIndex(c => members.has(c.objectId)) ?? -1;
+    if (idx < 0) return false;
+    const label = opts?.fromLabel && lastDrillOverlay?.labels?.find(x => x.drillKey === segKey);
+    if (!focusTourItem(s, idx, { silentRender: true })) return false;
+    if (label && d.focusedKey === segKey) {
+      d.expandedLabelKey = label.truncated && d.expandedLabelKey !== segKey ? segKey : null;
+    }
+    renderDom(s);
+    renderNow();
+    return true;
+  }
+  function toggleDrillLegend() {
+    const s = session;
+    if (!s || s.view !== 'drill' || !s.drill || s.drill.phase === 'leaving') return false;
+    const d = s.drill;
+    const cur = d.legendUserToggled
+      ? Boolean(d.legendCollapsed)
+      : Boolean(lastDrillOverlay?.legend?.collapsed);
+    d.legendUserToggled = true;
+    d.legendCollapsed = !cur;
+    renderNow();
+    return true;
+  }
+  function collapseExpandedLabel() {
+    const s = session;
+    if (!s || s.view !== 'drill' || !s.drill || !s.drill.expandedLabelKey) return false;
+    s.drill.expandedLabelKey = null;
+    renderNow();
     return true;
   }
   function select(s, index) {
     const d = s.drill;
-    if (!d || !d.cards[index] || d.loading) return;
+    if (s.view !== 'cards' || !d || !d.cards[index] || d.loading) return;
     d.followUp = null;
     d.index = index;
     d.expanded = false;
@@ -1254,17 +1806,20 @@ export function createAiAnalysis({
   function togglePlan() {
     const s = session;
     if (s?.view === 'plan') return close();
-    if (s?.receipt && ['cards', 'summary'].includes(s.view)) {
+    if (s?.receipt && ['cards', 'summary', 'drill'].includes(s.view)) {
       if (isPublishAnimActive(s)) {
         s.pendingIntent = { type: 'togglePlan' };
         return true;
       }
+      if (s.view === 'drill' && s.drill.phase !== 'active') return false;
+      pushSource(s);
       update(s, 'plan');
     }
   }
   async function follow(s) {
     const d = s.drill, q = d?.followUp;
-    if (!q || q.pending || q.answer || s.view !== 'cards') return;
+    if (!q || q.pending || q.answer || s.view !== 'cards' || q.objectId !== d.cards[d.index]?.objectId
+      || d.publicationId !== s.receipt?.publicationId) return;
     const { publicationId } = s.receipt;
     const { objectId } = d.cards[d.index];
     const request = ++generation;
@@ -1277,13 +1832,19 @@ export function createAiAnalysis({
       const answer = await api.ask(publicationId, objectId, q.id);
       if (current()) q.answer = answer;
     } catch (err) {
-      if (current()) q.error = message(err);
+      if (current() && !reviewExpired(s, err)) q.error = message(err);
     } finally {
       if (current()) { q.pending = false; update(s); }
     }
   }
   async function edit(s, action, id, target) {
-    if (!s.receipt || s.editing) return;
+    if (!isLatestPublication(s) || s.editing) return;
+    if (s.view === 'plan') {
+      if (action !== 'remove' || !s.plan.items.some(row => row.objectId === id)) return;
+    } else {
+      const item = reviewItem(s);
+      if (!item || item.objectId !== id || !decisionPolicy(s, item)[action]) return;
+    }
     const receipt = s.receipt, previous = s.plan;
     const point = target.getBoundingClientRect();
     s.editing = true;
@@ -1299,9 +1860,7 @@ export function createAiAnalysis({
       if (action === 'add' && added && !previous.items.some(item => item.objectId === id)) orb.fly(added, true, point);
       else if (removed) orb.fly(removed, false, point);
     } catch (err) {
-      if (s !== session || s.receipt !== receipt) return;
-      s.plan = emptyPlan();
-      if (s.drill) { s.drill.cards = []; s.drill.error = message(err); s.drill.followUp = null; }
+      if (s !== session || s.receipt !== receipt || reviewExpired(s, err)) return;
       notify(message(err));
     } finally {
       if (s === session) { s.editing = false; update(s); }
@@ -1318,11 +1877,23 @@ export function createAiAnalysis({
       await api.plan(s.receipt.publicationId, '', 'reset');
       if (s !== session) return;
       handoffSessionBlade(s);
+      clearReview(s);
       s.plan = emptyPlan();
       s.receipt = next;
+      s.publishAge = 0;
+      s.publishAgePubId = null;
+      lastPublishMarkers = null;
+      lastDrillOverlay = null;
       overview(s);
-    } catch (err) { if (s === session) notify(message(err)); }
+    } catch (err) { if (s === session && !reviewExpired(s, err)) notify(message(err)); }
     finally { s.editing = false; }
+  }
+  function reviewItem(s) {
+    const d = s.drill;
+    if (!d || d.loading || d.publicationId !== s.receipt?.publicationId) return null;
+    if (s.view === 'cards') return d.cards[d.index];
+    if (s.view === 'drill' && d.phase === 'active') return d.tour?.currentItem;
+    return null;
   }
   async function click(ev) {
     const b = ev.target.closest('button[data-action]');
@@ -1358,18 +1929,27 @@ export function createAiAnalysis({
         break;
       case 'version': switchVersion(s, s.versions[Number(value)]); break;
       case 'plan': togglePlan(); break;
-      case 'explain':
-        if (Object.hasOwn(questions, value)) {
-          s.drill.followUp = s.drill.followUp?.id === value ? null : { id: value };
+      case 'tour-details': openDetails(s, value); break;
+      case 'explain': {
+        const item = reviewItem(s);
+        if (Object.hasOwn(questions, value) && item) {
+          s.drill.followUp = s.drill.followUp?.id === value ? null : { id: value, objectId: item.objectId };
           update(s);
           panel.querySelector('.ai-qa')?.scrollIntoView({ block: 'nearest' });
         }
         break;
-      case 'follow': follow(s); break;
+      }
+      case 'follow':
+        if (s.view === 'drill' && !openDetails(s, s.drill.followUp?.objectId, true)) break;
+        follow(s);
+        break;
       case 'add': case 'remove': case 'keep': case 'unkeep': edit(s, action, value, b); break;
       case 'all': openBucket('all'); break;
+      case 'tour-prev': stepDrillTour(-1); break;
+      case 'tour-next': stepDrillTour(1); break;
+      case 'tour-next-batch': nextDrillBatch(); break;
       case 'select': select(s, Number(value)); break;
-      case 'sort': s.drill.sort = value; sortCards(s.drill); select(s, 0); break;
+      case 'sort': s.drill.sort = value; sortP4(s, s.drill); select(s, 0); break;
       case 'path': s.drill.expanded = !s.drill.expanded; update(s); break;
     }
   }
@@ -1420,6 +2000,29 @@ export function createAiAnalysis({
       if ((ev.key === 'Enter' || ev.key === ' ') && s.bubbleFocusKey) {
         ev.preventDefault();
         return handleBubbleAction(s.bubbleFocusKey);
+      }
+      return false;
+    }
+    if (s?.view === 'drill') {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        return close();
+      }
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) {
+        const isTextInput = (el) => {
+          if (!el) return false;
+          if (el.isContentEditable) return true;
+          const tag = el.tagName ? String(el.tagName).toUpperCase() : '';
+          return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        };
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        if (ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || isTextInput(ev.target) || isTextInput(activeEl)) {
+          return false;
+        }
+        if (s.drill?.phase === 'active') {
+          ev.preventDefault();
+          return stepDrillTour(['ArrowLeft', 'ArrowUp'].includes(ev.key) ? -1 : 1);
+        }
       }
       return false;
     }
@@ -1885,6 +2488,88 @@ export function createAiAnalysis({
     }
   }
 
+  function advanceDrill(s, stepDt) {
+    if (!s || s.view !== 'drill' || !s.drill) return;
+    const d = s.drill;
+    const rawDt = Math.max(0, Number(stepDt) || 0);
+    if (rawDt <= 0) return;
+
+    d.clickElapsed = (d.clickElapsed || 0) + rawDt;
+    if (d.tour?.focusTracks) {
+      advanceFocusTracks(d.tour.focusTracks, rawDt);
+    }
+
+    if (d.phase === 'loading') {
+      if (d.dataReady && d.projection?.status === 'ok' && d.clickElapsed >= DRILL_DELAY_SEC - DISPLAY_EPS) {
+        const overshoot = Math.max(0, d.clickElapsed - DRILL_DELAY_SEC);
+        d.phase = 'entering';
+        d.expandStartAt = DRILL_DELAY_SEC;
+        const rawProg = overshoot / DRILL_EXPAND_DUR_SEC;
+        d.progress = clamp01(rawProg);
+        d.m = drillEase(d.progress);
+        d.popDrill = computeDrillPop('entering', d.progress);
+        if (d.progress >= 1 - DISPLAY_EPS) {
+          const activeOvershoot = Math.max(0, overshoot - DRILL_EXPAND_DUR_SEC);
+          d.progress = 1;
+          d.m = 1;
+          d.popDrill = 0;
+          d.phase = 'active';
+          if (d.tour) d.tour.activeElapsed = activeOvershoot;
+          renderDom(s);
+        }
+      }
+    } else if (d.phase === 'entering') {
+      const nextRawProg = d.progress + rawDt / DRILL_EXPAND_DUR_SEC;
+      d.progress = clamp01(nextRawProg);
+      d.m = drillEase(d.progress);
+      d.popDrill = computeDrillPop('entering', d.progress);
+      if (d.progress >= 1 - DISPLAY_EPS) {
+        const activeOvershoot = Math.max(0, (nextRawProg - 1) * DRILL_EXPAND_DUR_SEC);
+        d.progress = 1;
+        d.m = 1;
+        d.popDrill = 0;
+        d.phase = 'active';
+        if (d.tour) d.tour.activeElapsed = activeOvershoot;
+        renderDom(s);
+      }
+    } else if (d.phase === 'active') {
+      const t = d.tour;
+      if (t && d.projection?.status === 'ok') {
+        t.activeElapsed = (t.activeElapsed || 0) + rawDt;
+        if (
+          t.autoPending &&
+          !t.autoCancelled &&
+          t.queue.length > 0 &&
+          t.activeElapsed >= DRILL_TOUR_AUTO_DELAY_SEC - DISPLAY_EPS
+        ) {
+          t.autoPending = false;
+          focusTourItem(s, 0, { auto: true, silentRender: true });
+          renderDom(s);
+        }
+      }
+    } else if (d.phase === 'leaving') {
+      d.progress = Math.max(0, d.progress - rawDt / DRILL_LEAVE_DUR_SEC);
+      d.m = drillEase(d.progress);
+      d.popDrill = computeDrillPop('leaving', d.progress, d.leaveStartProgress, d.leaveStartPop);
+      if (d.progress <= DISPLAY_EPS) {
+        d.progress = 0;
+        d.m = 0;
+        d.popDrill = 0;
+        if (s.tourBlade?.active) {
+          advanceTourBlade(s.tourBlade, rawDt);
+        }
+        handoffSessionBlade(s);
+        saveDrillMemory(s, d);
+        popSource(s);
+        return;
+      }
+    }
+
+    if (s.tourBlade?.active) {
+      advanceTourBlade(s.tourBlade, rawDt);
+    }
+  }
+
   function advance(dt) {
     orb.advance(dt);
     const s = session;
@@ -1903,10 +2588,46 @@ export function createAiAnalysis({
       s.staticBubbleAge = (s.staticBubbleAge || 0) + Math.max(0, Number(dt) || 0);
     }
     advanceDisplay(s, dt);
+    advanceDrill(s, dt);
+    const rawDt = Math.max(0, Number(dt) || 0);
+    if (
+      rawDt > 0 &&
+      s.receipt &&
+      isLatestPublication(s) &&
+      !s.job &&
+      (s.view === 'summary' || s.view === 'drill')
+    ) {
+      const finishingNow = Boolean(s.display && s.display.phase !== 'done' && s.display.finishing);
+      if (!finishingNow) {
+        if (s.publishAgePubId !== s.receipt.publicationId) {
+          s.publishAge = 0;
+          s.publishAgePubId = s.receipt.publicationId;
+        }
+        s.publishAge = (s.publishAge || 0) + rawDt;
+      }
+    }
+  }
+
+  // 视口变化可把独立弧并入尾段。先按 ID 重定位，decorate 只消费当前投影和角度。
+  function syncDrillScale(viewScale, poseScale = 1) {
+    lastViewScale = (viewScale || 1) * poseScale;
+    const s = session;
+    const d = s?.view === 'drill' && s.drill;
+    if (!d?.dataReady || d.projection?.status !== 'ok' || d.projectionScale === lastViewScale) return;
+    const bp = computeBatchProjection(d.cards, d.tour.queue, d.bucketBytes, d.tour.batchIndex,
+      d.fullProjectionStatus, { viewScale, poseScale });
+    d.projection = bp.projection;
+    d.isBatchLocal = bp.isBatchLocal;
+    d.projectionScale = lastViewScale;
+    if (d.phase === 'active' && d.focusedObjectId) syncTourTarget(s, d);
   }
 
   function decorate(S, m, offset, L = null) {
     const s = session;
+    S.publishMarkers = null;
+    S.drillOverlay = null;
+    lastPublishMarkers = null;
+    lastDrillOverlay = null;
     if (S?.aiBubble && (S.aiBubble.kind === 'scanComplete' || S.aiBubble.kind === 'ready')) {
       lastReadyBubbleRect = { x: S.aiBubble.x, y: S.aiBubble.y, w: S.aiBubble.w, h: S.aiBubble.h };
     }
@@ -1916,6 +2637,8 @@ export function createAiAnalysis({
       return;
     }
     if (!takesAnalysisStage(s) || stageHidden) {
+      S.analysisDrillMode = false;
+      S.analysisDrillPhase = null;
       const button = S.aiBubble?.buttons?.find(b => b.key === 'start');
       if (button) {
         if (s.view === 'loading' && s.mode === 'new') {
@@ -1929,6 +2652,8 @@ export function createAiAnalysis({
     }
     S.analysisPanel = true;
     S.analysisDrill = s.view === 'summary' || s.view === 'cards';
+    S.analysisDrillMode = s.view === 'drill';
+    S.analysisDrillPhase = s.view === 'drill' ? (s.drill?.phase || 'loading') : null;
     S.aiBubble = S.fixedAction = null;
     // Stage-box is stage-relative; layout mode distinguishes split lane (cards/plan) from locked-ring overlay.
     const scale = m.viewScale;
@@ -2036,10 +2761,141 @@ export function createAiAnalysis({
           dy: 0,
         }];
       }
-    } else if (s.drill) {
+    } else if (s.view === 'drill' && s.drill) {
+      const dr = s.drill;
+      const effScale = (m.viewScale || 1) * (S.poseC?.s || 1);
+      const rawBounds = findRawBucketBounds(scan.complete?.categories, scan.complete?.totalBytes, dr.bucket);
+      const drillArcs = buildDrillRenderArcs({
+        origArcs: S.specC.arcs,
+        rawBounds,
+        projection: dr.projection,
+        bucket: dr.bucket,
+        m: dr.m,
+        popDrill: dr.popDrill,
+        rIn: S.rIn,
+        rOut: S.rOut,
+        effectiveScale: effScale,
+        measureText: L?.measureText || null,
+        focusedKey: dr.focusedKey,
+      });
+      if (drillArcs) {
+        // 焦点动画只读消费（开 360ms / 收 200ms，非焦点段 focusExpand=0 保持棒 A/B 原形）
+        const tracks = dr.tour?.focusTracks;
+        for (const arc of drillArcs) {
+          if (!arc.drillSegment) continue;
+          const fe = getFocusExpand(tracks, arc.drillKey);
+          arc.focusExpand = fe;
+          if (fe > 0.001) {
+            const lift = DRILL_FOCUS_LIFT_PX * fe;
+            arc.baseR0 += lift;
+            arc.baseR1 += lift;
+            arc.r0 = arc.baseR0;
+            arc.r1 = arc.baseR1;
+          }
+        }
+        S.specC.arcs = drillArcs;
+        S.specC.track = null;
+      }
+      const origOvLabelC = S.ovLabelC || 0;
+      if (dr.phase === 'leaving') {
+        S.ovLabelC = origOvLabelC * (1 - seg(dr.m, 0, 0.35));
+      } else {
+        S.ovLabelC = origOvLabelC * (1 - seg(dr.clickElapsed, 0, DRILL_OV_LABEL_OUT_SEC));
+      }
+      // 环心互斥单套过渡：点击后前 120ms 旧套退、120..150ms 留 30ms 净隙、150..360ms 新套入场（最迟 +360ms 单套）
+      const origCenter = Array.isArray(S.center) && S.center.length > 0 ? S.center[0] : null;
+      const totalFmt = formatScanTotal(dr.totalBytes);
+      const bucketLabel = REAL_BUCKETS.find(b => b.id === dr.bucket)?.label || dr.bucket;
+      const bucketSelected = s.plan.items.filter(x => x.bucket === dr.bucket).length;
+      const buildDrillCenter = (alpha, dy) => {
+        const curBytes = lerp(dr.totalBytes, dr.bucketBytes, dr.m);
+        const useRef = dr.m < 0.999 || dr.bucketBytes >= 0.05 * totalFmt.divisor;
+        const numFmt = useRef
+          ? formatDrillCenterBytes(curBytes, totalFmt.divisor, totalFmt.unit)
+          : formatDrillCenterBytes(curBytes);
+        const subLine = !dr.dataReady
+          ? '正在读取建议…'
+          : dr.projection?.status === 'unattributed'
+            ? `${dr.cards.length} 项 · 存在目录重叠`
+            : dr.isBatchLocal && dr.tour
+              ? `${dr.cards.length} 项 · 第 ${dr.tour.batchIndex + 1}/${dr.tour.batchCount} 批 · 本批占比`
+              : bucketSelected > 0
+                ? `${dr.cards.length} 项 · 已选 ${bucketSelected} 项`
+                : `${dr.cards.length} 项 · 默认 0 项预选`;
+        return [{
+          A: bucketLabel,
+          B: numFmt.num,
+          U: numFmt.unit,
+          C: subLine,
+          D: '',
+          alpha,
+          dy,
+        }];
+      };
+      if (dr.phase === 'leaving') {
+        if (dr.progress > 0.15) {
+          const a = seg(dr.progress, 0.15, 0.28);
+          S.center = a > 0.003 ? buildDrillCenter(a, -(1 - a) * 5) : [];
+        } else if (dr.progress > 0.10) {
+          S.center = [];
+        } else if (origCenter) {
+          const a = seg(0.10 - dr.progress, 0, 0.10);
+          S.center = a > 0.003 ? [{ ...origCenter, alpha: a, dy: (1 - a) * 6 }] : [];
+        } else {
+          S.center = [];
+        }
+      } else if (dr.clickElapsed < DRILL_CENTER_OUT_END_SEC) {
+        const aOut = 1 - seg(dr.clickElapsed, 0, DRILL_CENTER_OUT_END_SEC);
+        S.center = aOut > 0.003 && origCenter ? [{ ...origCenter, alpha: aOut, dy: -(1 - aOut) * 5 }] : [];
+      } else if (dr.clickElapsed < DRILL_CENTER_IN_START_SEC) {
+        S.center = [];
+      } else {
+        const aIn = seg(dr.clickElapsed, DRILL_CENTER_IN_START_SEC, DRILL_CENTER_IN_END_SEC);
+        S.center = aIn > 0.003 ? buildDrillCenter(aIn, (1 - aIn) * 6) : [];
+      }
+      // 棒 C：decorate 只读会话持有的单一领飞拨片角（帧内不另加缓动）
+      if (s.tourBlade?.active && Number.isFinite(s.tourBlade.ang)) {
+        S.bladeAng = S.specC.blade.ang = s.tourBlade.ang;
+      }
+    } else if (s.tourBlade?.active && (s.view === 'cards' || s.view === 'plan')) {
+      S.bladeAng = S.specC.blade.ang = s.tourBlade.ang;
+    } else if (s.view === 'cards' && s.drill) {
       const id = s.drill.cards[s.drill.index]?.bucket || s.drill.bucket;
       const arc = S.specC.arcs.find(a => a.bucketId === id);
       if (arc) S.bladeAng = S.specC.blade.ang = (arc.a0 + arc.a1) / 2;
+    }
+    if (!jobActive && !finishing && s.receipt && (s.view === 'summary' || s.view === 'drill')) {
+      const pm = computePublishMarkers({
+        receipt: s.receipt,
+        isLatest: isLatestPublication(s),
+        view: s.view,
+        finishing,
+        arcs: S.specC.arcs,
+        rawCategories: scan.complete?.categories,
+        rawTotalBytes: scan.complete?.totalBytes,
+        pose: S.poseC,
+        viewScale: m.viewScale,
+        publishAge: s.publishAge || 0,
+        drill: s.view === 'drill' ? s.drill : null,
+      });
+      S.publishMarkers = pm;
+      lastPublishMarkers = pm;
+    }
+    if (s.view === 'drill' && s.drill && s.receipt) {
+      const drOv = computeDrillOverlay({
+        drill: s.drill,
+        receipt: s.receipt,
+        plan: s.plan,
+        scanCategories: scan.complete?.categories,
+        arcs: S.specC.arcs,
+        pose: S.poseC,
+        metrics: m,
+        L,
+        S,
+        publishMarkers: S.publishMarkers,
+      });
+      S.drillOverlay = drOv;
+      lastDrillOverlay = drOv;
     }
     if (s.view === 'progress' && j && !s.detailsOpen && !s.question) {
       if (isStaticProgressBubble(s)) {
@@ -2051,7 +2907,7 @@ export function createAiAnalysis({
     } else {
       s.staticBubbleKind = null;
     }
-    orb.draw(s, S, m, layout.width);
+    orb.draw(s, S, m, layout);
   }
   function isSessionActive() {
     return Boolean(session && (session.launching || (session.job && !terminal(session.job.phase))));
@@ -2069,8 +2925,13 @@ export function createAiAnalysis({
     configChanged,
     sync,
     onProgress,
+    syncDrillScale,
     decorate,
     openBucket,
+    selectDrillSegment,
+    toggleDrillLegend,
+    collapseExpandedLabel,
+    close,
     keydown,
     isSessionActive,
     snapshot: () => ({
@@ -2109,7 +2970,217 @@ export function createAiAnalysis({
       orb: orb.snapshot(),
       seq: session?.job?.seq,
       publicationId: session?.receipt?.publicationId,
+      sources: session?.sources?.map(({ view, publicationId, bucket, objectId, batchIndex, sort }) =>
+        ({ view, publicationId, bucket, objectId, batchIndex, sort })) || [],
       bucket: session?.drill?.bucket,
+      drill: session?.view === 'drill' && session.drill
+        ? {
+            phase: session.drill.phase,
+            bucket: session.drill.bucket,
+            progress: Number((session.drill.progress || 0).toFixed(6)),
+            m: Number((session.drill.m || 0).toFixed(6)),
+            clickElapsed: Number((session.drill.clickElapsed || 0).toFixed(6)),
+            dataReady: Boolean(session.drill.dataReady),
+            dataReadyAt: session.drill.dataReadyAt != null ? Number(session.drill.dataReadyAt.toFixed(6)) : null,
+            expandStartAt: session.drill.expandStartAt != null ? Number(session.drill.expandStartAt.toFixed(6)) : null,
+            popDrill: Number((session.drill.popDrill || 0).toFixed(6)),
+            projectionStatus: session.drill.projection?.status || null,
+            bucketBytes: session.drill.bucketBytes || 0,
+            weightSum: session.drill.projection?.weightSum ?? 0,
+            residualBytes: session.drill.projection?.residualBytes ?? 0,
+            segmentCount: session.drill.projection?.segments?.length ?? 0,
+            itemCount: session.drill.cards?.length ?? 0,
+            batchCount: session.drill.tour?.batchCount ?? 0,
+            focusedKey: session.drill.focusedKey || null,
+            focusedObjectId: session.drill.focusedObjectId || null,
+            focusedGroupId: session.drill.focusedGroupId || null,
+            pagesLoaded: session.drill.pagesLoaded || 0,
+            nextCursor: session.drill.nextCursor ?? null,
+            lastCursor: session.drill.lastCursor ?? null,
+            sort: session.drill.sort || 'risk',
+            expandedLabelKey: session.drill.expandedLabelKey || null,
+            legendCollapsed: lastDrillOverlay?.legend ? Boolean(lastDrillOverlay.legend.collapsed) : Boolean(session.drill.legendCollapsed),
+            isBatchLocal: Boolean(session.drill.isBatchLocal),
+            tour: session.drill.tour
+              ? (() => {
+                  const t = session.drill.tour;
+                  const bLen = Math.max(0, Math.min(DRILL_BATCH_SIZE, t.queue.length - t.batchIndex * DRILL_BATCH_SIZE));
+                  const inBatchIdx = t.index >= 0 ? t.index - t.batchIndex * DRILL_BATCH_SIZE : -1;
+                  const tracksSnap = {};
+                  for (const [k, tr] of Object.entries(t.focusTracks || {})) {
+                    tracksSnap[k] = {
+                      dir: tr.dir,
+                      val: Number((tr.val || 0).toFixed(6)),
+                      elapsed: Number((tr.elapsed || 0).toFixed(6)),
+                      duration: tr.duration,
+                    };
+                  }
+                  return {
+                    autoPending: Boolean(t.autoPending),
+                    autoCancelled: Boolean(t.autoCancelled),
+                    activeElapsed: Number((t.activeElapsed || 0).toFixed(6)),
+                    index: t.index,
+                    objectId: t.currentObjectId || null,
+                    batchIndex: t.batchIndex,
+                    batchNum: t.batchIndex + 1,
+                    batchCount: t.batchCount,
+                    batchLen: bLen,
+                    inBatchIndex: inBatchIdx,
+                    queueIds: t.queue.map((x) => x.objectId),
+                    bladeActive: Boolean(session.tourBlade?.active),
+                    bladeAng: session.tourBlade ? Number(session.tourBlade.ang.toFixed(6)) : null,
+                    bladeTargetAng: session.tourBlade ? Number(session.tourBlade.targetAng.toFixed(6)) : null,
+                    bladeVel: session.tourBlade ? Number(session.tourBlade.vel.toFixed(6)) : 0,
+                    bladeSettled: Boolean(session.tourBlade?.settled),
+                    focusTracks: tracksSnap,
+                  };
+                })()
+              : null,
+          }
+        : null,
+      publishMarkers: lastPublishMarkers
+        ? {
+            publicationId: lastPublishMarkers.publicationId,
+            publishAge: Number((lastPublishMarkers.publishAge || 0).toFixed(6)),
+            dotMasterAlpha: Number((lastPublishMarkers.dotMasterAlpha || 0).toFixed(6)),
+            minDistCss: Number((lastPublishMarkers.minDistCss || 0).toFixed(3)),
+            dots: (lastPublishMarkers.dots || []).map((dtItem) => ({
+              index: dtItem.index,
+              bucketId: dtItem.bucketId,
+              ang: Number(dtItem.ang.toFixed(4)),
+              verdict: dtItem.verdict,
+              color: dtItem.color,
+              isMixed: Boolean(dtItem.isMixed),
+              count: dtItem.count,
+              staggerAt: dtItem.staggerAt,
+              pop: Number(dtItem.pop.toFixed(5)),
+              alpha: Number(dtItem.alpha.toFixed(5)),
+              r: dtItem.r,
+              x: Number(dtItem.x.toFixed(2)),
+              y: Number(dtItem.y.toFixed(2)),
+            })),
+            protectedSegments: (lastPublishMarkers.protectedSegments || []).map((ps) => ({
+              bucketId: ps.bucketId,
+              a0: Number(ps.a0.toFixed(4)),
+              a1: Number(ps.a1.toFixed(4)),
+              midAng: Number(ps.midAng.toFixed(4)),
+              protectedCount: ps.protectedCount,
+              protectedBytes: ps.protectedBytes,
+              alpha: Number(ps.alpha.toFixed(5)),
+              color: ps.color,
+              onGhost: Boolean(ps.onGhost),
+            })),
+          }
+        : null,
+      drillOverlay: lastDrillOverlay
+        ? {
+            bucket: lastDrillOverlay.bucket,
+            phase: lastDrillOverlay.phase,
+            projectionStatus: lastDrillOverlay.projectionStatus,
+            viewScale: lastDrillOverlay.viewScale,
+            safeBounds: lastDrillOverlay.safeBounds,
+            bladeRect: lastDrillOverlay.bladeRect,
+            barRect: lastDrillOverlay.barRect,
+            ringAvoidR: lastDrillOverlay.ringAvoidR,
+            title: {
+              introText: lastDrillOverlay.title.introText,
+              pendingText: lastDrillOverlay.title.pendingText,
+              pendingCount: lastDrillOverlay.title.pendingCount,
+              introAlpha: Number(lastDrillOverlay.title.introAlpha.toFixed(5)),
+              pendingAlpha: Number(lastDrillOverlay.title.pendingAlpha.toFixed(5)),
+              startAtSec: lastDrillOverlay.title.startAtSec,
+              rect: lastDrillOverlay.title.rect,
+            },
+            legend: {
+              alpha: Number(lastDrillOverlay.legend.alpha.toFixed(5)),
+              startAtSec: lastDrillOverlay.legend.startAtSec,
+              collapsed: Boolean(lastDrillOverlay.legend.collapsed),
+              narrowDefault: Boolean(lastDrillOverlay.legend.narrowDefault),
+              headerText: lastDrillOverlay.legend.headerText,
+              expandedBucketText: lastDrillOverlay.legend.expandedBucketText,
+              globalLine1: lastDrillOverlay.legend.globalLine1,
+              globalLine2: lastDrillOverlay.legend.globalLine2,
+              currentBucket: lastDrillOverlay.legend.currentBucket,
+              otherBuckets: lastDrillOverlay.legend.otherBuckets,
+              otherTotalBytes: lastDrillOverlay.legend.otherTotalBytes,
+              globalCounts: lastDrillOverlay.legend.globalCounts,
+              rect: lastDrillOverlay.legend.rect,
+              toggleRect: lastDrillOverlay.legend.toggleRect,
+            },
+            brackets: (lastDrillOverlay.brackets || []).map((br) => ({
+              drillKey: br.drillKey,
+              objectId: br.objectId,
+              verdict: br.verdict,
+              color: br.color,
+              dash: br.dash,
+              a0: Number(br.a0.toFixed(4)),
+              a1: Number(br.a1.toFixed(4)),
+              alpha: Number(br.alpha.toFixed(5)),
+            })),
+            labels: (lastDrillOverlay.labels || []).map((lb) => ({
+              index: lb.index,
+              drillKey: lb.drillKey,
+              objectId: lb.objectId,
+              groupId: lb.groupId,
+              memberIds: lb.memberIds,
+              segKind: lb.segKind,
+              fullName: lb.fullName,
+              displayName: lb.displayName,
+              truncated: Boolean(lb.truncated),
+              gbStr: lb.gbStr,
+              ownTag: lb.ownTag,
+              phrase: lb.phrase,
+              verdict: lb.verdict,
+              color: lb.palette.rim,
+              midAng: Number(lb.midAng.toFixed(4)),
+              p0: [Number(lb.p0[0].toFixed(2)), Number(lb.p0[1].toFixed(2))],
+              align: lb.align,
+              anchorX: lb.anchorX,
+              anchorY: lb.anchorY,
+              hitRect: lb.hitRect,
+              interactive: Boolean(lb.interactive),
+              isOuterContext: Boolean(lb.isOuterContext),
+              focused: Boolean(lb.focused),
+              expanded: Boolean(lb.expanded),
+              suppressedByExpanded: Boolean(lb.suppressedByExpanded),
+              startAtSec: lb.startAtSec,
+              alpha: Number(lb.alpha.toFixed(5)),
+            })),
+            expandedCard: lastDrillOverlay.expandedCard
+              ? {
+                  drillKey: lastDrillOverlay.expandedCard.drillKey,
+                  objectId: lastDrillOverlay.expandedCard.objectId,
+                  groupId: lastDrillOverlay.expandedCard.groupId,
+                  fullName: lastDrillOverlay.expandedCard.fullName,
+                  lines: lastDrillOverlay.expandedCard.lines,
+                  metaText: lastDrillOverlay.expandedCard.metaText,
+                  rect: lastDrillOverlay.expandedCard.rect,
+                  closeRect: lastDrillOverlay.expandedCard.closeRect,
+                  alpha: Number(lastDrillOverlay.expandedCard.alpha.toFixed(5)),
+                }
+              : null,
+          }
+        : null,
+      drillMemory: session?.drillMemory
+        ? Object.fromEntries(
+            [...session.drillMemory.entries()].map(([k, v]) => [
+              k,
+              {
+                bucket: v.bucket,
+                publicationId: v.publicationId,
+                complete: Boolean(v.complete),
+                itemCount: v.cards.length,
+                pagesLoaded: v.pagesLoaded,
+                nextCursor: v.nextCursor,
+                lastCursor: v.lastCursor,
+                sort: v.sort,
+                focusedKey: v.focusedKey,
+                focusedObjectId: v.focusedObjectId,
+                focusedGroupId: v.focusedGroupId,
+              },
+            ]),
+          )
+        : {},
     }),
   };
 }

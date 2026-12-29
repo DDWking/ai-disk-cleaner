@@ -1,5 +1,5 @@
 {
-  "baseUrl": "http://127.0.0.1:58144",
+  "baseUrl": "http://127.0.0.1:65022",
   "assertions": [
     {
       "name": "开场 Logo 扫圈渲染",

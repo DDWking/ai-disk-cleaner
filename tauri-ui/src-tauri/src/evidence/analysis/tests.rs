@@ -897,3 +897,164 @@ fn abandon_failed_marks_network_failures_and_unstarted_items_as_insufficient() {
         3
     );
 }
+
+mod share_projection {
+    use super::super::wire::{Abstention, Level};
+    use super::*;
+    use dashao_huo::model::Advice;
+
+    #[test]
+    fn share_bytes_deducts_nearest_card_descendants_respects_path_components_and_bounds_by_bucket_total() {
+        let f = Fixture::new(6);
+        let mut job = f.launch(Mode::New, super::super::tests::complete());
+        job.until(Phase::Published);
+        let mut v =
+            published::load(&f.config, f.manager.active_snapshot().unwrap(), &job.id).unwrap();
+
+        // Construct a realistic same-bucket tree:
+        // [0] root\Cache (100 B) — parent (note: child [1] is Insufficient so levels() escalates [0] to Protected)
+        // [1] root\Cache\Mid (60 B) — ABSTAINED (Insufficient -> no card!)
+        // [2] root\Cache\Mid\Leaf (40 B) — grandchild whose nearest card ancestor is [0]
+        // [3] root\Cache\Sub (25 B) — direct child of [0]
+        // [4] root\Cache2 (30 B) — prefix-similar sibling, NOT a child of root\Cache!
+        // [5] root\Cache2\Inner (10 B) — direct child of [4] (Cache2 own share = 30 - 10 = 20)
+        let p_cache = f.root.join("Cache");
+        let p_mid = p_cache.join("Mid");
+        let p_leaf = p_mid.join("Leaf");
+        let p_sub = p_cache.join("Sub");
+        let p_cache2 = f.root.join("Cache2");
+        let p_cache2_inner = p_cache2.join("Inner");
+        let specs = [
+            (p_cache, 100u64, Some(Level::Suggested)),
+            (p_mid, 60u64, None),
+            (p_leaf, 40u64, Some(Level::Review)),
+            (p_sub, 25u64, Some(Level::Suggested)),
+            (p_cache2, 30u64, Some(Level::Suggested)),
+            (p_cache2_inner, 10u64, Some(Level::Review)),
+        ];
+        let bucket = v.p.items[0].bucket;
+        for (i, (path, size, verdict)) in specs.into_iter().enumerate() {
+            v.d.rows[i].path = path.clone();
+            v.p.items[i].entry.path = path;
+            v.p.items[i].entry.size = size;
+            v.p.items[i].entry.advice = Advice::Suggested;
+            v.p.items[i].bucket = bucket;
+            match verdict {
+                Some(advice) => {
+                    v.d.rows[i].status = Status::Done {
+                        cached: false,
+                        answer: Answer::Decision {
+                            id: i as u32 + 1,
+                            purpose: "测试用途".into(),
+                            advice,
+                            reason: "测试依据".into(),
+                            impact: "测试影响".into(),
+                            evidence_refs: vec!["name".into()],
+                            kind: None,
+                        },
+                    };
+                }
+                None => {
+                    v.d.rows[i].status = Status::Done {
+                        cached: false,
+                        answer: Answer::Insufficient {
+                            id: i as u32 + 1,
+                            status: Abstention::Insufficient,
+                        },
+                    };
+                }
+            }
+        }
+
+        // Raw bytes sum of the 5 card rows = 100 + 40 + 25 + 30 + 10 = 205 > 130 (true outermost total)!
+        // Nearest-card-ancestor deduction:
+        // - [0] Cache: 100 - (40 + 25) = 35 (skips abstained Mid, deducts Leaf & Sub, ignores Cache2!)
+        // - [1] Mid: None (abstained)
+        // - [2] Leaf: 40
+        // - [3] Sub: 25
+        // - [4] Cache2: 30 - 10 = 20 (deducts Inner, never treated as child of Cache)
+        // - [5] Cache2\Inner: 10
+        // Total deduplicated shares = 35 + 40 + 25 + 20 + 10 = 130 <= bucket_direct_total (6 * 11 MiB).
+        let verdicts = published::levels(&v.d, &v.p);
+        assert_eq!(
+            verdicts,
+            vec![
+                Some(Level::Protected), // escalated because descendant Mid is Insufficient
+                None,
+                Some(Level::Review),
+                Some(Level::Suggested),
+                Some(Level::Suggested),
+                Some(Level::Review),
+            ]
+        );
+        let shares = published::share_bytes(&v.d, &v.p, &verdicts);
+        assert_eq!(
+            shares,
+            vec![Some(35), None, Some(40), Some(25), Some(20), Some(10)]
+        );
+        let sum_shares: u64 = shares.iter().flatten().sum();
+        let bucket_total: u64 = v
+            .p
+            .snapshot
+            .direct
+            .values()
+            .filter(|e| bucket_from_entry(e) == bucket)
+            .map(|e| e.size)
+            .sum();
+        assert_eq!(sum_shares, 130);
+        assert!(sum_shares <= bucket_total);
+
+        // Receipt bucket_overview carries per-bucket counts, protectedBytes, bounded dots, and zero names/paths.
+        let rec = published::receipt(&v.d, &v.p, 1_798_340_390);
+        let rec_json = serde_json::to_string(&rec).unwrap();
+        assert!(
+            !rec_json.contains("Cache")
+                && !rec_json.contains("Leaf")
+                && !rec_json.contains("MockCredential")
+        );
+        let ov = &json!(rec)["bucketOverview"][bucket.id()];
+        assert_eq!(ov["suggested"], 2);
+        assert_eq!(ov["review"], 2);
+        assert_eq!(ov["protected"], 1);
+        assert_eq!(ov["insufficient"], 1);
+        assert_eq!(ov["protectedBytes"], 35);
+        let dots = ov["dots"].as_array().unwrap();
+        assert_eq!(dots.len(), 4);
+        assert_eq!(dots[0]["verdict"], "review");
+        assert_eq!(dots[0]["shareBytes"], 40);
+        assert_eq!(dots[1]["verdict"], "suggested");
+        assert_eq!(dots[1]["shareBytes"], 25);
+        assert_eq!(dots[2]["verdict"], "suggested");
+        assert_eq!(dots[2]["shareBytes"], 20);
+        assert_eq!(dots[3]["verdict"], "review");
+        assert_eq!(dots[3]["shareBytes"], 10);
+
+        // Inconsistent child > parent triggers safe None fallback for that bucket.
+        v.p.items[3].entry.size = 90; // 40 + 90 = 130 > parent 100
+        let bad_shares = published::share_bytes(&v.d, &v.p, &verdicts);
+        assert_eq!(bad_shares, vec![None, None, None, None, None, None]);
+    }
+
+    #[test]
+    fn published_page_emits_share_bytes_and_bounds_overview_dots_to_five_per_bucket() {
+        let f = Fixture::new(7);
+        let mut job = f.launch(Mode::New, super::super::tests::complete());
+        let pub_ev = job.until(Phase::Published);
+        let receipt = pub_ev.payload.published.as_ref().unwrap();
+        let page = f.page(&job.id).unwrap();
+        let rows = page["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        for row in rows {
+            assert_eq!(row["shareBytes"], row["bytes"]);
+        }
+        let rec_val = json!(receipt);
+        let ov_map = rec_val["bucketOverview"].as_object().unwrap();
+        assert!(!ov_map.is_empty());
+        for (_, ov) in ov_map {
+            let dots = ov["dots"].as_array().unwrap();
+            assert!(dots.len() <= 5, "per-bucket overview dots must stay <= 5");
+            let total_dot_count: u64 = dots.iter().map(|d| d["count"].as_u64().unwrap()).sum();
+            assert_eq!(total_dot_count, 7);
+        }
+    }
+}

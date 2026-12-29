@@ -23,7 +23,7 @@ body[data-surface="transparent"] .viewport {
   display: none !important;
 }
 
-/* 无边框自定义标题栏：仅 Tauri 展开进入首页后展示；启动小窗与展开过程中完全隐藏，高度 26px，960×600 下位于画布导航上方不遮挡 */
+/* 无边框自定义标题栏：仅 Tauri 展开进入首页后展示；启动小窗与展开过程中完全隐藏，进入 home 首帧起 0.22s outCubic 淡入微弹，高度 26px，960×600 下位于画布导航上方不遮挡 */
 .titlebar {
   position: fixed;
   top: 0;
@@ -38,8 +38,23 @@ body[data-surface="transparent"] .viewport {
   pointer-events: auto;
 }
 
-body[data-tauri="1"][data-startup-stage="home"] .titlebar {
+body[data-tauri="1"] .titlebar {
   display: flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.22s cubic-bezier(0.33, 1, 0.68, 1),
+    visibility 0s linear 0.22s;
+}
+
+body[data-tauri="1"][data-startup-stage="home"] .titlebar {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.22s cubic-bezier(0.33, 1, 0.68, 1),
+    visibility 0s linear 0s;
 }
 
 .titlebar-drag {
@@ -53,6 +68,13 @@ body[data-tauri="1"][data-startup-stage="home"] .titlebar {
   height: 100%;
   padding-right: 6px;
   gap: 2px;
+  transform: translateY(0) scale(1);
+  transform-origin: right center;
+  transition: transform 0.22s cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+body[data-tauri="1"]:not([data-startup-stage="home"]) .titlebar-controls {
+  transform: translateY(-3px) scale(0.97);
 }
 
 .win-btn {
@@ -207,6 +229,17 @@ body[data-tauri="1"][data-startup-stage="home"] .titlebar {
 }
 
 /* 底部固定停止胶囊：与 demo L.fixedAction（y=706, h=46, cx=640）样式和比例对齐 */
+@keyframes scan-stop-bar-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px) scale(calc(var(--stage-scale, 1) * 0.96));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(var(--stage-scale, 1));
+  }
+}
+
 .scan-stop-bar {
   position: absolute;
   left: 50%;
@@ -225,6 +258,10 @@ body[data-tauri="1"][data-startup-stage="home"] .titlebar {
   align-items: center;
   gap: 14px;
   pointer-events: auto;
+}
+
+#scan-stop-bar:not([hidden]) {
+  animation: scan-stop-bar-in 0.18s cubic-bezier(0.33, 1, 0.68, 1) both;
 }
 
 .scan-stop-dot {
@@ -347,6 +384,106 @@ body[data-startup-stage="morph"] .scan-stop-bar {
   padding: 0 6px 0 14px;
   transform: translateX(-50%) scale(var(--ai-bar-scale, var(--stage-scale, 1)));
 }
+#ai-control[data-bar-mode="drill"] .scan-stop-status {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#ai-control[data-drill-tour="ready"] {
+  width: 360px;
+  padding-left: 52px;
+  gap: 5px;
+}
+#ai-control[data-drill-tour="ready"] button { flex: none; padding: 0 7px; }
+#ai-control[data-bar-mode="drill"][data-drill-tour="item"] {
+  height: 66px;
+  width: 540px;
+  padding: 4px 9px 4px 62px;
+  border-radius: 18px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+#ai-control .ai-drill-bar-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+#ai-control[data-bar-mode="drill"][data-drill-tour="item"] .ai-drill-name {
+  max-width: 132px;
+  color: #181817;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+#ai-control .scan-stop-dot[data-verdict="suggested"] { background: #f25408; }
+#ai-control .scan-stop-dot[data-verdict="review"] { background: #d9952b; }
+#ai-control .scan-stop-dot[data-verdict="protected"] { background: #d4546a; }
+#ai-control .scan-stop-dot[data-verdict="insufficient"] { background: #8d867a; }
+#ai-control .ai-drill-verdict {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: #f1ede4;
+  color: #5b574f;
+}
+#ai-control .ai-drill-verdict[data-verdict="suggested"] { background: #fdeee3; color: #c2400a; }
+#ai-control .ai-drill-verdict[data-verdict="review"] { background: #fbefd6; color: #9a6409; }
+#ai-control .ai-drill-verdict[data-verdict="protected"] { background: #fbe3e7; color: #a83248; }
+#ai-control .ai-drill-pos {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #736d61;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#ai-control .ai-drill-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex: none;
+}
+#ai-control[data-bar-mode="drill"][data-drill-tour="item"] .ai-bar-detail-btn {
+  height: 27px;
+  padding: 0 7px;
+  font-size: 12px;
+  flex: none;
+}
+#ai-control .ai-drill-tools, #ai-control .ai-decisions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+#ai-control .ai-drill-tools { justify-content: flex-end; }
+#ai-control .ai-decisions { flex: none; }
+#ai-control .ai-decisions small { color: #386957; font-size: 11.5px; }
+#ai-control .ai-bar-primary-btn {
+  background: #f25408;
+  border-color: #f25408;
+  color: #fffdf9;
+}
+#ai-control .ai-bar-primary-btn:enabled:hover {
+  background: #f56218;
+  border-color: #f56218;
+  color: #fffdf9;
+  box-shadow: 0 4px 12px rgba(242, 84, 8, 0.28);
+}
+#ai-control .ai-drill-brief {
+  flex: 1;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #5b574f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #ai-control button { justify-content:center; }
 #ai-control .ai-bar-detail-btn {
   appearance: none;
@@ -440,6 +577,8 @@ body[data-startup-stage="morph"] .scan-stop-bar {
 #ai-result .ai-answer button { padding-left:0; font-weight:600; }
 .ai-orb, .ai-flight, .ai-sector-count { position:absolute; left:0; top:0; pointer-events:none; z-index:13; font-family:'Microsoft YaHei UI',sans-serif; font-variant-numeric:tabular-nums; }
 .ai-orb:not([hidden]) { display:flex; flex-direction:column; align-items:center; justify-content:center; }
+.ai-orb.ai-orb-drill { z-index: 21; }
+.ai-orb.ai-orb-drill::after { display: none; }
 .ai-orb { width:54px; height:54px; border:1px solid #ffdc93; border-radius:50%; padding:0; color:#692b07; cursor:pointer; pointer-events:auto;
   background:radial-gradient(circle at 33% 18%,#fff9c7 0,#ffcc75 28%,#ff9e48 61%,#f26b29 85%);
   box-shadow:inset 2px 2px 6px #fff6d6, inset -2px -3px 7px #d54d2047,0 4px 12px #c95e274d,0 0 0 5px #ffc17036; }
@@ -451,4 +590,4 @@ body[data-startup-stage="morph"] .scan-stop-bar {
 .ai-orb.waiting::after { border:2px solid #f7bb7454; border-left-color:#ed7a20; border-bottom-color:#ed7a20; transform:rotate(calc(-1 * var(--turn))); }
 .ai-flight, .ai-sector-count { background:#b74b10; color:white; border:2px solid #fff8eb; padding:5px 10px; border-radius:22px; box-shadow:0 4px 11px #67361833; font-size:12px; max-width:155px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ai-flight.out { background:#44695c; }
-.ai-sector-count { z-index:10; padding:2px 6px; font-weight:700; }
+.ai-sector-count { z-index:10; padding:1px 7px; font-weight:700; font-size:11px; border-radius:7px; background:#1f1e1d; color:#fffdf9; border:1.5px solid #fff8eb; box-shadow:0 3px 9px rgba(24,24,23,0.28), 0 0 0 1px rgba(242,84,8,0.45); }

@@ -9,10 +9,13 @@
 // - 纯浏览器 lockScale 逐像素 diff 模式 100% 保持原 demo 零差异。
 
 import {
+  ARC_BOTTOM_RIGHT,
+  ARC_TOP_LEFT,
   LOGO_COLORS, LOGO_GEOMETRY,
-  computeSplashFrame, paintLogoSplash,
+  computeSplashFrame, paintLogoSplash, smoothstep,
 } from './demo/logoSplash.js';
-import { D2R, E, clamp01, clearShadow, fillRR, lerp, mix, mixRgba, rgba, seg, setShadow, strokeRR, text } from './demo/kit.js';
+import { D2R, E, clamp01, clearShadow, fillRR, lerp, mix, mixRgba, rgba, seg, setPixelRatio, setShadow, strokeRR, text } from './demo/kit.js';
+import { fillSector, makeProjector } from './demo/ring.js';
 import { buildLayout, PIP } from './demo/layout.js';
 import { computeState } from './demo/state.js';
 import {
@@ -30,6 +33,8 @@ import {
 } from './demo/ui.js';
 import { DISK, FOLDER_TOTAL, OTHER_DISK, TL } from './demo/data.js';
 import { formatCapacityPair } from './bridge.js';
+import { STARTUP_CHROME_FADE, STARTUP_PARTIAL_MORPH } from './flow.js';
+import { paintDrillOverlay, paintDrillTitle, paintPublishMarkers } from './aiDrillOverlay.js';
 
 export const LOGICAL_W = 1280;
 export const LOGICAL_H = 800;
@@ -43,6 +48,60 @@ const CAPTION_INK = '#181817';
 const CAPTION_INK2 = '#5b574f';
 const CAPTION_INK3 = '#8d887e';
 const MORPH_N = 120;
+
+// 启动字幕白底胶囊平滑过渡常量：60fps 下单帧最大宽度变化严格 ≤ 6.0px（目标阈值 ≤ 8.0px/frame）
+export const STARTUP_CAPTION_PILL = Object.freeze({
+  minWidth: 186,
+  maxWidth: 340,
+  padX: 34,
+  smoothTauSec: 0.14,
+  maxSpeedPxPerSec: 360,
+  snapEpsPx: 0.25,
+});
+
+// 启动 morph 缝隙平滑闭合与 partM=0 抗 AA 缝常量（棒 4）：
+// - partM === 0（t+0.00..0.26s）保持 Logo 135° 细缝与拨片两侧平行缝原样张开，杜绝 open=0 单帧堵黑，并用统一单环消除 5 扇区 AA 发丝缝；
+// - partM 启动后（0 → 0.10，约 t+0.26..0.47s），缝宽随展开进度 smoothstep(cbrt(partM / 0.10)) 平滑收缩至 0，在末扇区扫过 663.5° 前完成闭合。
+export const STARTUP_MORPH_SEAM = Object.freeze({
+  closePartMEnd: 0.10,
+  aaBackingPartMEnd: 0.06,
+  bladeEdgeClearancePx: 1.5,
+  unifiedPartMEps: 1e-4,
+});
+
+function addAlignedStripSubpath(targetCtx, cx, cy, angleDeg, tMin, tMax, n0, n1, ccw = false) {
+  const rad = angleDeg * D2R;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+  // Canvas Y 轴向下：顺时针 (+deg) 法向量为 (-uy, ux)，逆时针 (-deg) 为 (uy, -ux)
+  const nx = ccw ? uy : -uy;
+  const ny = ccw ? -ux : ux;
+  targetCtx.moveTo(cx + tMin * ux + n0 * nx, cy + tMin * uy + n0 * ny);
+  targetCtx.lineTo(cx + tMax * ux + n0 * nx, cy + tMax * uy + n0 * ny);
+  targetCtx.lineTo(cx + tMax * ux + n1 * nx, cy + tMax * uy + n1 * ny);
+  targetCtx.lineTo(cx + tMin * ux + n1 * nx, cy + tMin * uy + n1 * ny);
+  targetCtx.closePath();
+}
+
+function installShadowScaleAdapter(targetCtx, getSubScale) {
+  if (!targetCtx) return;
+  const proto = Object.getPrototypeOf(targetCtx);
+  for (const prop of ['shadowBlur', 'shadowOffsetX', 'shadowOffsetY']) {
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, prop) : null;
+    if (!desc || typeof desc.set !== 'function' || typeof desc.get !== 'function') continue;
+    Object.defineProperty(targetCtx, prop, {
+      configurable: true,
+      enumerable: desc.enumerable,
+      get() {
+        return desc.get.call(this);
+      },
+      set(v) {
+        const s = getSubScale();
+        desc.set.call(this, s === 1 ? v : v * s);
+      },
+    });
+  }
+}
 
 // ---- 与 demo ui.js 完全一致的 morph 几何采样，用于原生 HTML <input> 覆盖层的精确透明度与外壳裁切
 function resamplePts(pts, n) {
@@ -205,12 +264,166 @@ export function computeConfigOverlayLayout(L, S) {
 }
 
 /**
+ * 启动等待期（preparing 90→99% 缓爬 / 无分母高占比停滞）克制微呼吸光晕：
+ * - 复用首页 preparing 暖橙拨片余光与扫圈外沿尾迹语言；
+ * - 绘制于 paintLogoSplash 之下，不改变黑环弧长、拨片角度、圆心徽章与任何量测像素口径；
+ * - ready / morph / 正常扫描期 breath.active 为 false，零额外绘制。
+ */
+function paintStartupWaitBreath(ctx, cx, cy, frame, scale, accent, breath) {
+  if (!breath || !breath.active) return;
+  const bladeA = clamp01(breath.alpha || 0);
+  const arcA = clamp01(breath.arcAlpha || 0);
+  if (bladeA <= 0.002 && arcA <= 0.002) return;
+
+  const [b0, b1] = frame.bladeAnglesDeg;
+  const bMid = (b0 + b1) * 0.5;
+  const rBladeIn = LOGO_GEOMETRY.bladeInner * scale;
+  const rBladeOut = LOGO_GEOMETRY.bladeOuter * scale;
+  const rHalo = (LOGO_GEOMETRY.ringOuter + 1.5) * scale;
+
+  ctx.save();
+
+  // 1) 扫圈外沿柔和呼吸尾迹（仅覆于已显露弧段末端外沿，不改动黑环本体中径像素）
+  if (arcA > 0.002 && frame.progress > 0.02) {
+    const endDeg = frame.revealFrontDeg;
+    const spanDeg = Math.max(8, Number(breath.arcTrailDeg) || 38);
+    const startDeg = Math.max(ARC_BOTTOM_RIGHT.startOutDeg, endDeg - spanDeg);
+    if (endDeg > startDeg + 1) {
+      const steps = 10;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < steps; i++) {
+        const u0 = i / steps;
+        const u1 = (i + 1) / steps;
+        const a0 = lerp(startDeg, endDeg, u0) * D2R;
+        const a1 = lerp(startDeg, endDeg, u1) * D2R;
+        const segAlpha = arcA * u1 * u1;
+        if (segAlpha <= 0.002) continue;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rHalo, a0, a1, false);
+        ctx.strokeStyle = rgba(accent, segAlpha);
+        ctx.lineWidth = (1.6 + 2.2 * u1) * scale;
+        ctx.shadowColor = rgba(accent, segAlpha * 0.85);
+        ctx.shadowBlur = 10 * scale;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.stroke();
+      }
+    }
+  }
+
+  // 2) 橙色拨片外围克制暖橙呼吸光晕（与首页 preparing 的 bladeGlow 语言一致）
+  if (bladeA > 0.002) {
+    const mx = cx + rBladeIn * Math.cos(bMid * D2R);
+    const my = cy + rBladeIn * Math.sin(bMid * D2R);
+    ctx.beginPath();
+    ctx.moveTo(mx, my);
+    ctx.arc(cx, cy, rBladeOut, b0 * D2R, b1 * D2R, false);
+    ctx.closePath();
+    ctx.shadowColor = rgba(accent, bladeA);
+    ctx.shadowBlur = 20 * scale;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillStyle = rgba(accent, bladeA * 0.72);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function paintStartupFadeRingArc(ctx, cx, cy, arc, frontDeg, scale, fillStyle) {
+  const sOut = arc.startOutDeg;
+  if (frontDeg <= sOut + 0.08) return;
+  const sIn = arc.startInDeg;
+  const eIn = arc.endInDeg;
+  const eOut = arc.endOutDeg;
+  const rOut = LOGO_GEOMETRY.ringOuter * scale;
+  const rIn = LOGO_GEOMETRY.ringInner * scale;
+  const startOff = arc.startOffset * scale;
+  const endOff = arc.endOffset * scale;
+
+  ctx.beginPath();
+  if (frontDeg < sIn) {
+    ctx.arc(cx, cy, rOut, sOut * D2R, frontDeg * D2R, false);
+    const denom = Math.max(1e-4, Math.sin((frontDeg - arc.startLineDeg) * D2R));
+    const rHit = Math.max(rIn, Math.min(rOut, startOff / denom));
+    ctx.lineTo(cx + rHit * Math.cos(frontDeg * D2R), cy + rHit * Math.sin(frontDeg * D2R));
+  } else if (frontDeg <= eIn) {
+    ctx.arc(cx, cy, rOut, sOut * D2R, frontDeg * D2R, false);
+    ctx.arc(cx, cy, rIn, frontDeg * D2R, sIn * D2R, true);
+  } else if (frontDeg < eOut) {
+    ctx.arc(cx, cy, rOut, sOut * D2R, frontDeg * D2R, false);
+    const denom = Math.max(1e-4, Math.sin((arc.endLineDeg - frontDeg) * D2R));
+    const rHit = Math.max(rIn, Math.min(rOut, endOff / denom));
+    ctx.lineTo(cx + rHit * Math.cos(frontDeg * D2R), cy + rHit * Math.sin(frontDeg * D2R));
+    ctx.arc(cx, cy, rIn, eIn * D2R, sIn * D2R, true);
+  } else {
+    ctx.arc(cx, cy, rOut, sOut * D2R, eOut * D2R, false);
+    ctx.arc(cx, cy, rIn, eIn * D2R, sIn * D2R, true);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fillStyle;
+  ctx.fill();
+}
+
+/**
+ * 自动补扫旧弧柔和淡出层（棒 5）：
+ * - 仅绘制旧黑环弧与旧百分比徽章，按 alpha ∈ [0,1] 平滑淡出，不重复绘制旧拨片（避免双拨片）；
+ * - 单只实况橙色拨片由紧随其后的 paintLogoSplash 沿连续展开角绘制。
+ */
+function paintStartupRebuildFade(ctx, cx, cy, fadeFrame, scale, alpha) {
+  if (!fadeFrame || alpha <= 0.003 || !(fadeFrame.progress > 0)) return;
+  const { revealFrontDeg, badgeAlpha, percent } = fadeFrame;
+  const { shadowRgb, ringBlack, pillFill } = LOGO_COLORS;
+
+  ctx.save();
+  ctx.globalAlpha *= clamp01(alpha);
+
+  for (const [dy, op] of [
+    [4.5, 0.11],
+    [2.0, 0.1],
+  ]) {
+    const col = `rgba(${shadowRgb}, ${op})`;
+    paintStartupFadeRingArc(ctx, cx, cy + dy * scale, ARC_BOTTOM_RIGHT, revealFrontDeg, scale, col);
+    paintStartupFadeRingArc(ctx, cx, cy + dy * scale, ARC_TOP_LEFT, revealFrontDeg, scale, col);
+  }
+
+  paintStartupFadeRingArc(ctx, cx, cy, ARC_BOTTOM_RIGHT, revealFrontDeg, scale, ringBlack);
+  paintStartupFadeRingArc(ctx, cx, cy, ARC_TOP_LEFT, revealFrontDeg, scale, ringBlack);
+
+  if (badgeAlpha > 0.005) {
+    const pillR = LOGO_GEOMETRY.pillRadius * scale;
+    ctx.save();
+    ctx.shadowColor = `rgba(${shadowRgb}, ${(0.18 * badgeAlpha * alpha).toFixed(4)})`;
+    ctx.shadowBlur = 10 * scale;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2 * scale;
+    ctx.beginPath();
+    ctx.arc(cx, cy, pillR, 0, Math.PI * 2);
+    ctx.fillStyle = pillFill;
+    ctx.globalAlpha *= badgeAlpha;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha *= badgeAlpha;
+    ctx.fillStyle = ringBlack;
+    ctx.font = `700 ${15.5 * scale}px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${percent}%`, cx, cy + 0.6 * scale);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
  * 启动下方真实扫描字幕：
  * - 透明启动期附着紧贴两行字的柔和半透胶囊（非整窗底色），确保在任意深浅桌面壁纸上清晰可读；
  * - 随展开阶段 backdropAlpha 渐显，胶囊底色柔和淡出融入暖白页面；
  * - 扫圈未满前绝不显示矛盾的「扫描完成」。
  */
-function paintStartupCaption(ctx, S, W, H, cap, backdropAlpha = 1) {
+function paintStartupCaption(ctx, S, W, H, cap, backdropAlpha = 1, pillWidthOverride = null) {
   const a = cap.alpha;
   if (a <= 0.003) return;
   const y = H / 2 + 101.3 * S.logoScale + 44;
@@ -222,11 +435,14 @@ function paintStartupCaption(ctx, S, W, H, cap, backdropAlpha = 1) {
   const pillBacking = clamp01(1 - backdropAlpha);
   if (pillBacking > 0.01) {
     ctx.save();
-    ctx.font = '600 13.5px "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
-    const w1 = ctx.measureText(cap.line1 || '').width;
-    ctx.font = '400 12px "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
-    const w2 = ctx.measureText(cap.line2 || '').width;
-    const pw = Math.min(340, Math.max(186, Math.ceil(Math.max(w1, w2)) + 34));
+    let pw = Number.isFinite(pillWidthOverride) ? pillWidthOverride : null;
+    if (pw == null) {
+      ctx.font = '600 13.5px "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
+      const w1 = ctx.measureText(cap.line1 || '').width;
+      ctx.font = '400 12px "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
+      const w2 = ctx.measureText(cap.line2 || '').width;
+      pw = Math.min(STARTUP_CAPTION_PILL.maxWidth, Math.max(STARTUP_CAPTION_PILL.minWidth, Math.ceil(Math.max(w1, w2)) + STARTUP_CAPTION_PILL.padX));
+    }
     const ph = 48;
     const px = W / 2 - pw / 2;
     const py = y - 16;
@@ -405,6 +621,17 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
   let viewScale = 1;
   let dpr = 1;
   let pixelRatio = 1;
+  // demo/kit.js 的 setPixelRatio 内部做 Math.max(1, pr)；当 pixelRatio < 1（如 960×600@1x 为 0.75）时，
+  // 由上下文适配器补乘 sub-unit 比例，保证所有尺寸/DPR 下阴影相对环径比例一致且 pixelRatio === 1 时零影响。
+  let shadowSubScale = 1;
+  installShadowScaleAdapter(ctx, () => shadowSubScale);
+  installShadowScaleAdapter(lctx, () => shadowSubScale);
+
+  function syncShadowPixelRatio() {
+    setPixelRatio(pixelRatio);
+    shadowSubScale = pixelRatio < 1 ? pixelRatio : 1;
+  }
+
   let forceScale = null;
   let forceDpr = null;
   let fullViewportMode = Boolean(viewport);
@@ -422,12 +649,71 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
   let headerLeftDx = 0;
   let headerRightDx = 0;
   let headerTopDy = 0;
-  let lastIsTauriHome = false;
+  let lastIsTauriDesktop = false;
   // 在固定表面只栅格化一次渐变，避免淡入首帧与全不透明首帧重新走不同的 GPU 路径。
   const ceramic = document.createElement('canvas');
   ceramic.width = 0;
   let ceramicKey = '';
   let lastBackdropAlpha = 1;
+  let captionPillW = null;
+  let captionPillTargetW = null;
+  let captionPillLastAge = null;
+
+  function resetCaptionPillState() {
+    captionPillW = null;
+    captionPillTargetW = null;
+    captionPillLastAge = null;
+  }
+
+  function resolveStartupCaptionPillWidth(cap, startupAge) {
+    ctx.save();
+    ctx.font = '600 13.5px "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
+    const w1 = ctx.measureText(cap.line1 || '').width;
+    ctx.font = '400 12px "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif';
+    const w2 = ctx.measureText(cap.line2 || '').width;
+    ctx.restore();
+
+    const P = STARTUP_CAPTION_PILL;
+    const targetW = Math.min(P.maxWidth, Math.max(P.minWidth, Math.ceil(Math.max(w1, w2)) + P.padX));
+    captionPillTargetW = targetW;
+
+    const age = Number.isFinite(startupAge) ? startupAge : null;
+    if (captionPillW == null) {
+      captionPillW = targetW;
+      captionPillLastAge = age;
+      return captionPillW;
+    }
+
+    let dt = 0;
+    if (age != null) {
+      if (captionPillLastAge == null) {
+        dt = 0;
+      } else if (age < captionPillLastAge - 1e-6) {
+        // 自动补扫新一轮重置了 age：保留上一帧胶囊宽并按新 age 连续平滑过渡，杜绝单帧跳宽
+        dt = Math.min(0.05, Math.max(0, age));
+      } else {
+        dt = Math.min(0.1, Math.max(0, age - captionPillLastAge));
+      }
+      captionPillLastAge = age;
+    }
+
+    if (dt > 1e-6) {
+      const diff = targetW - captionPillW;
+      if (Math.abs(diff) <= P.snapEpsPx) {
+        captionPillW = targetW;
+      } else {
+        const expStep = diff * (1 - Math.exp(-dt / P.smoothTauSec));
+        const maxStep = P.maxSpeedPxPerSec * dt;
+        const step = Math.abs(expStep) > maxStep ? Math.sign(expStep) * maxStep : expStep;
+        captionPillW += step;
+        if (Math.abs(targetW - captionPillW) <= P.snapEpsPx) {
+          captionPillW = targetW;
+        }
+      }
+    }
+
+    return captionPillW;
+  }
 
   function resize({
     lockScale = false,
@@ -444,6 +730,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
       const vh = Math.max(1, window.innerHeight || LOGICAL_H);
       viewScale = forceScale != null ? forceScale : Math.min(vw / LOGICAL_W, vh / LOGICAL_H);
       pixelRatio = viewScale * dpr;
+      syncShadowPixelRatio();
       vpW = LOGICAL_W * viewScale;
       vpH = LOGICAL_H * viewScale;
       canvasW = vpW;
@@ -458,7 +745,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
       headerLeftDx = 0;
       headerRightDx = 0;
       headerTopDy = 0;
-      lastIsTauriHome = false;
+      lastIsTauriDesktop = false;
 
       const bw = Math.max(1, Math.round(LOGICAL_W * pixelRatio));
       const bh = Math.max(1, Math.round(LOGICAL_H * pixelRatio));
@@ -493,23 +780,24 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
     vpW = Math.max(1, Math.round(rect.width || window.innerWidth || HOME_WINDOW_W));
     vpH = Math.max(1, Math.round(rect.height || window.innerHeight || HOME_WINDOW_H));
 
-    const isTauriHome =
+    // Tauri 桌面端在 splash / morph / home 全阶段统一计算标题栏避让高度 headerTopY，
+    // 确保 720×450 等小窗退出 morph 进入 home 时 stageY 与 viewScale 严格连续（ΔstageY=0, ΔviewScale=0）。
+    const isTauriDesktop =
       typeof document !== 'undefined' &&
       document.body &&
-      document.body.dataset.tauri === '1' &&
-      document.body.dataset.startupStage === 'home';
-    lastIsTauriHome = isTauriHome;
+      document.body.dataset.tauri === '1';
+    lastIsTauriDesktop = isTauriDesktop;
 
-    // 顶部最高视觉元素：品牌 Logo 顶边 y≈38（左置顶栏）或原导航顶边 y≈37；Tauri 首页模式确保避让顶部 26px 无边框标题栏（>=27px）
+    // 顶部最高视觉元素：品牌 Logo 顶边 y≈38（左置顶栏）或原导航顶边 y≈37；Tauri 桌面模式确保避让顶部 26px 无边框标题栏（>=27px）
     const topChromeLogicalY = topbarLeft ? 38 : 37;
     const rawScale = Math.min(vpW / LOGICAL_W, vpH / LOGICAL_H);
     headerTopY = 0;
-    if (isTauriHome && topChromeLogicalY * rawScale < 27) {
+    if (isTauriDesktop && topChromeLogicalY * rawScale < 27) {
       headerTopY = Math.ceil(27 - topChromeLogicalY * rawScale);
     }
     const availH = Math.max(1, vpH - headerTopY);
     viewScale = Math.min(vpW / LOGICAL_W, availH / LOGICAL_H);
-    if (isTauriHome && headerTopY + topChromeLogicalY * viewScale < 27) {
+    if (isTauriDesktop && headerTopY + topChromeLogicalY * viewScale < 27) {
       headerTopY = Math.ceil(27 - topChromeLogicalY * viewScale);
       viewScale = Math.min(vpW / LOGICAL_W, Math.max(1, vpH - headerTopY) / LOGICAL_H);
     }
@@ -526,6 +814,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
     canvasStageY = stageY;
 
     pixelRatio = viewScale * dpr;
+    syncShadowPixelRatio();
     const bw = Math.max(1, Math.round(canvasW * dpr));
     const bh = Math.max(1, Math.round(canvasH * dpr));
     if (canvas.width !== bw || canvas.height !== bh) {
@@ -554,18 +843,17 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
     }
   }
 
-  // 每帧绘制前零回流同步视口尺寸/DPR/首页态：在 Win32 连续拖拽拉伸时杜绝 rAF 抢先于 ResizeObserver 绘制旧尺寸拉伸帧。
+  // 每帧绘制前零回流同步视口尺寸/DPR/桌面态：在 Win32 连续拖拽拉伸时杜绝 rAF 抢先于 ResizeObserver 绘制旧尺寸拉伸帧。
   function syncViewportSizeIfNeeded() {
     if (!fullViewportMode || !viewport || forceScale != null) return false;
     const nextW = Math.max(1, Math.round(window.innerWidth || viewport.clientWidth || HOME_WINDOW_W));
     const nextH = Math.max(1, Math.round(window.innerHeight || viewport.clientHeight || HOME_WINDOW_H));
     const nextDpr = forceDpr != null ? forceDpr : Math.max(1, window.devicePixelRatio || 1);
-    const nextTauriHome =
+    const nextTauriDesktop =
       typeof document !== 'undefined' &&
       document.body &&
-      document.body.dataset.tauri === '1' &&
-      document.body.dataset.startupStage === 'home';
-    if (nextW === vpW && nextH === vpH && nextDpr === dpr && nextTauriHome === lastIsTauriHome) {
+      document.body.dataset.tauri === '1';
+    if (nextW === vpW && nextH === vpH && nextDpr === dpr && nextTauriDesktop === lastIsTauriDesktop) {
       return false;
     }
     resize();
@@ -810,6 +1098,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
 
     const t0 = initialHold + sweepDuration;
     const startup = frameValues.startup;
+    syncShadowPixelRatio();
 
     ctx.save();
     LOGO_COLORS.bladeOrange = accent;
@@ -834,12 +1123,35 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
         captionAlpha: startup.caption ? startup.caption.alpha : 0,
         captionDone: startup.caption ? startup.caption.doneMix : 0,
       };
+      paintStartupWaitBreath(ctx, LOGICAL_W / 2, LOGICAL_H / 2, frame, logoScale, accent, startup.waitBreath);
+      if (startup.rebuildFade && startup.rebuildFade.alpha > 0.003 && startup.rebuildFade.frame) {
+        paintStartupRebuildFade(
+          ctx,
+          LOGICAL_W / 2,
+          LOGICAL_H / 2,
+          startup.rebuildFade.frame,
+          logoScale,
+          startup.rebuildFade.alpha,
+        );
+      }
       paintLogoSplash(ctx, LOGICAL_W / 2, LOGICAL_H / 2, frame, logoScale, 1);
+      const pillW =
+        frameValues.splashCaption !== false && startup.caption
+          ? resolveStartupCaptionPillWidth(startup.caption, startup.age)
+          : null;
       if (frameValues.splashCaption !== false && startup.caption) {
-        paintStartupCaption(ctx, S, LOGICAL_W, LOGICAL_H, startup.caption, backdropAlpha);
+        paintStartupCaption(ctx, S, LOGICAL_W, LOGICAL_H, startup.caption, backdropAlpha, pillW);
       }
       ctx.restore();
-      return { L, S, frame, t0, backdropAlpha };
+      return {
+        L,
+        S,
+        frame,
+        t0,
+        backdropAlpha,
+        captionPillWidth: captionPillW,
+        captionPillTargetWidth: captionPillTargetW,
+      };
     }
 
     // ---- Tauri 启动 morph 交接阶段：固定画布内背景透明→暖白同步淡入，Logo 原位放大成环
@@ -848,26 +1160,146 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
       clearAndPaintBackdrop(backdrop, backdropAlpha);
       const morphTime = Math.max(t0, startup.morphTime ?? time);
       const frame = computeSplashFrame(morphTime, { initialHold, sweepDuration, sweepGamma });
-      const logoFrame = startup.exitFrame || frame;
+      let logoFrame = startup.exitFrame || frame;
       const S = computeState(morphTime, t0, L, frameValues);
       if (viewHook) viewHook(S, L);
+      if (startup.exitIsPartial && startup.exitFrame) {
+        // Partial morph 顶层 exitFrame 与底环拨片严格逐帧同角，杜绝双拨片分裂；
+        // 有真实完成环时同步经约 0.25s 平滑补齐未满弧段（保留原 percent，不伪造 100%）。
+        const liveBladeMid =
+          S.specC?.blade && Number.isFinite(S.specC.blade.ang)
+            ? S.specC.blade.ang
+            : Number.isFinite(S.bladeAng)
+              ? S.bladeAng
+              : (startup.exitFrame.bladeAnglesDeg[0] + startup.exitFrame.bladeAnglesDeg[1]) * 0.5;
+        const bladeHalf = (LOGO_GEOMETRY.bladeEndDeg - LOGO_GEOMETRY.bladeStartDeg) * 0.5;
+        const morphElapsed = Math.max(0, morphTime - t0);
+        const fillU = smoothstep(seg(morphElapsed, 0, STARTUP_PARTIAL_MORPH.arcFillDurSec));
+        const hasCompletedRing = Boolean(S.specC && Array.isArray(S.specC.arcs) && S.specC.arcs.length > 0);
+        const syncedFront = hasCompletedRing
+          ? lerp(startup.exitFrame.revealFrontDeg, ARC_TOP_LEFT.endOutDeg, fillU)
+          : startup.exitFrame.revealFrontDeg;
+        const syncedProgress = hasCompletedRing
+          ? lerp(startup.exitFrame.progress, 1, fillU)
+          : startup.exitFrame.progress;
+        logoFrame = {
+          ...startup.exitFrame,
+          progress: syncedProgress,
+          revealFrontDeg: syncedFront,
+          bladeAnglesDeg: [liveBladeMid - bladeHalf, liveBladeMid + bladeHalf],
+        };
+      }
       // The small secondary disk used to be outside the native window during the fade.
-      // Keep it with the navigation until the background has settled.
-      const chromeAlpha = E.outCubic(seg(startup.open ?? 0, 0.68, 0.96));
+      // Keep it with the navigation until the background has settled, converging at 0.98s with grow/holeM/partM.
+      const chromeAlpha = E.outCubic(
+        seg(startup.open ?? 0, STARTUP_CHROME_FADE.startOpen, STARTUP_CHROME_FADE.endOpen),
+      );
       S.pipA *= chromeAlpha;
       for (const arc of S.specD.arcs) arc.alpha = (arc.alpha ?? 1) * chromeAlpha;
       if (S.specD.blade) S.specD.blade.alpha *= chromeAlpha;
       if (S.specD.disc) S.specD.disc.alpha *= chromeAlpha;
 
+      const pinHeader = fullViewportMode && (headerLeftDx !== 0 || headerRightDx !== 0 || headerTopDy !== 0);
+      const paintMorphOverview = (targetCtx) => {
+        const partM = clamp01(S.partM || 0);
+        const origArcs = S.specC && Array.isArray(S.specC.arcs) ? S.specC.arcs : [];
+        const hasRealRing = origArcs.length > 0;
+        const baseLogoScale = S.logoScale || logoScale || 1.25;
+        const curLogoScale = S.rOut / LOGO_GEOMETRY.ringOuter;
+        const seamClose = smoothstep(clamp01(Math.cbrt(partM / STARTUP_MORPH_SEAM.closePartMEnd)));
+        const allowSeamCutout = hasRealRing && !startup.exitIsPartial && seamClose < 0.999;
+        const slitHalf = allowSeamCutout ? LOGO_GEOMETRY.slitHalfPx * baseLogoScale * (1 - seamClose) : 0;
+        const wedgeOffset = allowSeamCutout ? LOGO_GEOMETRY.wedgeGapPx * curLogoScale * (1 - seamClose) : 0;
+        const needClip = slitHalf > 0.05 || wedgeOffset > STARTUP_MORPH_SEAM.bladeEdgeClearancePx + 0.05;
+
+        const useUnifiedRing = origArcs.length > 1 && partM <= STARTUP_MORPH_SEAM.unifiedPartMEps;
+        const useAaBacking =
+          !useUnifiedRing && origArcs.length > 1 && partM < STARTUP_MORPH_SEAM.aaBackingPartMEnd;
+
+        let minA0 = Infinity;
+        let maxA1 = -Infinity;
+        if (useUnifiedRing || useAaBacking) {
+          for (const a of origArcs) {
+            if (a.a0 < minA0) minA0 = a.a0;
+            if (a.a1 > maxA1) maxA1 = a.a1;
+          }
+        }
+
+        targetCtx.save();
+        if (needClip && S.poseC) {
+          const cx = S.poseC.cx;
+          const cy = S.poseC.cy;
+          const rMaxCut = S.rOut + 1.0;
+          targetCtx.beginPath();
+          targetCtx.rect(-LOGICAL_W, -LOGICAL_H, LOGICAL_W * 3, LOGICAL_H * 3);
+          if (slitHalf > 0.05) {
+            const rMinSlit = Math.max(
+              S.discR + 1.5,
+              Math.sqrt(Math.max(0, S.rIn * S.rIn - slitHalf * slitHalf)) - 2.0,
+            );
+            addAlignedStripSubpath(targetCtx, cx, cy, LOGO_GEOMETRY.slitAngleDeg, rMinSlit, rMaxCut, -slitHalf, slitHalf, false);
+          }
+          const clearance = STARTUP_MORPH_SEAM.bladeEdgeClearancePx;
+          if (wedgeOffset > clearance + 0.05) {
+            const rMinWedge = Math.max(
+              S.discR + 1.5,
+              Math.sqrt(Math.max(0, S.rIn * S.rIn - wedgeOffset * wedgeOffset)) - 2.0,
+            );
+            addAlignedStripSubpath(targetCtx, cx, cy, LOGO_GEOMETRY.bladeEndDeg, rMinWedge, rMaxCut, clearance, wedgeOffset, false);
+            addAlignedStripSubpath(targetCtx, cx, cy, LOGO_GEOMETRY.bladeStartDeg, rMinWedge, rMaxCut, clearance, wedgeOffset, true);
+          }
+          targetCtx.clip('evenodd');
+        }
+
+        if (useUnifiedRing) {
+          if (minA0 + 0.1 < maxA1) {
+            const unifiedArc = {
+              ...origArcs[0],
+              a0: minA0,
+              a1: maxA1,
+              r0: S.rIn,
+              r1: S.rOut,
+              color: LOGO_COLORS.ringBlack,
+              rc: 0,
+              alpha: 1,
+              hover: 0,
+              val: '',
+              valA: 0,
+            };
+            S.specC.arcs = [unifiedArc];
+          } else {
+            S.specC.arcs = [];
+          }
+          try {
+            paintOverview(targetCtx, L, S);
+          } finally {
+            S.specC.arcs = origArcs;
+          }
+        } else {
+          if (useAaBacking && minA0 + 0.4 < maxA1) {
+            const backingAlpha = 1 - smoothstep(partM / STARTUP_MORPH_SEAM.aaBackingPartMEnd);
+            if (backingAlpha > 0.003 && S.rOut - S.rIn > 1.2) {
+              const P = makeProjector(S.poseC);
+              targetCtx.save();
+              targetCtx.globalAlpha *= backingAlpha;
+              fillSector(targetCtx, P, minA0 + 0.2, maxA1 - 0.2, S.rIn + 0.5, S.rOut - 0.5, 0, LOGO_COLORS.ringBlack, 0);
+              targetCtx.restore();
+            }
+          }
+          paintOverview(targetCtx, L, S);
+        }
+        targetCtx.restore();
+      };
+
       if (S.ovA > 0.003) {
         const sh = S.ovShift;
         if (S.ovA > 0.999 && sh.dx === 0 && sh.dy === 0 && sh.s === 1) {
-          withOverviewPaintAdapters(ctx, S, suppressNativeConfigText, () => paintOverview(ctx, L, S), false);
+          withOverviewPaintAdapters(ctx, S, suppressNativeConfigText, () => paintMorphOverview(ctx), pinHeader);
         } else if (fullViewportMode) {
           lctx.setTransform(1, 0, 0, 1, 0, 0);
           lctx.clearRect(0, 0, layer.width, layer.height);
           lctx.setTransform(pixelRatio, 0, 0, pixelRatio, canvasStageX * dpr, canvasStageY * dpr);
-          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintOverview(lctx, L, S), false);
+          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintMorphOverview(lctx), pinHeader);
           ctx.save();
           ctx.globalAlpha = S.ovA;
           ctx.translate(LOGICAL_W / 2 + sh.dx, LOGICAL_H / 2 + sh.dy);
@@ -878,7 +1310,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
         } else {
           lctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
           lctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
-          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintOverview(lctx, L, S), false);
+          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintMorphOverview(lctx), false);
           ctx.save();
           ctx.globalAlpha = S.ovA;
           ctx.translate(LOGICAL_W / 2 + sh.dx, LOGICAL_H / 2 + sh.dy);
@@ -894,26 +1326,65 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
       if (chromeAlpha > 0.003) {
         ctx.save();
         ctx.globalAlpha *= chromeAlpha;
-        paintBrand(ctx, S);
-        paintNav(ctx, L, S);
-        paintSettingsButton(ctx, L, S);
+        if (pinHeader) {
+          ctx.save();
+          ctx.translate(headerLeftDx, headerTopDy);
+          paintBrand(ctx, S);
+          if (topbarLeft) {
+            paintNav(ctx, L, S);
+            paintSettingsButton(ctx, L, S);
+          }
+          ctx.restore();
+          if (!topbarLeft) {
+            ctx.save();
+            ctx.translate(headerRightDx, headerTopDy);
+            paintNav(ctx, L, S);
+            ctx.restore();
+          }
+        } else {
+          paintBrand(ctx, S);
+          paintNav(ctx, L, S);
+          paintSettingsButton(ctx, L, S);
+        }
         ctx.restore();
       }
-      paintVoice(ctx, S);
+      if (pinHeader && headerTopDy !== 0) {
+        ctx.save();
+        ctx.translate(0, headerTopDy);
+        paintVoice(ctx, S);
+        if (S.drillOverlay) paintDrillTitle(ctx, S);
+        ctx.restore();
+      } else {
+        paintVoice(ctx, S);
+        if (S.drillOverlay) paintDrillTitle(ctx, S);
+      }
       paintSpirit(ctx, S);
       paintBubbles(ctx, L, S);
       paintCursor(ctx, S);
       if (S.logoAlpha > 0.003) {
         paintLogoSplash(ctx, S.poseC.cx, S.poseC.cy, logoFrame, S.rOut / 84, S.logoAlpha);
       }
+      const pillW =
+        frameValues.splashCaption !== false && startup.caption
+          ? resolveStartupCaptionPillWidth(startup.caption, startup.age)
+          : null;
       if (frameValues.splashCaption !== false && startup.caption) {
-        paintStartupCaption(ctx, S, LOGICAL_W, LOGICAL_H, startup.caption, backdropAlpha);
+        paintStartupCaption(ctx, S, LOGICAL_W, LOGICAL_H, startup.caption, backdropAlpha, pillW);
       }
       ctx.restore();
-      return { L, S, frame: logoFrame, t0, backdropAlpha };
+      return {
+        L,
+        S,
+        frame: logoFrame,
+        t0,
+        backdropAlpha,
+        captionPillWidth: captionPillW,
+        captionPillTargetWidth: captionPillTargetW,
+      };
     }
 
     // ---- 普通浏览器降级 replay / hold / interactive 与 Tauri 首页稳态
+    resetCaptionPillState();
     clearAndPaintBackdrop(backdrop, 1);
     const frame = computeSplashFrame(time, { initialHold, sweepDuration, sweepGamma });
     const S = computeState(time, t0, L, frameValues);
@@ -928,14 +1399,19 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
     const pinHeader = fullViewportMode && (headerLeftDx !== 0 || headerRightDx !== 0 || headerTopDy !== 0);
     if (time >= t0) {
       if (S.ovA > 0.003) {
+        const paintSteadyOverview = (targetCtx) => {
+          paintOverview(targetCtx, L, S);
+          if (S.publishMarkers) paintPublishMarkers(targetCtx, S);
+          if (S.drillOverlay) paintDrillOverlay(targetCtx, L, S);
+        };
         const sh = S.ovShift;
         if (S.ovA > 0.999 && sh.dx === 0 && sh.dy === 0 && sh.s === 1) {
-          withOverviewPaintAdapters(ctx, S, suppressNativeConfigText, () => paintOverview(ctx, L, S), pinHeader);
+          withOverviewPaintAdapters(ctx, S, suppressNativeConfigText, () => paintSteadyOverview(ctx), pinHeader);
         } else if (fullViewportMode) {
           lctx.setTransform(1, 0, 0, 1, 0, 0);
           lctx.clearRect(0, 0, layer.width, layer.height);
           lctx.setTransform(pixelRatio, 0, 0, pixelRatio, canvasStageX * dpr, canvasStageY * dpr);
-          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintOverview(lctx, L, S), pinHeader);
+          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintSteadyOverview(lctx), pinHeader);
           ctx.save();
           ctx.globalAlpha = S.ovA;
           ctx.translate(LOGICAL_W / 2 + sh.dx, LOGICAL_H / 2 + sh.dy);
@@ -946,7 +1422,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
         } else {
           lctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
           lctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
-          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintOverview(lctx, L, S), false);
+          withOverviewPaintAdapters(lctx, S, suppressNativeConfigText, () => paintSteadyOverview(lctx), false);
           ctx.save();
           ctx.globalAlpha = S.ovA;
           ctx.translate(LOGICAL_W / 2 + sh.dx, LOGICAL_H / 2 + sh.dy);
@@ -978,9 +1454,11 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
         ctx.save();
         ctx.translate(0, headerTopDy);
         paintVoice(ctx, S);
+        if (S.drillOverlay) paintDrillTitle(ctx, S);
         ctx.restore();
       } else {
         paintVoice(ctx, S);
+        if (S.drillOverlay) paintDrillTitle(ctx, S);
       }
       if (!topbarLeft) {
         if (pinHeader) {
@@ -1048,6 +1526,7 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
       headerTopDy,
       viewScale,
       dpr,
+      pixelRatio,
       backdropAlpha: lastBackdropAlpha,
     };
   }

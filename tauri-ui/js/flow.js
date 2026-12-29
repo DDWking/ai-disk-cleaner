@@ -8,8 +8,8 @@
 import { AI_KEY_LEN, DISK, TL } from './demo/data.js';
 import { CX, PIP, RING, SEAM, TOPBAR_LEFT_PIP } from './demo/layout.js';
 import { BLADE_REST, SRC_END } from './demo/state.js';
-import { D2R, clamp01, lerp, mix, seg, smoothstep } from './demo/kit.js';
-import { ARC_BOTTOM_RIGHT, ARC_TOP_LEFT, computeSplashFrame, LOGO_GEOMETRY } from './demo/logoSplash.js';
+import { D2R, E, clamp01, lerp, mix, seg, smoothstep } from './demo/kit.js';
+import { ARC_BOTTOM_RIGHT, ARC_TOP_LEFT, LOGO_GEOMETRY } from './demo/logoSplash.js';
 import {
   normalizeScanCancelled,
   normalizeScanComplete,
@@ -27,14 +27,32 @@ import {
 } from './hover.js';
 import { getProviderPreset, normalizeProviderId, resolveEffectiveBaseUrl } from './aiConfigStore.js';
 
-// The demo camera lowers the ring by 8 and overshoots the final radius. The desktop
-// scene keeps the scan, ring, pointer targets and bubble anchors on the same axis.
+// The desktop scene keeps the scan, ring, pointer targets and bubble anchors on the same
+// CY axis while preserving the Demo wake outBack elastic expansion rhythm.
 const CY = 400;
 export const DESKTOP_CY = CY;
 
+// 启动 morph 舒展曲线（与 js/demo/state.js wake 曲线 0.06..0.98 outBack(1.4) 严格对齐；
+// 环心三行读数待白盘撑开至 ≥55.8px（0.35s）后 0.14s outCubic 淡入，杜绝白盘尚小时文字压边溢出）
+export const STARTUP_MORPH_CURVE = Object.freeze({
+  growStart: 0.06,
+  growEnd: 0.98,
+  growBackS: 1.4,
+  centerInStart: 0.35,
+  centerInEnd: 0.49,
+});
+
+// 首页落定淡入微弹包络（拍板 A：morph 全程零气泡，进入 home 首帧起 0.22s outCubic 淡入 + 轻弹）
+export const STARTUP_HOME_SETTLE = Object.freeze({
+  durationSec: 0.22,
+  popStart: 0.92,
+  popBackS: 1.1,
+});
+
 function alignStartupRing(S) {
-  const progress = seg(S.t - S.t0, 0, 1);
-  S.grow = (1 - Math.cos(Math.PI * progress)) / 2;
+  const elapsed = S.t - S.t0;
+  const u = E.inOutSine(seg(elapsed, STARTUP_MORPH_CURVE.growStart, STARTUP_MORPH_CURVE.growEnd));
+  S.grow = E.outBack(u, STARTUP_MORPH_CURVE.growBackS);
   S.rOut = lerp(LOGO_GEOMETRY.ringOuter * DEMO_DEFAULT_VALUES.logoScale, RING.out, S.grow);
   const logoScale = S.rOut / LOGO_GEOMETRY.ringOuter;
   S.rIn = lerp(31.6 * logoScale, RING.in, S.holeM);
@@ -653,6 +671,7 @@ export function createRealScanController() {
     cacheByRoot: new Map(), // Map<normRoot, { root, normRoot, volumeIdentity, cacheKey, record, evidence, settledKind }>
     bladeAng: BLADE_REST,
     aiHandoffClamp: null,
+    bladeOwnedByAi: false,
     visualFillDeg: 0,
     bubbleSmooth: null,
     clock: 0,
@@ -798,6 +817,7 @@ export function createRealScanController() {
     scan.visualFillDeg = 360;
     scan.bladeAng = BLADE_REST;
     scan.aiHandoffClamp = null;
+    scan.bladeOwnedByAi = false;
     scan.bubbleSmooth = null;
     return true;
   }
@@ -934,6 +954,7 @@ export function createRealScanController() {
     scan.tailProgress = 0;
     scan.visualFillDeg = scan.complete ? 360 : 0;
     scan.aiHandoffClamp = null;
+    scan.bladeOwnedByAi = false;
     scan.bubbleSmooth = null;
   }
 
@@ -1386,7 +1407,7 @@ export function createRealScanController() {
       const frontTarget = SEAM + scan.visualFillDeg;
       const unwrapped = frontTarget + 360 * Math.round((scan.bladeAng - frontTarget) / 360);
       scan.bladeAng += (unwrapped - scan.bladeAng) * (1 - Math.exp(-8 * d));
-    } else if (scan.status === 'stopped' || scan.status === 'error') {
+    } else if (scan.status === 'stopped' || scan.status === 'error' || scan.bladeOwnedByAi) {
       return;
     } else {
       const clamp = scan.aiHandoffClamp;
@@ -1411,7 +1432,7 @@ export function createRealScanController() {
   }
 
   /** 将真实扫描数据与视觉语言注入到 demo 计算好的帧状态 S 中（不改 demo 绘制函数数值逻辑）。 */
-  function applyOverridesBase(S, L, { bridgeState, mouse, flowStage, chromeOffset = null, modelBadge = null }) {
+  function applyOverridesBase(S, L, { bridgeState, mouse, flowStage, startup = null, chromeOffset = null, modelBadge = null, homeSettleAge = null }) {
     if (!scan.active || S.t < S.t0) return S;
 
     if (flowStage === 'morph') alignStartupRing(S);
@@ -2008,7 +2029,12 @@ export function createRealScanController() {
       const recVisited = Math.max(0, Number(rec.visited ?? 0) || 0);
       const isIncomplete = Boolean(rec.incomplete || recSkipped > 0);
       if (isIncomplete && S.rescan) {
-        S.rescan.a = S.ovA;
+        // 启动 morph 透明交接期与导航/小圆环同窗淡入（open ∈ [0.68, 0.96]），避免透明底上悬出警告文字
+        const warnChromeAlpha =
+          flowStage === 'morph' && startup
+            ? E.outCubic(seg(startup.open ?? 0, STARTUP_CHROME_FADE.startOpen, STARTUP_CHROME_FADE.endOpen))
+            : 1;
+        S.rescan.a = S.ovA * warnChromeAlpha;
         S.rescan.line1 = {
           s:
             recSkipped > 0
@@ -2197,6 +2223,20 @@ export function createRealScanController() {
         };
       }
 
+      // 首页落定淡入微弹（拍板 A）：仅在 finishStartupToHome 后的 0.22s 内作用于 scanComplete / evidenceFailed，
+      // morph 期间仍由 applyOverrides 强制置 null，绝不提前出现；partial morph（证据失败）同样适用。
+      if (
+        flowStage === 'home' &&
+        homeSettleAge != null &&
+        homeSettleAge < STARTUP_HOME_SETTLE.durationSec &&
+        S.aiBubble &&
+        (S.aiBubble.kind === 'scanComplete' || S.aiBubble.kind === 'evidenceFailed')
+      ) {
+        const u = clamp01(homeSettleAge / STARTUP_HOME_SETTLE.durationSec);
+        S.aiBubble.alpha *= E.outCubic(u);
+        S.aiBubble.pop *= lerp(STARTUP_HOME_SETTLE.popStart, 1, E.outBack(u, STARTUP_HOME_SETTLE.popBackS));
+      }
+
       // 净化 AI 本地桩气泡里的 762 示例数，确保完成态全程不出现 762 常数
       if (S.aiBubble && Array.isArray(S.aiBubble.lines)) {
         const realSummary = `${fmt.num} ${fmt.unit}`;
@@ -2260,20 +2300,32 @@ export function createRealScanController() {
 
     const morphElapsed = Math.max(0, S.t - S.t0);
     const partM = S.partM;
+    const isPartialExit = Boolean(opts.startup.exitIsPartial);
+    const partialArcFillU = isPartialExit
+      ? smoothstep(seg(morphElapsed, 0, STARTUP_PARTIAL_MORPH.arcFillDurSec))
+      : 1;
+    const partialSrcEnd = isPartialExit
+      ? lerp(
+          Math.max(SEAM, Math.min(SRC_END, opts.startup.exitFrame?.revealFrontDeg ?? SEAM)),
+          SRC_END,
+          partialArcFillU,
+        )
+      : SRC_END;
 
     // 同几何扇区过渡（对齐 demo computeState 的 SRC 起点与 partM 曲线）：
-    // partM=0 为 Logo 满圈黑环区间 [SEAM, SRC_END] 的连续不透明黑色切片，随 partM 平滑过渡为真实扇区跨度与颜色（alpha 恒为 1），
-    // partM=1 时 a0/a1/color 与首页 buildRealArcs(partM=1) 完全一致。
-    const morphRealArcs = (categories, totalBytes) => {
+    // partM=0 为 Logo 满圈黑环区间 [SEAM, SRC_END] 的连续不透明黑色切片（partial 退出时经约 0.25s 从未满角平滑补齐到 SRC_END），
+    // 随 partM 平滑过渡为真实扇区跨度与颜色（alpha 恒为 1），partM=1 时 a0/a1/color 与首页 buildRealArcs(partM=1) 完全一致。
+    const morphRealArcs = (categories, totalBytes, srcEndOverride = SRC_END) => {
       const nonZero = (categories || []).filter((c) => c.bytes > 0);
       let cum = 0;
       let aReal = SEAM;
       const arcs = out.specC.arcs || [];
+      const collapsed = partM <= 1e-4 && srcEndOverride <= SEAM + 0.15;
       for (let i = 0; i < nonZero.length; i++) {
         const cat = nonZero[i];
         const frac = totalBytes > 0 ? cat.bytes / totalBytes : 0;
-        const srcA0 = SEAM + (SRC_END - SEAM) * cum;
-        const srcA1 = SEAM + (SRC_END - SEAM) * (cum + frac);
+        const srcA0 = SEAM + (srcEndOverride - SEAM) * cum;
+        const srcA1 = SEAM + (srcEndOverride - SEAM) * (cum + frac);
         const rawSpan = frac * 360;
         const targetA0 = aReal;
         const targetA1 = aReal + rawSpan;
@@ -2282,34 +2334,52 @@ export function createRealScanController() {
         const effGap = Math.min(0.9 * partM, rawSpan * 0.25);
         const arc = arcs[i];
         if (!arc) continue;
-        arc.a0 = lerp(srcA0, targetA0, partM) + effGap / 2;
-        arc.a1 = Math.max(arc.a0 + 0.25, lerp(srcA1, targetA1, partM) - effGap / 2);
+        if (collapsed) {
+          arc.a0 = SEAM;
+          arc.a1 = SEAM;
+        } else {
+          arc.a0 = lerp(srcA0, targetA0, partM) + effGap / 2;
+          arc.a1 = Math.max(arc.a0 + 0.25, lerp(srcA1, targetA1, partM) - effGap / 2);
+        }
       }
     };
 
     if (out.specC && out.specC.track) out.specC.track.alpha *= partM;
 
     if (scan.status === 'complete' && scan.complete) {
-      morphRealArcs(scan.complete.categories, scan.complete.totalBytes);
-      // 正常完成保持 demo BLADE_REST；证据失败/超时中途退出时平滑插值回 BLADE_REST 避免拨片跳角
-      if (opts.startup.exitIsPartial && Number.isFinite(opts.startup.exitBladeMidDeg)) {
-        out.bladeAng = lerp(opts.startup.exitBladeMidDeg, BLADE_REST, smoothstep(seg(morphElapsed, 0, 0.5)));
+      morphRealArcs(scan.complete.categories, scan.complete.totalBytes, partialSrcEnd);
+      // 正常完成保持 demo BLADE_REST（若经历自动补扫跨圈则落在等价展开角）；
+      // 证据失败/超时中途退出时按展开角模 360° 选最近角平滑归位，避免逆向倒转与 morph→home 跳角。
+      if (isPartialExit && Number.isFinite(opts.startup.exitBladeMidDeg)) {
+        const fromAng = opts.startup.exitBladeMidDeg;
+        const targetAng = nearestRestAngle(fromAng, BLADE_REST);
+        const homeDur = partialBladeHomeDuration(targetAng - fromAng);
+        out.bladeAng = lerp(fromAng, targetAng, smoothstep(seg(morphElapsed, 0, homeDur)));
+        scan.bladeAng = out.bladeAng;
       } else {
-        out.bladeAng = BLADE_REST;
+        const roundBase = opts.startup.roundBaseDeg || 0;
+        const restAng = BLADE_REST + roundBase;
+        out.bladeAng = restAng;
+        if (roundBase > 0) scan.bladeAng = restAng;
       }
       if (out.specC?.blade) out.specC.blade.ang = out.bladeAng;
     } else if (scan.status === 'stopped' || scan.status === 'error') {
-      if (scan.complete) morphRealArcs(scan.complete.categories, scan.complete.totalBytes);
+      if (scan.complete) morphRealArcs(scan.complete.categories, scan.complete.totalBytes, partialSrcEnd);
       const fromAng = Number.isFinite(opts.startup.exitBladeMidDeg) ? opts.startup.exitBladeMidDeg : scan.bladeAng;
-      out.bladeAng = lerp(fromAng, scan.bladeAng, smoothstep(seg(morphElapsed, 0, 0.5)));
+      const targetAng = nearestRestAngle(fromAng, BLADE_REST);
+      const homeDur = partialBladeHomeDuration(targetAng - fromAng);
+      out.bladeAng = lerp(fromAng, targetAng, smoothstep(seg(morphElapsed, 0, homeDur)));
+      scan.bladeAng = out.bladeAng;
       if (out.specC?.blade) {
         out.specC.blade.ang = out.bladeAng;
-        out.specC.blade.glow *= 1 - smoothstep(seg(morphElapsed, 0, 0.5));
+        out.specC.blade.glow *= 1 - smoothstep(seg(morphElapsed, 0, homeDur));
       }
     }
 
-    // 环心真实读数：沿用 demo state.js #11 首段读数淡入曲线 seg(t, t0+0.23, t0+0.44) 与 dy 上浮
-    const aIn = seg(S.t, S.t0 + 0.23, S.t0 + 0.44);
+    // 环心真实读数：配合 Demo outBack 展开，待白盘撑开至 ≥55.8px（0.35s）后 0.14s outCubic 淡入上浮，零溢字
+    const aIn = E.outCubic(
+      seg(S.t, S.t0 + STARTUP_MORPH_CURVE.centerInStart, S.t0 + STARTUP_MORPH_CURVE.centerInEnd),
+    );
     out.center = (out.center || [])
       .map((s) => ({ ...s, alpha: aIn, dy: (1 - aIn) * 6 }))
       .filter((s) => s.alpha > 0.003);
@@ -2410,7 +2480,7 @@ export function createRealScanController() {
 }
 
 // 启动动画常量与单一进度数据源：
-// - LOGO 几何/曲线参数全部取 demo document.json / logoSplash.js 原值；
+// - LOGO 几何沿用 demo，真实扫描与补圈按角速度推进；
 // - 启动扫圈阶段唯一归一化进度变量 progress ∈ [0, 1]（由拨片首圈转角 headDeg 经 progressFromTurnDeg 严格映射）
 //   同时驱动黑环终点角 revealFrontDeg 与圆心百分比文本 percent，杜绝弧线与数字两套时间轴各算各的；
 // - 决策6（进度尾段）：总进度 = 容量段 0–90% + 整理证据段 90–100%。
@@ -2429,12 +2499,9 @@ export const STARTUP_MOTION = Object.freeze({
   t0: 0.16 + 2.0, // 2.16：demo 虚拟满圈时间 initialHold + sweepDuration
   logoScale: 1.25, // demo logoScale（启动幕 Logo 比例，外环半径 84*1.25 = 105）
   minAnimDuration: 1.0, // 动画段最短真实时长（秒），未满 1.0s 绝不 morph
-  fastAnimTarget: 1.15, // 快照/秒回目标动画段总时长（秒），落在要求的 1.0~1.3s 区间
-  fastAvgRateCap: 2.4, // 快速补完预算参考平均虚拟速率（虚拟秒/真实秒）
-  slowAvgRateRef: 1.2, // 扫描较久后完成时的参考平均虚拟速率（虚拟秒/真实秒）
-  minAnimCatchupBudget: 0.35, // 非秒回补完最短预算（秒）
-  maxAnimCatchupBudget: 2.0, // 补完预算上限（秒）= 一个名义 sweepDuration
-  minCatchupDuration: 0.10, // 补完曲线最短时长保护（秒）
+  fastAnimTarget: 1.45, // 用户选定预算 B：快照从启动到 morph 约 1.45s
+  maxOmegaDeg: 360, // 扫圈、容量补齐与 ready 共用上限（度/秒）
+  minCatchupDuration: 0.24, // 容量段补至 90% 的最短时长（秒）
   nominalRate: 1.0, // 无总量时名义虚拟时钟速率（1 虚拟秒 / 真实秒）
   maxTrackRate: 4.0, // 保留兼容字段
   trackTauVirtual: 0.2, // 保留兼容字段
@@ -2443,15 +2510,17 @@ export const STARTUP_MOTION = Object.freeze({
   evidenceCreepCap: 0.99, // 决策6：整理证据等待期渐近爬升上限（永不 >= 1.00，确保 100% 只在 ready 落定时出现）
   evidenceCreepTau: 3.2, // 90%→99% 指数限速爬升时间常数（秒）
   evidenceCreepMaxRatePerSec: 0.032, // 整理证据段最大爬升速率（总进度/秒，约 3.2%/s）
-  evidenceReadyCatchupMin: 0.14, // 同轮 ready 后 90–99%→100% 补满最短时长（秒）
-  evidenceReadyCatchupMax: 0.36, // 同轮 ready 后 90–99%→100% 补满最长时长（秒）
+  evidenceReadyCatchupMin: 0.30, // 小缺口 ≤15°；60fps 下即使不计 morph 首帧仍有 17 帧
+  evidenceReadyCatchupMax: 0.36, // 大缺口 ≥45°；更早到达的整圈补完另受限速和启动预算约束
   indeterminateSweepTau: 1.25, // 无分母扫描弧线渐近逼近 90% 的时间常数（秒）
   indeterminateSweepGamma: 1.35, // 无分母扫描弧线起步平滑指数（C¹ 零初速起步）
-  mftTrackTau: 0.08, // 确定性 MFT 弧线线性跟随时间常数（秒）
-  mftMaxOmegaDeg: 420, // 确定性 MFT 拨片最大角速度（度/秒），防止瞬间跳变
-  mftMinCloseOmegaDeg: 15, // 逼近目标比例末段最小收口角速度（度/秒），消除指数渐近尾巴确保精确落点
-  mftCatchupDegPerSec: 260, // 确定性 MFT 提前完成时的参考补完角速度（度/秒）
-  badgeCatchupFadeSec: 0.16, // 无总量切入 ready 补完时的短淡入包络（秒），避免单帧硬弹出
+  mftTrackTau: 0.10, // 从插值后的记录差距求目标角速度（秒）
+  mftLeadIn: 0.35, // 从 Demo 拨片静止角走到可显弧起角的时间（秒）
+  mftPacketMaxSpan: 0.20, // 每个已收到的记录增量最多分摊 200ms
+  mftMaxAccelDeg: 1800, // 度/秒²，60fps 每帧最多改变 30°/s
+  mftMinCloseOmegaDeg: 15, // 静止目标的低速收口，仍受制动距离限制
+  mftCatchupDegPerSec: 260, // 容量段提前完成时的参考平均角速度（度/秒）
+  mftBadgeFadeSec: 0.18, // 首次获得可用分母后淡入，避免迟到首包直接弹出徽章
   rateSmoothTau: 0.055, // 扫描期速率平滑时间常数（秒），速度连续无瞬跳
   orbitCruiseDegPerVt: 360 / 2.0, // 保留兼容字段
   orbitRampVirtual: 0.35, // 保留兼容字段
@@ -2459,8 +2528,142 @@ export const STARTUP_MOTION = Object.freeze({
   lapMinDuration: 0.2, // 保留兼容字段
   lapMaxDuration: 2.0, // 保留兼容字段
   lapAvgSpeedRatio: 0.75, // 保留兼容字段
-  morph: 1.1, // 交接 morph 时长（秒），直接驱动 demo computeState(t0 + elapsed, t0, ...)
+  morph: 1.0, // 交接 morph 时长（秒），与 Demo wake (1.0s) 及 grow/holeM/partM/chromeAlpha 0.98s 收敛对齐，末段僵直 ≤1 帧
 });
+
+// 启动 morph 顶栏与警告同窗淡入区间（与 stage.js chromeAlpha、grow/holeM/partM 0.98s 收敛严格同源：open=0.62 时 backdropAlpha 已达 1.0）
+export const STARTUP_CHROME_FADE = Object.freeze({
+  startOpen: 0.68,
+  endOpen: 0.98,
+});
+
+// 启动字幕单调阶段序（同一轮扫描内只进不退：scanning → preparing → finishing）
+const CAPTION_STAGE_RANK = Object.freeze({
+  scanning: 0,
+  preparing: 1,
+  finishing: 2,
+});
+
+// 启动等待期（preparing 90→99% 缓爬 / 无分母高占比停滞）轻呼吸光晕常量（不改变 headDeg/弧值/角速度）
+export const STARTUP_BREATH = Object.freeze({
+  periodSec: 1.8, // 缓慢呼吸周期（秒）
+  fadeInSec: 0.25, // 进入等待区时的柔和淡入时长（秒）
+  bladeMinAlpha: 0.14, // 拨片微光晕谷值 alpha（复用首页 preparing 暖橙语义的克制强度）
+  bladeMaxAlpha: 0.34, // 拨片微光晕峰值 alpha
+  arcMinAlpha: 0.05, // 扫圈外沿尾迹谷值 alpha
+  arcMaxAlpha: 0.18, // 扫圈外沿尾迹峰值 alpha
+  arcTrailDeg: 38, // 拨片后方扫圈弧尾迹微光晕角跨度（度）
+  indeterminateArcMin: 0.72, // 无分母扫描高占比等待区进入阈值（总进度 >= 72%）
+  indeterminateBlendSpan: 0.08, // 无分母高占比等待区平滑淡入跨度（72% → 80%）
+});
+
+// 启动 partial morph（证据失败/截断/停止/错误退出）拨片最近角归位与未满弧平滑补齐常量（棒 5）
+export const STARTUP_PARTIAL_MORPH = Object.freeze({
+  arcFillDurSec: 0.25, // 未满弧段平滑补齐至目标弧时长（秒）
+  minBladeHomeDurSec: 0.45, // 拨片最近角归位最短时长（秒）
+  maxBladeHomeDurSec: 0.90, // 拨片最近角归位最长时长（秒，早于 morph=1.0s 收敛）
+  targetPeakBladeOmegaDeg: 95, // smoothstep 峰值角速度目标（≤120°/s 留安全裕量）
+});
+
+// 自动补扫柔和过渡常量（棒 5）：先 0.24s 柔和淡出旧弧，同时拨片沿连续角滑入下一轮起角，不延迟 beginScan
+export const STARTUP_REBUILD_TRANSITION = Object.freeze({
+  fadeOutDurSec: 0.24, // 旧弧与旧百分比徽章柔和淡出时长（0.20–0.25s）
+  maxBladeAccelDeg: 1650, // 过渡期拨片角加速度上限（60fps 单帧 |Δω| ≤ 27.5°/s < 35°/s）
+  maxBladeOmegaDeg: 300, // 过渡期拨片角速度上限（度/秒）
+  trackTauSec: 0.055, // 逼近下一轮等价起角的阻尼时间常数（秒）
+});
+
+function nearestRestAngle(fromAng, rest = BLADE_REST) {
+  if (!Number.isFinite(fromAng)) return rest;
+  return rest + 360 * Math.round((fromAng - rest) / 360);
+}
+
+function partialBladeHomeDuration(deltaDeg) {
+  const P = STARTUP_PARTIAL_MORPH;
+  const dist = Math.abs(deltaDeg);
+  if (dist <= 1e-4) return P.minBladeHomeDurSec;
+  return Math.max(P.minBladeHomeDurSec, Math.min(P.maxBladeHomeDurSec, (1.5 * dist) / P.targetPeakBladeOmegaDeg));
+}
+
+function localHeadOf(s) {
+  return s.headDeg - (s.roundBaseDeg || 0);
+}
+
+function absHeadOf(s, localDeg) {
+  return (s.roundBaseDeg || 0) + localDeg;
+}
+
+function advanceCaptionStage(s, nextStage) {
+  if (!s) return;
+  const curRank = CAPTION_STAGE_RANK[s.captionStage] ?? 0;
+  const nextRank = CAPTION_STAGE_RANK[nextStage];
+  if (nextRank != null && nextRank > curRank) {
+    s.captionStage = nextStage;
+  }
+}
+
+function computeStartupWaitBreath(s) {
+  const B = STARTUP_BREATH;
+  if (!s || s.phase === 'morph' || s.rebuildFade) {
+    return { active: false, phase: 0, alpha: 0, arcAlpha: 0, weight: 0, arcTrailDeg: B.arcTrailDeg };
+  }
+  // ready / failed / stopped / error 后立即停，不残留尾帧
+  if (
+    s.evidenceGate === 'ready' ||
+    s.evidenceGate === 'failed' ||
+    (s.catchup && s.catchup.ready) ||
+    s.terminal === 'stopped' ||
+    s.terminal === 'error'
+  ) {
+    return { active: false, phase: 0, alpha: 0, arcAlpha: 0, weight: 0, arcTrailDeg: B.arcTrailDeg };
+  }
+  let weight = 0;
+  if (s.phase === 'preparing') {
+    weight = 1;
+  } else if (s.indeterminate && !s.terminal) {
+    const progress = progressFromTurnDeg(localHeadOf(s));
+    if (progress >= B.indeterminateArcMin) {
+      weight = smoothstep(clamp01((progress - B.indeterminateArcMin) / B.indeterminateBlendSpan));
+    }
+  }
+  if (weight <= 0.001) {
+    return { active: false, phase: 0, alpha: 0, arcAlpha: 0, weight: 0, arcTrailDeg: B.arcTrailDeg };
+  }
+  const elapsed = s.breathStartAge != null ? Math.max(0, s.age - s.breathStartAge) : 0;
+  const fadeIn = smoothstep(clamp01(elapsed / B.fadeInSec));
+  const wave = 0.5 - 0.5 * Math.cos((Math.PI * 2 * elapsed) / B.periodSec);
+  return {
+    active: true,
+    phase: (elapsed % B.periodSec) / B.periodSec,
+    alpha: weight * fadeIn * lerp(B.bladeMinAlpha, B.bladeMaxAlpha, wave),
+    arcAlpha: weight * fadeIn * lerp(B.arcMinAlpha, B.arcMaxAlpha, wave),
+    weight,
+    arcTrailDeg: B.arcTrailDeg,
+  };
+}
+
+function syncStartupBreathState(s) {
+  if (!s) return;
+  const B = STARTUP_BREATH;
+  const waiting =
+    s.phase !== 'morph' &&
+    !s.rebuildFade &&
+    s.evidenceGate !== 'ready' &&
+    s.evidenceGate !== 'failed' &&
+    !(s.catchup && s.catchup.ready) &&
+    s.terminal !== 'stopped' &&
+    s.terminal !== 'error' &&
+    (s.phase === 'preparing' ||
+      (s.indeterminate && !s.terminal && progressFromTurnDeg(localHeadOf(s)) >= B.indeterminateArcMin));
+  if (waiting) {
+    if (s.breathStartAge == null) s.breathStartAge = s.age;
+  } else {
+    s.breathStartAge = null;
+  }
+  const b = computeStartupWaitBreath(s);
+  s.breathAlpha = b.alpha;
+  s.breathArcAlpha = b.arcAlpha;
+}
 
 function progressFromTurnDeg(turnDeg) {
   if (turnDeg <= SPLASH_START_TURN) return 0;
@@ -2469,9 +2672,8 @@ function progressFromTurnDeg(turnDeg) {
 }
 
 function turnDegFromProgress(progress) {
-  const p = clamp01(progress);
-  if (p <= 0) return 0;
-  return SPLASH_START_TURN + p * (360 - SPLASH_START_TURN);
+  // 0% 对应黑弧刚要显露的几何起角；此前的空行程由 MFT 起步段平滑走完。
+  return SPLASH_START_TURN + clamp01(progress) * (360 - SPLASH_START_TURN);
 }
 
 // 与 demo logoSplash.js 一致的百分比取整规则（+1e-9 避免 IEEE-754 0.29*100=28.999999999999996 掉 1%；100 仅在满比例时显示）
@@ -2498,11 +2700,15 @@ function intSmoothstep(u) {
  * 并由 ∫v dt = dX 精确反解 vc（三段 smoothstep 积分各有精确解析式，任意 dt 步长下位置无累积误差且精确到达终点）。
  */
 function makeSmoothRatePlan(dX, duration, v0) {
-  const T = Math.max(1e-3, duration);
+  const budget = Math.max(1e-3, duration);
   const startV = Math.max(0, v0 || 0);
   const dist = Math.max(0, dX);
-  const a = Math.min(0.2, T * 0.25, (dist / Math.max(startV, 1e-3)) * 0.5);
-  const b = Math.min(0.38, T * 0.42);
+  // 已有足够入速时缩短加速段，给刹车留出更多时间。
+  const rolling = startV * budget >= dist * 0.4;
+  const a = Math.min(0.25, budget * (rolling ? 0.33 : 0.38), dist / Math.max(startV, 1e-3));
+  const b = Math.min(0.235, budget * (rolling ? 0.50 : 0.43));
+  // 若 ready 提早打断容量补圈，按剩余路程反求限速所需的最短时间，不裁掉轨迹尾部。
+  const T = Math.max(budget, (dist - startV * a / 2) / STARTUP_MOTION.maxOmegaDeg + (a + b) / 2);
   const denom = Math.max(1e-4, T - (a + b) / 2);
   const vc = Math.max(0, (dist - (a / 2) * startV) / denom);
   return { T, a, b, v0: startV, vc, dX: dist };
@@ -2576,12 +2782,17 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     warnDetailOpen: false,
     bubbleFocusSeq: 0,
     bubbleFocusAge: 1,
+    homeSettleAge: null,
   };
 
   const BUBBLE_FOCUS_DUR = 0.48;
 
   function closeWarnDetail() {
     state.warnDetailOpen = false;
+  }
+
+  function clearHomeSettle() {
+    state.homeSettleAge = null;
   }
 
   function triggerBubbleFocus() {
@@ -2657,6 +2868,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     state.advance = null;
     state.runUntilRel = null;
     state.warnDetailOpen = false;
+    state.homeSettleAge = null;
     state.t = abs(relT);
   }
 
@@ -2666,6 +2878,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     state.t = abs(fromRel);
     state.runUntilRel = null;
     state.warnDetailOpen = false;
+    state.homeSettleAge = null;
     state.advance = {
       toAbs: abs(toRel),
       onDone:
@@ -2685,17 +2898,10 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     state.advance = null;
     state.runUntilRel = null;
     state.holdShowCursor = true;
+    state.homeSettleAge = null;
   }
 
   let lastStartupScan = null;
-
-  function curveOpts() {
-    return {
-      initialHold: values.initialHold,
-      sweepDuration: values.sweepDuration,
-      sweepGamma: values.sweepGamma,
-    };
-  }
 
   function createStartupState({ isAutoRebuild = false, autoRebuildReason = null } = {}) {
     return {
@@ -2703,10 +2909,16 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       age: 0, // 本轮动画段真实已播放时长（秒）
       vt: 0, // 虚拟时间（秒，单调不减）
       clockRate: STARTUP_MOTION.nominalRate, // 虚拟时钟速率（虚拟秒/真实秒，平滑插值）
-      headDeg: 0, // 拨片连续旋转角（0→CAP_END_DEG 为容量段，CAP_END_DEG→CREEP_CAP_DEG 为整理段，ready 才补至 360°）
+      roundBaseDeg: 0, // 本轮扫圈的展开起始基准角（首轮 0°，自动补扫跨圈 360°，保证 headDeg 连续无倒跳）
+      headDeg: 0, // 拨片连续旋转角（相对 roundBaseDeg：0→CAP_END_DEG 为容量段，CAP_END_DEG→CREEP_CAP_DEG 为整理段，ready 才补至 +360°）
       orbitOmega: 0, // 拨片当前角速度（度/真实秒）
       indeterminate: true,
-      sawMft: false,
+      indetElapsed: 0, // 自动补扫第 2 轮无分母弧线的独立推进时钟（秒）
+      mftStartAge: null,
+      mftBadgeAt: null,
+      packetAge: 0,
+      packetSpan: 0,
+      previousWork: 0,
       work: 0, // 单调不减的真实 MFT 记录比例 mftDone/mftTotal
       mftDone: 0,
       mftTotal: 0,
@@ -2721,10 +2933,10 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       evidenceTimedOut: false,
       isAutoRebuild: Boolean(isAutoRebuild),
       autoRebuildReason: autoRebuildReason || null,
+      rebuildFade: null, // 自动补扫柔和淡出过渡态（视觉层，不阻塞 beginScan / 终态切换）
+      captionKeepOpaque: false, // 自动补扫承接已显示的启动字幕，避免单帧淡出再淡入闪烁
       completeAtAge: null,
       percentAtComplete: 0,
-      badgeAlphaAtComplete: 0,
-      badgeAlphaAtReady: 0,
       catchup: null,
       openAt: null,
       open: 0,
@@ -2733,6 +2945,10 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       exitBladeMidDeg: null,
       exitIsPartial: false,
       captionDoneMix: 0,
+      captionStage: 'scanning', // 'scanning' | 'preparing' | 'finishing'（同一轮扫描内只进不退）
+      breathStartAge: null, // 等待期微呼吸起始时刻（秒），离开等待态立即清零
+      breathAlpha: 0, // 当前帧拨片微呼吸光晕 alpha（ready 后立即归零）
+      breathArcAlpha: 0, // 当前帧扫圈外沿尾迹微呼吸光晕 alpha（ready 后立即归零）
     };
   }
 
@@ -2744,49 +2960,64 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     state.holdShowCursor = false;
     state.runUntilRel = null;
     state.advance = null;
+    state.homeSettleAge = null;
     state.startup = createStartupState({ isAutoRebuild: false, autoRebuildReason: null });
   }
 
   function resetStartupForAutoRebuild(reason = null) {
     if (!state.startup) return false;
-    const pipReady = Boolean(state.startup.pipReady);
+    const prev = state.startup;
+    const pipReady = Boolean(prev.pipReady);
+    const oldHeadDeg = Number.isFinite(prev.headDeg) ? prev.headDeg : 0;
+    const oldOmega = Math.max(0, Number.isFinite(prev.orbitOmega) ? prev.orbitOmega : 0);
+    const oldVt = Math.max(0, Number.isFinite(prev.vt) ? prev.vt : 0);
+    const oldFrame = buildStartupFrame(prev);
+    const oldLocalDeg = localHeadOf(prev);
+    const hasVisibleArc = oldFrame.progress > 1e-4 || oldLocalDeg > SPLASH_START_TURN;
+    const nextRoundBaseDeg = hasVisibleArc
+      ? 360 * Math.ceil((oldHeadDeg - 1e-6) / 360)
+      : Math.floor((oldHeadDeg + 1e-6) / 360) * 360;
+
     state.stage = 'splash';
     state.t = 0;
-    state.startup = createStartupState({ isAutoRebuild: true, autoRebuildReason: reason });
-    state.startup.pipReady = pipReady;
+    state.homeSettleAge = null;
+    const next = createStartupState({ isAutoRebuild: true, autoRebuildReason: reason });
+    next.pipReady = pipReady;
+    next.roundBaseDeg = nextRoundBaseDeg;
+    next.headDeg = oldHeadDeg;
+    next.orbitOmega = oldOmega;
+    next.vt = oldVt;
+    next.captionKeepOpaque = true;
+    if (hasVisibleArc) {
+      next.rebuildFade = {
+        fromFrame: oldFrame,
+        fromHeadDeg: oldHeadDeg,
+        targetHeadDeg: nextRoundBaseDeg,
+        duration: STARTUP_REBUILD_TRANSITION.fadeOutDurSec,
+        elapsed: 0,
+        alpha: 1,
+      };
+    }
+    state.startup = next;
     return true;
   }
 
-  // 单一数据源构造扫圈帧：唯一归一化进度 progress = progressFromTurnDeg(s.headDeg)
+  // 单一数据源构造扫圈帧：唯一归一化进度 progress = progressFromTurnDeg(localHeadOf(s))
   // 同时驱动弧线终点角 revealFrontDeg 与圆心百分比文本 percent，任何可见时刻 percent === percentFromProgress(progress)。
   function buildStartupFrame(s) {
     const M = STARTUP_MOTION;
-    const progress = progressFromTurnDeg(s.headDeg);
+    const localHeadDeg = localHeadOf(s);
+    const progress = progressFromTurnDeg(localHeadDeg);
     const revealFrontDeg = SPLASH_REVEAL_START + progress * (SPLASH_REVEAL_END - SPLASH_REVEAL_START);
     const percent = percentFromProgress(progress);
-    const clampedTurnDeg = Math.min(360, Math.max(0, s.headDeg));
+    const clampedTurnDeg = Math.min(360, Math.max(0, localHeadDeg));
     const turnFrac = clampedTurnDeg / 360;
     const progressBadge = progress <= 0 ? 0 : smoothstep(clamp01(progress / 0.08));
 
-    let badgeAlpha = 0;
-    if (!s.terminal) {
-      // 无总量扫描中不显示假 %；确定性 MFT 扫描中显示与弧线同一数据源的实时 %
-      badgeAlpha = s.indeterminate ? 0 : progressBadge;
-    } else if (s.terminal === 'complete') {
-      if (s.evidenceGate !== 'ready') {
-        // 容量已完成但证据仍 pending（含 0–90% 收尾与 90–99% 爬升）：无分母继续零假 %，MFT 照常显示 90–99%
-        badgeAlpha = s.indeterminate ? 0 : progressBadge;
-      } else if (s.catchup?.ready) {
-        const fadeDur = Math.min(M.badgeCatchupFadeSec, Math.max(0.06, s.catchup.duration * 0.5));
-        const mixIn = smoothstep(clamp01((s.age - s.catchup.startAge) / fadeDur));
-        badgeAlpha = lerp(Math.min(s.badgeAlphaAtReady, progressBadge), progressBadge, mixIn);
-      } else {
-        badgeAlpha = progressBadge;
-      }
-    } else {
-      // stopped / error 退出保留当前状态（无总量不冒假 %）
-      badgeAlpha = s.indeterminate ? 0 : progressBadge;
-    }
+    // 仅收到有效分母后才允许亮起；这个条件也覆盖 ready 和 morph 首帧。
+    const badgeAlpha = s.indeterminate || s.mftBadgeAt == null
+      ? 0
+      : progressBadge * smoothstep(clamp01((s.age - s.mftBadgeAt) / M.mftBadgeFadeSec));
 
     const bladeAnglesDeg = [
       LOGO_GEOMETRY.bladeStartDeg + s.headDeg,
@@ -2804,116 +3035,60 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     };
   }
 
-  // 容量完成但证据仍在 pending：若弧线尚未到达容量段上限 90%（CAP_END_DEG），平滑补至 90% 后转入 preparing 限速爬向 99%。
+  // 三种补圈共用一层角度积分计划。vt 只从 headDeg 派生，不再二次套用 Demo 缓动。
+  function planStartupSweep(s, mode, targetDeg, budget) {
+    const dAng = Math.max(0, targetDeg - s.headDeg);
+    const ratePlan = makeSmoothRatePlan(dAng, budget, s.orbitOmega);
+    s.phase = 'sweep';
+    s.catchup = {
+      mode,
+      ready: mode !== 'cap',
+      startAge: s.age,
+      duration: ratePlan.T,
+      fromVt: s.vt,
+      fromDeg: s.headDeg,
+      targetDeg,
+      dAng,
+      ratePlan,
+    };
+  }
+
   function prepareCapacityCapCatchup(s) {
     const M = STARTUP_MOTION;
-    const capDeg = turnDegFromProgress(M.capacityProgressCap);
+    const capDeg = absHeadOf(s, turnDegFromProgress(M.capacityProgressCap));
     s.completeAtAge = s.age;
-    const preProgress = progressFromTurnDeg(s.headDeg);
-    const preProgressBadge = preProgress <= 0 ? 0 : smoothstep(clamp01(preProgress / 0.08));
-    s.badgeAlphaAtComplete = s.indeterminate ? 0 : preProgressBadge;
-    s.percentAtComplete = percentFromProgress(preProgress);
-
+    s.percentAtComplete = percentFromProgress(progressFromTurnDeg(localHeadOf(s)));
+    advanceCaptionStage(s, 'preparing');
     if (s.headDeg >= capDeg - 1e-4) {
       s.headDeg = Math.max(s.headDeg, capDeg);
       s.catchup = null;
       s.phase = 'preparing';
       return;
     }
-
-    const dAng = Math.max(0, capDeg - s.headDeg);
-    const remVEquiv = (dAng / 360) * M.sweepDuration;
-    const duration = Math.min(
-      0.95,
-      Math.max(
-        M.minCatchupDuration,
-        dAng / M.mftCatchupDegPerSec,
-        remVEquiv / M.fastAvgRateCap,
-        M.fastAnimTarget * M.capacityProgressCap - s.age,
-      ),
+    const budget = Math.max(
+      M.minCatchupDuration,
+      (capDeg - s.headDeg) / M.mftCatchupDegPerSec,
+      M.fastAnimTarget * M.capacityProgressCap - s.age,
     );
-    s.phase = 'sweep';
-    s.catchup = {
-      mode: 'cap',
-      ready: false,
-      startAge: s.age,
-      duration,
-      fromDeg: s.headDeg,
-      targetDeg: capDeg,
-      dAng,
-      ratePlan: makeSmoothRatePlan(dAng, duration, s.orbitOmega),
-    };
+    planStartupSweep(s, 'cap', capDeg, budget);
   }
 
-  // 同轮证据已 ready：从当前角（0–99%）平滑补满到 360°/100% 再进 morph；快照秒回且已 ready 保持 minAnimDuration=1.0s / fastAnimTarget 预算。
   function prepareReadyCatchup(s) {
     const M = STARTUP_MOTION;
     if (s.completeAtAge == null) s.completeAtAge = s.age;
-    const preProgress = progressFromTurnDeg(s.headDeg);
-    const preProgressBadge = preProgress <= 0 ? 0 : smoothstep(clamp01(preProgress / 0.08));
-    s.badgeAlphaAtReady = s.indeterminate ? 0 : preProgressBadge;
-    s.phase = 'sweep';
-
-    if (s.headDeg >= 360 - 1e-9 && s.age >= M.minAnimDuration - 1e-9 && s.badgeAlphaAtReady >= 0.99) {
-      s.headDeg = 360;
-      s.catchup = null;
-      return;
-    }
-
-    // 快照秒回（0.05s）且证据在扫圈起步前已 ready：沿 demo 原始 sweep 曲线在 fastAnimTarget 预算内完整播完
-    if (s.indeterminate && s.headDeg <= 1e-4 && s.vt < t0 - 1e-4) {
-      const remV = Math.max(0, t0 - s.vt);
-      let remBudget;
-      if (s.age < M.fastAnimTarget) {
-        remBudget = Math.max(M.fastAnimTarget - s.age, remV / M.fastAvgRateCap, M.minAnimDuration - s.age);
-      } else {
-        remBudget = Math.min(
-          M.maxAnimCatchupBudget,
-          Math.max(M.minAnimCatchupBudget, remV / M.slowAvgRateRef),
-        );
-      }
-      const duration = Math.max(M.minCatchupDuration, remBudget, M.minAnimDuration - s.age);
-      s.catchup = {
-        mode: 'sweep',
-        ready: true,
-        startAge: s.age,
-        duration,
-        fromVt: s.vt,
-        ratePlan: makeSmoothRatePlan(remV, duration, s.clockRate),
-      };
-      return;
-    }
-
-    const dAng = Math.max(0, 360 - s.headDeg);
-    let remBudget;
-    if (s.age < M.fastAnimTarget) {
-      const remVEquiv = (dAng / 360) * M.sweepDuration;
-      remBudget = Math.max(
-        M.fastAnimTarget - s.age,
-        remVEquiv / M.fastAvgRateCap,
-        M.minAnimDuration - s.age,
-      );
-    } else {
-      remBudget = Math.min(
-        M.evidenceReadyCatchupMax,
-        Math.max(M.evidenceReadyCatchupMin, dAng / M.mftCatchupDegPerSec),
-      );
-    }
-    const duration = Math.max(M.minCatchupDuration, remBudget, M.minAnimDuration - s.age);
-    s.catchup = {
-      mode: 'angle',
-      ready: true,
-      startAge: s.age,
-      duration,
-      fromDeg: s.headDeg,
-      targetDeg: 360,
-      dAng,
-      ratePlan: makeSmoothRatePlan(dAng, duration, s.orbitOmega),
-    };
+    advanceCaptionStage(s, 'finishing');
+    const endDeg = absHeadOf(s, 360);
+    const gap = Math.max(0, endDeg - s.headDeg);
+    // 尾段：≤15° 用 0.30s，15–45° 线性插值，≥45° 用 0.36s。
+    const tail = lerp(M.evidenceReadyCatchupMin, M.evidenceReadyCatchupMax, clamp01((gap - 15) / 30));
+    const budget = Math.max(tail, M.fastAnimTarget - s.age, M.minAnimDuration - s.age);
+    const fullSweep = s.indeterminate && localHeadOf(s) <= 1e-4 && s.vt < t0;
+    planStartupSweep(s, fullSweep ? 'sweep' : 'angle', endDeg, budget);
   }
 
   function enterStartupMorph(s, partial) {
     s.phase = 'morph';
+    s.rebuildFade = null;
     state.stage = 'morph';
     s.openAt = s.age;
     s.open = 0; // 首帧交接必须先画 open=0，下一帧再推进
@@ -2925,7 +3100,10 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       s.exitIsPartial = true;
     } else {
       s.vt = Math.max(s.vt, t0);
-      s.exitFrame = null;
+      // 满圈也传递真实退出帧，避免渲染器回退到 Demo 默认的可见 100% 徽章。
+      s.headDeg = absHeadOf(s, 360);
+      s.orbitOmega = 0;
+      s.exitFrame = buildStartupFrame(s);
       s.exitIsPartial = false;
     }
   }
@@ -2937,7 +3115,8 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     state.advance = null;
     state.runUntilRel = null;
     state.holdShowCursor = false;
-    // state.t 保持 t0+1.10（demo wake 曲线已收敛点），不跳变到锚点，避免呼吸相位跳帧
+    state.homeSettleAge = 0;
+    // state.t 保持 t0+1.00（demo wake 与 grow/holeM/partM/chromeAlpha 均已收敛点），不跳变到锚点
   }
 
   function handleStartupEvidenceFailure(s, liveScan, reason, timedOut = false) {
@@ -2970,167 +3149,197 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     const liveScan = scan || lastStartupScan;
     const M = STARTUP_MOTION;
 
-    // 停止/错误出口不受证据门禁约束，始终立即退出启动幕进入首页可重试态。
-    if (liveScan && s.phase !== 'morph' && (liveScan.status === 'stopped' || liveScan.status === 'error')) {
-      s.terminal = liveScan.status;
-      s.endedAt = s.age;
-      s.evidenceGate = 'failed';
-      s.evidenceReason = liveScan.evidence?.reason || 'cancelled_or_invalidated';
-      enterStartupMorph(s, true);
-      return;
-    }
-
-    if (liveScan && !s.terminal) {
-      s.visited = Number(liveScan.visited) || 0;
-      if (liveScan.mftTotal > 0 && liveScan.mftDone >= 0) {
-        s.sawMft = true;
-        s.work = Math.max(s.work, clamp01(liveScan.mftDone / liveScan.mftTotal));
-        s.mftTotal = Number(liveScan.mftTotal) || s.mftTotal;
-        s.mftDone = Math.max(s.mftDone, Number(liveScan.mftDone) || 0);
-      }
-      s.indeterminate = !s.sawMft;
-      s.label = s.indeterminate ? `已访问 ${fmtInt(s.visited)} 项` : startupPercentLabel(progressFromTurnDeg(s.headDeg));
-
-      if (liveScan.status === 'complete') {
-        s.terminal = 'complete';
+    try {
+      // 停止/错误出口不受证据门禁约束，始终立即退出启动幕进入首页可重试态。
+      if (liveScan && s.phase !== 'morph' && (liveScan.status === 'stopped' || liveScan.status === 'error')) {
+        s.terminal = liveScan.status;
         s.endedAt = s.age;
-        if (isEvidenceReadyForScan(liveScan)) {
+        s.evidenceGate = 'failed';
+        s.evidenceReason = liveScan.evidence?.reason || 'cancelled_or_invalidated';
+        enterStartupMorph(s, true);
+        return;
+      }
+
+      if (liveScan && !s.terminal) {
+        s.visited = Number(liveScan.visited) || 0;
+        if (liveScan.mftTotal > 0 && liveScan.mftDone >= 0) {
+          if (s.mftStartAge == null) s.mftStartAge = s.age;
+          const work = clamp01(liveScan.mftDone / liveScan.mftTotal);
+          if (work > s.work) {
+            s.previousWork = s.work;
+            s.packetSpan = Math.min(M.mftPacketMaxSpan, s.age - s.packetAge);
+            s.packetAge = s.age;
+            s.work = work;
+          }
+          s.mftTotal = Number(liveScan.mftTotal) || s.mftTotal;
+          s.mftDone = Math.max(s.mftDone, Number(liveScan.mftDone) || 0);
+        }
+        s.indeterminate = s.mftStartAge == null;
+        // 首包晚到时无分母弧可能已走在记录之前，待真实记录追上再显示数字；自动补扫旧弧淡出期延后显示新百分比避免重叠。
+        if (!s.indeterminate && !s.rebuildFade && s.mftBadgeAt == null &&
+            (s.headDeg <= absHeadOf(s, turnDegFromProgress(s.work * M.capacityProgressCap)) || liveScan.status === 'complete')) {
+          s.mftBadgeAt = s.age;
+        }
+        s.label = s.indeterminate ? `已访问 ${fmtInt(s.visited)} 项` : startupPercentLabel(progressFromTurnDeg(localHeadOf(s)));
+
+        if (liveScan.status === 'complete') {
+          s.terminal = 'complete';
+          s.endedAt = s.age;
+          if (isEvidenceReadyForScan(liveScan)) {
+            s.evidenceGate = 'ready';
+            s.evidenceReason = null;
+            advanceCaptionStage(s, 'finishing');
+            prepareReadyCatchup(s);
+          } else if (isEvidenceFailedForScan(liveScan)) {
+            const reason = liveScan.evidence?.reason || 'cancelled_or_invalidated';
+            advanceCaptionStage(s, 'preparing');
+            handleStartupEvidenceFailure(s, liveScan, reason, reason === 'timeout');
+            return;
+          } else {
+            s.evidenceGate = 'preparing';
+            s.evidenceWaitStartAge = s.age;
+            s.evidenceWaitElapsed = 0;
+            advanceCaptionStage(s, 'preparing');
+            prepareCapacityCapCatchup(s);
+          }
+        }
+      }
+
+      if (s.phase === 'morph') {
+        const morphElapsed = Math.max(0, s.age - (s.openAt ?? s.age));
+        s.open = clamp01(morphElapsed / M.morph);
+        // 原生 demo morph 时间：直接传给 computeState(t, t0, ...) 与 logoScale→S.rOut/84 叠环淡出
+        state.t = t0 + Math.min(M.morph, morphElapsed);
+        // 使用 1e-6 容差消除 60Hz 累加 1/60 浮点误差导致的多余尾段冻结帧
+        if (morphElapsed >= M.morph - 1e-6) {
+          s.open = 1;
+          state.t = t0 + M.morph;
+          finishStartupToHome();
+        }
+        return;
+      }
+
+      if (s.terminal === 'complete') {
+        // 双门槛核验：未拿到同轮 evidence ready 前绝不进入 morph；拿到同轮 failed 或等待超时后按失败分流处理。
+        const evidenceReady = isEvidenceReadyForScan(liveScan);
+        const evidenceFailed = isEvidenceFailedForScan(liveScan);
+        if (evidenceReady) {
           s.evidenceGate = 'ready';
           s.evidenceReason = null;
-          prepareReadyCatchup(s);
-        } else if (isEvidenceFailedForScan(liveScan)) {
+          advanceCaptionStage(s, 'finishing');
+          if (!(s.catchup && s.catchup.ready) && s.headDeg < absHeadOf(s, 360) - 1e-9) {
+            prepareReadyCatchup(s);
+          } else if (s.phase === 'preparing') {
+            prepareReadyCatchup(s);
+          }
+        } else if (evidenceFailed) {
           const reason = liveScan.evidence?.reason || 'cancelled_or_invalidated';
           handleStartupEvidenceFailure(s, liveScan, reason, reason === 'timeout');
           return;
         } else {
+          if (s.evidenceWaitStartAge == null) s.evidenceWaitStartAge = s.age;
+          s.evidenceWaitElapsed = Math.max(0, s.age - s.evidenceWaitStartAge);
           s.evidenceGate = 'preparing';
-          s.evidenceWaitStartAge = s.age;
-          s.evidenceWaitElapsed = 0;
-          prepareCapacityCapCatchup(s);
-        }
-      }
-    }
-
-    if (s.phase === 'morph') {
-      const morphElapsed = Math.max(0, s.age - (s.openAt ?? s.age));
-      s.open = clamp01(morphElapsed / M.morph);
-      // 原生 demo morph 时间：直接传给 computeState(t, t0, ...) 与 logoScale→S.rOut/84 叠环淡出
-      state.t = t0 + Math.min(M.morph, morphElapsed);
-      if (s.open >= 1) finishStartupToHome();
-      return;
-    }
-
-    if (s.terminal === 'complete') {
-      // 双门槛核验：未拿到同轮 evidence ready 前绝不进入 morph；拿到同轮 failed 或等待超时后按失败分流处理。
-      const evidenceReady = isEvidenceReadyForScan(liveScan);
-      const evidenceFailed = isEvidenceFailedForScan(liveScan);
-      if (evidenceReady) {
-        s.evidenceGate = 'ready';
-        s.evidenceReason = null;
-        if (!(s.catchup && s.catchup.ready) && s.headDeg < 360 - 1e-9) {
-          prepareReadyCatchup(s);
-        } else if (s.phase === 'preparing') {
-          prepareReadyCatchup(s);
-        }
-      } else if (evidenceFailed) {
-        const reason = liveScan.evidence?.reason || 'cancelled_or_invalidated';
-        handleStartupEvidenceFailure(s, liveScan, reason, reason === 'timeout');
-        return;
-      } else {
-        if (s.evidenceWaitStartAge == null) s.evidenceWaitStartAge = s.age;
-        s.evidenceWaitElapsed = Math.max(0, s.age - s.evidenceWaitStartAge);
-        s.evidenceGate = 'preparing';
-        if (s.evidenceWaitElapsed >= EVIDENCE_WAIT.timeoutSec) {
-          markEvidenceTimeoutOnState(liveScan, liveScan?.scanId);
-          handleStartupEvidenceFailure(s, liveScan, 'timeout', true);
-          return;
-        }
-      }
-
-      if (!evidenceReady) {
-        // 仍处于证据 pending：完成 0–90% 补圈后进入 preparing 限速爬向 99%，永不提前 100% / morph
-        if (s.phase !== 'preparing' && s.catchup?.mode === 'cap') {
-          const capDone =
-            s.headDeg >= s.catchup.targetDeg - 1e-4 &&
-            s.age - s.catchup.startAge >= s.catchup.duration - 1e-9;
-          if (capDone) {
-            s.headDeg = Math.max(s.headDeg, s.catchup.targetDeg);
-            s.catchup = null;
-            s.orbitOmega = 0;
-            s.phase = 'preparing';
+          advanceCaptionStage(s, 'preparing');
+          if (s.evidenceWaitElapsed >= EVIDENCE_WAIT.timeoutSec) {
+            markEvidenceTimeoutOnState(liveScan, liveScan?.scanId);
+            handleStartupEvidenceFailure(s, liveScan, 'timeout', true);
+            return;
           }
         }
-        return;
-      }
 
-      // 同轮 evidenceReady：检查 ready 补满 360°/100% 动画是否完成
-      let animReady = false;
-      if (!s.catchup) {
-        animReady = s.headDeg >= 360 - 1e-9;
-        if (animReady) {
-          s.headDeg = 360;
-          s.vt = Math.max(s.vt, t0);
+        if (!evidenceReady) {
+          // 仍处于证据 pending：完成 0–90% 补圈后进入 preparing 限速爬向 99%，永不提前 100% / morph
+          if (s.phase !== 'preparing' && s.catchup?.mode === 'cap') {
+            const capDone =
+              s.headDeg >= s.catchup.targetDeg - 1e-4 &&
+              s.age - s.catchup.startAge >= s.catchup.duration - 1e-9;
+            if (capDone) {
+              s.headDeg = Math.max(s.headDeg, s.catchup.targetDeg);
+              s.catchup = null;
+              s.orbitOmega = 0;
+              s.phase = 'preparing';
+            }
+          }
+          return;
         }
-      } else if (s.catchup.mode === 'sweep') {
-        animReady = s.vt >= t0 - 1e-9 && s.age - s.catchup.startAge >= s.catchup.duration - 1e-9;
-        if (animReady) {
-          s.vt = t0;
-          s.headDeg = 360;
-        }
-      } else if (s.catchup.mode === 'angle') {
-        animReady = s.headDeg >= 360 - 1e-9 && s.age - s.catchup.startAge >= s.catchup.duration - 1e-9;
-        if (animReady) {
-          s.headDeg = 360;
-          s.vt = Math.max(s.vt, t0);
+
+        // 同轮 evidenceReady：检查 ready 补满 360°/100% 动画是否完成
+        const animReady = s.headDeg >= absHeadOf(s, 360) - 1e-9 &&
+          (!s.catchup || s.age - s.catchup.startAge >= s.catchup.duration - 1e-9);
+        if (animReady && s.age >= M.minAnimDuration - 1e-9) {
+          enterStartupMorph(s, false);
         }
       }
-      if (animReady && s.age >= M.minAnimDuration - 1e-9) {
-        enterStartupMorph(s, false);
-      }
+    } finally {
+      if (state.startup) syncStartupBreathState(state.startup);
     }
   }
 
   function getStartupView() {
     const s = state.startup;
     if (!s) return null;
-    const waitingEvidence = s.phase === 'preparing';
+    // 字幕文案严格由单调 captionStage（scanning → preparing → finishing）决定，不再由瞬时 phase 反推
     let line1;
     let line2;
-    if (s.isAutoRebuild) {
-      if (waitingEvidence) {
+    if (s.captionStage === 'finishing') {
+      if (s.isAutoRebuild) {
+        line1 = '目录清单核对完成';
+        line2 = '即将进入首页';
+      } else {
+        line1 = '扫描证据整理完成';
+        line2 = '即将进入首页';
+      }
+    } else if (s.captionStage === 'preparing') {
+      if (s.isAutoRebuild) {
         line1 = '正在核对目录清单';
         line2 = '核对完就进首页啦';
       } else {
-        line1 = '容量出来啦，目录还没理齐，我再理一遍';
-        line2 = s.indeterminate
-          ? `已访问 ${fmtInt(s.visited)} 项`
-          : `已读取 ${fmtInt(s.mftDone)} / ${fmtInt(s.mftTotal)} 项`;
+        line1 = '正在整理扫描证据';
+        line2 = '核对索引完成后进入首页';
       }
+    } else if (s.isAutoRebuild) {
+      line1 = '容量出来啦，目录还没理齐，我再理一遍';
+      line2 = s.indeterminate
+        ? `已访问 ${fmtInt(s.visited)} 项`
+        : `已读取 ${fmtInt(s.mftDone)} / ${fmtInt(s.mftTotal)} 项`;
     } else {
-      line1 = waitingEvidence
-        ? '正在整理扫描证据'
-        : s.indeterminate
-          ? `正在扫描 ${DISK.letter}`
-          : `正在扫描 ${DISK.letter} · MFT 索引`;
-      line2 = waitingEvidence
-        ? '核对索引完成后进入首页'
-        : s.indeterminate
-          ? `已访问 ${fmtInt(s.visited)} 项`
-          : `已读取 ${fmtInt(s.mftDone)} / ${fmtInt(s.mftTotal)} 项`;
+      line1 = s.indeterminate ? `正在扫描 ${DISK.letter}` : `正在扫描 ${DISK.letter} · MFT 索引`;
+      line2 = s.indeterminate
+        ? `已访问 ${fmtInt(s.visited)} 项`
+        : `已读取 ${fmtInt(s.mftDone)} / ${fmtInt(s.mftTotal)} 项`;
     }
     const captionAlpha =
       s.phase === 'morph'
         ? 1 - smoothstep(clamp01((s.age - (s.openAt ?? s.age)) / 0.24))
-        : smoothstep(clamp01(Math.max(s.age, s.vt) / 0.3));
+        : s.captionKeepOpaque
+          ? 1
+          : smoothstep(clamp01(Math.max(s.age, s.vt) / 0.3));
     return {
       phase: s.phase,
+      age: s.age,
+      captionStage: s.captionStage,
       clockTime: Math.min(s.vt, t0),
       vt: s.vt,
       morphTime: state.t,
       open: s.open,
+      exitIsPartial: Boolean(s.exitIsPartial),
+      roundBaseDeg: s.roundBaseDeg || 0,
       frame: buildStartupFrame(s),
       exitFrame: s.exitFrame,
+      rebuildFade: s.rebuildFade
+        ? {
+            active: true,
+            alpha: s.rebuildFade.alpha,
+            elapsed: s.rebuildFade.elapsed,
+            duration: s.rebuildFade.duration,
+            fromProgress: s.rebuildFade.fromFrame?.progress ?? 0,
+            frame: s.rebuildFade.fromFrame,
+          }
+        : null,
+      waitBreath: computeStartupWaitBreath(s),
       caption: {
+        stage: s.captionStage,
         alpha: captionAlpha,
         // 完成事件后、动画补完前绝不切换为与扫圈进度矛盾的「扫描完成」，完成气泡文案只在进首页后出现
         doneMix: 0,
@@ -3150,6 +3359,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     state.advance = null;
     state.runUntilRel = null;
     state.holdShowCursor = showCursor;
+    state.homeSettleAge = null;
   }
 
   function seekRel(tRel, opts) {
@@ -3406,6 +3616,70 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     }
   }
 
+  function advanceMftSweep(s, dt) {
+    if (dt <= 0) return;
+    const M = STARTUP_MOTION;
+    // 只摊开最近已收到的记录增量，不预测未来进度。起步时从 Demo 静止角平滑走过显弧前的空行程。
+    const u = s.packetSpan > 0 ? clamp01((s.age - s.packetAge) / s.packetSpan) : 1;
+    const work = lerp(s.previousWork, s.work, u);
+    const progress = Math.min(M.mftActiveProgressCap, work * M.capacityProgressCap);
+    const leadIn = smoothstep(clamp01((s.age - s.mftStartAge) / M.mftLeadIn));
+    const target = absHeadOf(s, turnDegFromProgress(progress) - SPLASH_START_TURN * (1 - leadIn));
+    const cap = absHeadOf(s, turnDegFromProgress(M.mftActiveProgressCap));
+    const gap = Math.max(0, target - s.headDeg);
+    const desired = gap > 0 ? Math.min(M.maxOmegaDeg, Math.max(M.mftMinCloseOmegaDeg, gap / M.mftTrackTau)) : 0;
+    const ahead = s.mftBadgeAt == null && target < s.headDeg;
+    const tau = ahead ? 2 * M.rateSmoothTau : M.rateSmoothTau;
+    const filtered = lerp(s.orbitOmega, desired, 1 - Math.exp(-dt / tau));
+    // 本帧走 v·dt，仍须给后续制动留出 v²/(2A)。若首包落后于旧弧，承接原速度限加速度刹停。
+    const dv = M.mftMaxAccelDeg * dt;
+    const remaining = ahead ? cap - s.headDeg : gap;
+    const braking = Math.max(0, Math.sqrt(dv * dv + 2 * M.mftMaxAccelDeg * remaining) - dv);
+    s.orbitOmega = Math.max(s.orbitOmega - dv, Math.min(s.orbitOmega + dv, filtered, braking));
+    s.headDeg = Math.min(cap, s.headDeg + s.orbitOmega * dt);
+    if (target >= s.headDeg && target - s.headDeg < 1e-5 && s.orbitOmega < 1e-3) {
+      s.headDeg = target;
+      s.orbitOmega = 0;
+    }
+  }
+
+  function advanceRebuildFade(s, dt) {
+    const rf = s.rebuildFade;
+    if (!rf) return false;
+    const R = STARTUP_REBUILD_TRANSITION;
+    rf.elapsed += dt;
+    const u = clamp01(rf.elapsed / rf.duration);
+    rf.alpha = 1 - smoothstep(u);
+
+    // 淡出期若第 2 轮尚未进入 complete catchup，拨片沿连续角限加速度滑向下一轮起角，不跳角、不倒转
+    if (!s.terminal && dt > 0) {
+      const rem = Math.max(0, rf.targetHeadDeg - s.headDeg);
+      const desired = rem > 1e-4 ? Math.min(R.maxBladeOmegaDeg, rem / R.trackTauSec) : 0;
+      const filtered = lerp(s.orbitOmega, desired, 1 - Math.exp(-dt / STARTUP_MOTION.rateSmoothTau));
+      const dv = R.maxBladeAccelDeg * dt;
+      const braking = Math.max(0, Math.sqrt(dv * dv + 2 * R.maxBladeAccelDeg * rem) - dv);
+      s.orbitOmega = Math.max(0, Math.max(s.orbitOmega - dv, Math.min(s.orbitOmega + dv, filtered, braking)));
+      s.headDeg = Math.min(rf.targetHeadDeg, s.headDeg + s.orbitOmega * dt);
+      if (rem < 1e-4 && s.orbitOmega < 1e-3) {
+        s.headDeg = rf.targetHeadDeg;
+        s.orbitOmega = 0;
+      }
+    }
+
+    if (rf.elapsed >= rf.duration - 1e-6) {
+      s.rebuildFade = null;
+      if (!s.terminal && !s.indeterminate) {
+        s.mftStartAge = s.age;
+        s.previousWork = 0;
+        s.packetAge = s.age;
+        s.packetSpan = STARTUP_MOTION.mftPacketMaxSpan;
+      }
+      s.indetElapsed = 0;
+      return false;
+    }
+    return true;
+  }
+
   function update(dtReal) {
     if (state.startup) {
       hover.clearTargets(true);
@@ -3417,75 +3691,68 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       s.captionDoneMix = 0;
 
       if (s.phase === 'sweep') {
+        const fading = s.rebuildFade ? advanceRebuildFade(s, dt) : false;
         if (!s.terminal) {
-          if (!s.indeterminate) {
-            // 确定性 MFT：真实记录比例 mftDone/mftTotal 线性映射到容量段 0–90%（mftActiveProgressCap = 0.90），
-            // 容量满时总进度只到 90%，绝不提前 100%。
-            const cappedProgress = Math.min(M.mftActiveProgressCap, s.work * M.capacityProgressCap);
-            const targetDeg = Math.max(s.headDeg, turnDegFromProgress(cappedProgress));
-            const gap = targetDeg - s.headDeg;
-            const desiredOmega =
-              gap > 1e-6
-                ? Math.min(M.mftMaxOmegaDeg, Math.max(M.mftMinCloseOmegaDeg, gap / M.mftTrackTau))
-                : 0;
-            s.orbitOmega += (desiredOmega - s.orbitOmega) * (1 - Math.exp(-dt / M.rateSmoothTau));
-            s.headDeg = Math.max(s.headDeg, Math.min(targetDeg, s.headDeg + s.orbitOmega * dt));
-            if (targetDeg - s.headDeg <= 1e-6) {
-              s.headDeg = targetDeg;
-              s.orbitOmega *= Math.exp(-dt / M.rateSmoothTau);
-            }
-            s.vt = Math.max(s.vt, Math.min(t0, values.initialHold + progressFromTurnDeg(s.headDeg) * values.sweepDuration));
-            s.label = startupPercentLabel(progressFromTurnDeg(s.headDeg));
+          if (fading) {
+            // 柔和淡出旧弧阶段由 advanceRebuildFade 连续滑移拨片，不提前切第 2 轮扫圈
+          } else if (!s.indeterminate) {
+            advanceMftSweep(s, dt);
+            s.vt = Math.max(s.vt, t0 * localHeadOf(s) / 360);
+            s.label = startupPercentLabel(progressFromTurnDeg(localHeadOf(s)));
           } else {
             // 无总量：弧线平滑推进并渐近逼近容量段 90% 上限（永不超 90%），中心绝不显示假 %。
             const prevHead = s.headDeg;
-            const capTurnDeg = turnDegFromProgress(M.capacityProgressCap);
+            const localCapTurnDeg = turnDegFromProgress(M.capacityProgressCap);
+            const capTurnDeg = absHeadOf(s, localCapTurnDeg);
             s.clockRate += (M.nominalRate - s.clockRate) * (1 - Math.exp(-dt / M.rateSmoothTau));
-            s.vt += s.clockRate * dt;
-            const u = Math.max(0, s.vt - values.initialHold);
-            const asymDeg =
-              u <= 0
-                ? 0
-                : capTurnDeg * (1 - Math.exp(-Math.pow(u / M.indeterminateSweepTau, M.indeterminateSweepGamma)));
+            let asymDeg;
+            if ((s.roundBaseDeg || 0) > 0) {
+              s.indetElapsed = (s.indetElapsed || 0) + dt;
+              const u = Math.max(0, s.indetElapsed);
+              asymDeg = absHeadOf(
+                s,
+                u <= 0
+                  ? 0
+                  : localCapTurnDeg * (1 - Math.exp(-Math.pow(u / M.indeterminateSweepTau, M.indeterminateSweepGamma))),
+              );
+              s.vt = Math.max(s.vt, values.initialHold + progressFromTurnDeg(localHeadOf(s)) * values.sweepDuration);
+            } else {
+              s.vt += s.clockRate * dt;
+              const u = Math.max(0, s.vt - values.initialHold);
+              asymDeg =
+                u <= 0
+                  ? 0
+                  : localCapTurnDeg * (1 - Math.exp(-Math.pow(u / M.indeterminateSweepTau, M.indeterminateSweepGamma)));
+            }
             s.headDeg = Math.min(capTurnDeg - 1e-4, Math.max(prevHead, asymDeg));
             s.orbitOmega = dt > 1e-6 ? (s.headDeg - prevHead) / dt : s.orbitOmega;
           }
-        } else if (s.terminal === 'complete' && s.catchup?.mode === 'cap') {
-          const r = evalSmoothRatePlan(s.catchup.ratePlan, s.age - s.catchup.startAge);
-          s.headDeg = Math.min(s.catchup.targetDeg, s.catchup.fromDeg + s.catchup.dAng * r.frac);
+        } else if (s.terminal === 'complete' && s.catchup) {
+          const { ratePlan, startAge, targetDeg, fromDeg, fromVt, dAng } = s.catchup;
+          const r = evalSmoothRatePlan(ratePlan, s.age - startAge);
+          s.headDeg = Math.min(targetDeg, fromDeg + dAng * r.frac);
           s.orbitOmega = r.v;
-          s.vt = Math.max(s.vt, Math.min(t0, values.initialHold + progressFromTurnDeg(s.headDeg) * values.sweepDuration));
-          if (!s.indeterminate) s.label = startupPercentLabel(progressFromTurnDeg(s.headDeg));
-        } else if (s.terminal === 'complete' && s.catchup?.mode === 'angle') {
-          const r = evalSmoothRatePlan(s.catchup.ratePlan, s.age - s.catchup.startAge);
-          s.headDeg = Math.min(360, s.catchup.fromDeg + s.catchup.dAng * r.frac);
-          s.orbitOmega = r.v;
-          s.vt = Math.max(s.vt, Math.min(t0, values.initialHold + progressFromTurnDeg(s.headDeg) * values.sweepDuration));
-          s.label = startupPercentLabel(progressFromTurnDeg(s.headDeg));
-        } else if (s.terminal === 'complete' && s.catchup?.mode === 'sweep') {
-          const prevHead = s.headDeg;
-          const r = evalSmoothRatePlan(s.catchup.ratePlan, s.age - s.catchup.startAge);
-          s.vt = Math.min(t0, s.catchup.fromVt + (t0 - s.catchup.fromVt) * r.frac);
-          s.clockRate = r.v;
-          s.headDeg = Math.max(prevHead, computeSplashFrame(s.vt, curveOpts()).turnDeg);
-          s.orbitOmega = dt > 1e-6 ? (s.headDeg - prevHead) / dt : 0;
+          const endVt = values.initialHold + progressFromTurnDeg(targetDeg - (s.roundBaseDeg || 0)) * values.sweepDuration;
+          s.vt = lerp(fromVt, Math.max(fromVt, endVt), r.frac);
+          if (!s.indeterminate) s.label = startupPercentLabel(progressFromTurnDeg(localHeadOf(s)));
         } else if (s.terminal === 'complete') {
           s.clockRate += (0 - s.clockRate) * (1 - Math.exp(-dt / M.rateSmoothTau));
           s.orbitOmega += (0 - s.orbitOmega) * (1 - Math.exp(-dt / M.rateSmoothTau));
         }
       } else if (s.phase === 'preparing') {
-        // 整理证据等待期：headDeg 从 90% 对应角限速渐近爬向 99%（evidenceCreepCap），永不到达 360°/100%。
-        const creepMaxDeg = turnDegFromProgress(M.evidenceCreepCap);
+        // 整理证据等待期：headDeg 从 90% 对应角限速渐近爬向 99%（evidenceCreepCap），永不到达 +360°/100%。
+        const creepMaxDeg = absHeadOf(s, turnDegFromProgress(M.evidenceCreepCap));
         const maxStepDeg = M.evidenceCreepMaxRatePerSec * (360 - SPLASH_START_TURN);
         const remaining = Math.max(0, creepMaxDeg - s.headDeg);
         const desiredOmega = remaining > 1e-4 ? Math.min(maxStepDeg, remaining / M.evidenceCreepTau) : 0;
         s.clockRate += (0 - s.clockRate) * (1 - Math.exp(-dt / M.rateSmoothTau));
         s.orbitOmega += (desiredOmega - s.orbitOmega) * (1 - Math.exp(-dt / M.rateSmoothTau));
         s.headDeg = Math.min(creepMaxDeg, Math.max(s.headDeg, s.headDeg + s.orbitOmega * dt));
-        s.vt = Math.max(s.vt, Math.min(t0, values.initialHold + progressFromTurnDeg(s.headDeg) * values.sweepDuration));
-        if (!s.indeterminate) s.label = startupPercentLabel(progressFromTurnDeg(s.headDeg));
+        s.vt = Math.max(s.vt, Math.min(t0, values.initialHold + progressFromTurnDeg(localHeadOf(s)) * values.sweepDuration));
+        if (!s.indeterminate) s.label = startupPercentLabel(progressFromTurnDeg(localHeadOf(s)));
       }
       if (lastStartupScan) syncStartup(lastStartupScan);
+      if (state.startup) syncStartupBreathState(state.startup);
       return;
     }
     const dt = Math.min(Math.max(Number(dtReal) || 0, 0), 0.1) * state.speed;
@@ -3502,6 +3769,9 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
 
     if (state.bubbleFocusAge < BUBBLE_FOCUS_DUR) {
       state.bubbleFocusAge = Math.min(BUBBLE_FOCUS_DUR, state.bubbleFocusAge + dt);
+    }
+    if (state.homeSettleAge != null && state.homeSettleAge < STARTUP_HOME_SETTLE.durationSec) {
+      state.homeSettleAge = Math.min(STARTUP_HOME_SETTLE.durationSec, state.homeSettleAge + dt);
     }
     hover.update(dt);
 
@@ -3681,6 +3951,56 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
         state.lastClickTarget = 'warnLine';
         return true;
       }
+    }
+
+    // 原位展开态命中互斥：屏蔽概览桶点击；active 态点交互项目段=选中项目、点缝隙/环心/ghost 不激活、点环外空白=返回；
+    // 进退动画（loading/entering/leaving）中只允许返回（点环外空白）。
+    if (S.analysisDrillMode) {
+      const pose = S.poseC || { cx: CX, cy: CY, s: 1 };
+      const sc = pose.s || 1;
+      const r = Math.hypot((x - pose.cx) / sc, (y - pose.cy) / sc);
+      if (S.analysisDrillPhase === 'active') {
+        setMouse(x, y, true);
+        syncHoverTargets(L, S, hooks);
+        const uiAct = hover.drillUiAction();
+        if (uiAct === 'closeExpanded') {
+          state.lastClickTarget = 'drill:closeExpanded';
+          return hooks?.onDrillCloseExpanded ? hooks.onDrillCloseExpanded() : true;
+        }
+        if (uiAct === 'expandedCardBody') {
+          state.lastClickTarget = 'drill:expandedCard';
+          return true;
+        }
+        if (uiAct === 'toggleLegend') {
+          state.lastClickTarget = 'drill:toggleLegend';
+          return hooks?.onDrillToggleLegend ? hooks.onDrillToggleLegend() : true;
+        }
+        if (uiAct === 'legendBody') {
+          state.lastClickTarget = 'drill:legend';
+          return true;
+        }
+        const segKey = hover.drillTarget();
+        if (segKey && hooks?.onDrillSegment) {
+          state.lastClickTarget = segKey;
+          return hooks.onDrillSegment(segKey, { fromLabel: hover.drillHitFromLabel() });
+        }
+        if (r <= RING.ghostOut + 4) {
+          state.lastClickTarget = 'drill:inert';
+          return false;
+        }
+        if (hooks?.onDrillBack) {
+          state.lastClickTarget = 'drill:back';
+          return hooks.onDrillBack();
+        }
+        return false;
+      }
+      if ((S.analysisDrillPhase === 'loading' || S.analysisDrillPhase === 'entering') && r > RING.ghostOut + 4) {
+        if (hooks?.onDrillBack) {
+          state.lastClickTarget = 'drill:back';
+          return hooks.onDrillBack();
+        }
+      }
+      return false;
     }
 
     // Use exactly the hover geometry, including projected labels and chrome exclusions.
@@ -3923,7 +4243,12 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
 
   function cursorStyleAt(x, y, L, S, hooks = null) {
     if (state.startup) return 'default';
-    if (S?.analysisDrill && hover.sectorTarget()) return 'pointer';
+    if (S?.analysisDrillMode && S.analysisDrillPhase === 'active') {
+      const uiAct = hover.drillUiAction();
+      if (uiAct === 'toggleLegend' || uiAct === 'closeExpanded' || hover.drillTarget()) return 'pointer';
+      if (uiAct === 'legendBody' || uiAct === 'expandedCardBody') return 'default';
+    }
+    if (!S?.analysisDrillMode && S?.analysisDrill && hover.sectorTarget()) return 'pointer';
     const chromeOffset = hooks ? hooks.chromeOffset || null : null;
     const scanStatus = hooks ? hooks.scanStatus || null : null;
     const wdAvailable = Boolean(S && S.warnDetail && S.warnDetail.available);
@@ -4028,5 +4353,6 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     enterConfig,
     handleAction,
     closeWarnDetail,
+    clearHomeSettle,
   };
 }

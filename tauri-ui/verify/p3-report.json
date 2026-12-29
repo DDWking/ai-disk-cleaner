@@ -14,7 +14,7 @@
     "pre-first-packet (preparing) keeps ring locked with running bubble and hidden DOM panel/bar",
     "ring-lock:pre-first-packet",
     "double-click confirmOk issues ai_start once; running bubble and bottom bar update immediately",
-    "after smooth catch-up, arc equals center at 60%",
+    "after smooth cruise catch-up, arc equals center at 60%",
     "details overlay shows token usage and saved status without shifting ring",
     "closing details restores running bubble",
     "ring-lock:running",
@@ -32,29 +32,46 @@
     "publication receipt enables summary & counts immediately before 95->100 tail finishes",
     "publication gates 100 and real counts without reidentify",
     "ring-lock:summary",
-    "960x600 sector and card",
+    "1.5s flash completes and hands off before multi-viewport drill suite",
+    "960x600 sector enters in-place drill without lane shift",
+    "960x600 item and plan controls fit the drill strip",
+    "960x600 explicit bucket detail scrolls to focused ID in clear lane",
+    "960x600 details return to same drill and blade",
+    "960x600 drill Esc returns cleanly to summary",
+    "960x600 all pages sorted globally",
     "path opt-in and wraps",
     "keyboard switches and collapses path",
-    "960x600 all pages sorted globally",
     "list and card share identity",
     "plan view keeps split lane active",
     "closing plan returns to cards in split lane",
     "ring-lock:after-close-cards-to-summary",
     "closing cards clears lane layout back to overlay",
-    "720x450 sector and card",
-    "path opt-in and wraps",
-    "keyboard switches and collapses path",
+    "720x450 sector enters in-place drill without lane shift",
+    "720x450 item and plan controls fit the drill strip",
+    "720x450 explicit bucket detail scrolls to focused ID in clear lane",
+    "720x450 details return to same drill and blade",
+    "720x450 drill Esc returns cleanly to summary",
     "720x450 all pages sorted globally",
-    "list and card share identity",
-    "720x900 sector and card",
     "path opt-in and wraps",
     "keyboard switches and collapses path",
+    "list and card share identity",
+    "720x900 sector enters in-place drill without lane shift",
+    "720x900 item and plan controls fit the drill strip",
+    "720x900 explicit bucket detail scrolls to focused ID in clear lane",
+    "720x900 details return to same drill and blade",
+    "720x900 drill Esc returns cleanly to summary",
     "720x900 all pages sorted globally",
-    "list and card share identity",
-    "1360x620 sector and card",
     "path opt-in and wraps",
     "keyboard switches and collapses path",
+    "list and card share identity",
+    "1360x620 sector enters in-place drill without lane shift",
+    "1360x620 item and plan controls fit the drill strip",
+    "1360x620 explicit bucket detail scrolls to focused ID in clear lane",
+    "1360x620 details return to same drill and blade",
+    "1360x620 drill Esc returns cleanly to summary",
     "1360x620 all pages sorted globally",
+    "path opt-in and wraps",
+    "keyboard switches and collapses path",
     "list and card share identity",
     "closing summary hides panel and restores ready bubble without lane residue",
     "ring-lock:after-close-summary",
@@ -96,15 +113,26 @@
     "ring-lock:1280x800-summary",
     "ring-lock:1280x800-after-close-cards",
     "ring-lock:1280x800-after-close-summary",
-    "smooth:entry-319-to-339.5",
-    "smooth:isolated-+5pp-60Hz",
-    "smooth:30-60-120Hz-dt-normalized",
-    "smooth:continuous-packets-monotonic-capped",
-    "smooth:mid-flight-pause-freeze-and-resume",
-    "smooth:incomplete-auto-retry-continuity",
-    "smooth:95-cap-publish-tail-and-return-319",
-    "drill opens immediately before publish tail finishes",
-    "smooth:cancel-clears-display-and-rate-limited-return",
+    "cruise:entry-319-to-339.5-cap-180",
+    "cruise:entry-mid-pause-freeze-and-resume",
+    "cruise:isolated-+5pp-60Hz-and-land",
+    "cruise:30-60-120Hz-and-jank-instant-lap-and-flash",
+    "cruise:page-replays-mixed-network-uniform-stall",
+    "cruise:pause-freeze-resume-retry-and-stale-reject",
+    "cruise:publish-chain-4-entries-visibility-and-handoff-180",
+    "18G-1 finishing active right after publish",
+    "18G-1 drill click during finishing is queued without premature view switch",
+    "18G-1 close click overwrites pendingIntent to close while staying in summary",
+    "18G-1 mid-flash still holds summary with 100% flash active",
+    "18G-1 sector click mid-flash overwrites queue to openBucket(cache) without early switch",
+    "18G-1 after flash & handoff, executes last queued intent (cache in-place drill) with zero old flash",
+    "18G-2 close queued during finishing keeps summary open",
+    "18G-2 queued close executes after flash & handoff",
+    "18G-3 version switch queued during finishing keeps new receipt",
+    "18G-3 queued version switch executes after flash & handoff without old flash",
+    "18G-4 drill queued before invalidation",
+    "18G-4 invalidation drops queued drill immediately and plays no success flash",
+    "cruise:cancel-clears-display-and-180-rate-limited-return",
     "bubble:running-anchor-width-lines-zero-buttons",
     "bubble:bar-demo-geometry-and-orange-pause-hover",
     "ring-lock:1280x800-details-open",
@@ -140,7 +168,7 @@
       "w": 720,
       "h": 900,
       "right": 706,
-      "bottom": 787.9375,
+      "bottom": 762.34375,
       "clearance": 33.37500000000006
     },
     {
@@ -292,14 +320,6 @@
       "cmd": "ai_items",
       "args": {
         "publicationId": "ledger-7",
-        "bucket": "cache",
-        "cursor": null
-      }
-    },
-    {
-      "cmd": "ai_items",
-      "args": {
-        "publicationId": "ledger-7",
         "bucket": "all",
         "cursor": null
       }
@@ -324,14 +344,6 @@
       "cmd": "ai_items",
       "args": {
         "publicationId": "ledger-7",
-        "bucket": "cache",
-        "cursor": null
-      }
-    },
-    {
-      "cmd": "ai_items",
-      "args": {
-        "publicationId": "ledger-7",
         "bucket": "all",
         "cursor": null
       }
@@ -350,14 +362,6 @@
         "publicationId": "ledger-7",
         "bucket": "all",
         "cursor": "ledger-7:all:80"
-      }
-    },
-    {
-      "cmd": "ai_items",
-      "args": {
-        "publicationId": "ledger-7",
-        "bucket": "cache",
-        "cursor": null
       }
     },
     {
@@ -814,24 +818,6 @@
       }
     },
     {
-      "cmd": "ai_pause",
-      "args": {
-        "jobId": "job-10"
-      }
-    },
-    {
-      "cmd": "ai_resume",
-      "args": {
-        "jobId": "job-10"
-      }
-    },
-    {
-      "cmd": "ai_retry_failed",
-      "args": {
-        "jobId": "job-10"
-      }
-    },
-    {
       "cmd": "ai_prepare",
       "args": {
         "scanId": 12
@@ -857,27 +843,15 @@
       }
     },
     {
-      "cmd": "ai_items",
+      "cmd": "ai_pause",
       "args": {
-        "publicationId": "ledger-7",
-        "bucket": "all",
-        "cursor": null
+        "jobId": "job-11"
       }
     },
     {
-      "cmd": "ai_items",
+      "cmd": "ai_resume",
       "args": {
-        "publicationId": "ledger-7",
-        "bucket": "all",
-        "cursor": "ledger-7:all:40"
-      }
-    },
-    {
-      "cmd": "ai_items",
-      "args": {
-        "publicationId": "ledger-7",
-        "bucket": "all",
-        "cursor": "ledger-7:all:80"
+        "jobId": "job-11"
       }
     },
     {
@@ -906,18 +880,6 @@
       }
     },
     {
-      "cmd": "ai_cancel",
-      "args": {
-        "jobId": "job-12"
-      }
-    },
-    {
-      "cmd": "ai_prepare",
-      "args": {
-        "scanId": 13
-      }
-    },
-    {
       "cmd": "ai_prepare",
       "args": {
         "scanId": 14
@@ -932,7 +894,7 @@
     {
       "cmd": "ai_start",
       "args": {
-        "ticket": "ticket-38",
+        "ticket": "ticket-37",
         "mode": "new"
       }
     },
@@ -943,39 +905,522 @@
       }
     },
     {
-      "cmd": "ai_pause",
+      "cmd": "ai_prepare",
       "args": {
-        "jobId": "job-13"
-      }
-    },
-    {
-      "cmd": "ai_retry_failed",
-      "args": {
-        "jobId": "job-13"
-      }
-    },
-    {
-      "cmd": "ai_resume",
-      "args": {
-        "jobId": "job-13"
-      }
-    },
-    {
-      "cmd": "ai_pause",
-      "args": {
-        "jobId": "job-13"
-      }
-    },
-    {
-      "cmd": "ai_cancel",
-      "args": {
-        "jobId": "job-13"
+        "scanId": 15
       }
     },
     {
       "cmd": "ai_prepare",
       "args": {
-        "scanId": 14
+        "scanId": 15
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-39",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-14"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 16
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 16
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-41",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-15"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 17
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 17
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-43",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-16"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 18
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 18
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-45",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-17"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 19
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 19
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-47",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-18"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 20
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 20
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-49",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-19"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 21
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 21
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-51",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-20"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 22
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 22
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-53",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-21"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-21"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-21"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-21"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 23
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 23
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-55",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-22"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 24
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 24
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-57",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-23"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 25
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 25
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-59",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-24"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 26
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 26
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-61",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-25"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 27
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 27
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-63",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-26"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 28
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 28
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-65",
+        "mode": "resume"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-27"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "",
+        "action": "reset"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 29
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 29
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-67",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-28"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 29
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 29
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 30
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 30
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-71",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-29"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-29"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 30
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 31
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 31
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-74",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-30"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-30"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-30"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-30"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-30"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-30"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 31
       }
     }
   ],
@@ -1035,7 +1480,11 @@
     ],
     [
       "unstarted",
-      23
+      218
+    ],
+    [
+      "unstarted",
+      105
     ],
     [
       "failed-0",

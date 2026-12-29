@@ -52,7 +52,7 @@
           "reason": "truncated",
           "source": "readback",
           "diagnostics": null,
-          "updatedAt": 1.6166000000000005
+          "updatedAt": 1.6046000000000005
         },
         "pollCalls": 1
       }
@@ -72,7 +72,7 @@
           "reason": "timeout",
           "source": "timeout",
           "diagnostics": null,
-          "updatedAt": 3.748500000000002
+          "updatedAt": 3.748400000000002
         }
       }
     },

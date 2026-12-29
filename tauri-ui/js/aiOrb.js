@@ -16,7 +16,7 @@ export function createReviewOrb(panel, togglePlan) {
   const number = document.createElement('strong'), size = document.createElement('span');
   ball.append(number, size);
   const token = element('span', 'ai-flight');
-  const marks = new Map();
+  const marks = [], bucketCounts = new Map(), selectedIds = new Set();
   const hover = makeSpring(), lift = makeSpring();
   let inside = false, pending = false, flight, clock = 0, lastPlan, anchor;
   ball.addEventListener('click', togglePlan);
@@ -45,7 +45,7 @@ export function createReviewOrb(panel, togglePlan) {
   }
   function hide() {
     detach();
-    for (const mark of marks.values()) if (!mark.hidden) mark.hidden = true;
+    for (const mark of marks) if (!mark.hidden) mark.hidden = true;
   }
   function fly(item, inward, point) {
     if (ball.hidden) return;
@@ -54,8 +54,9 @@ export function createReviewOrb(panel, togglePlan) {
     token.textContent = `${inward ? '纳入' : '移出'} · ${item.displayName}`;
     token.classList.toggle('out', !inward);
   }
-  function draw(s, S, m, width) {
-    if (!['summary', 'cards', 'plan'].includes(s.view)) return hide();
+  function draw(s, S, m, layout) {
+    const expanded = s.view === 'drill' && s.drill?.phase === 'active';
+    if (!expanded && !['summary', 'cards', 'plan'].includes(s.view)) return hide();
     const { plan, drill } = s;
     const scale = m.viewScale;
     if (plan !== lastPlan) {
@@ -63,41 +64,63 @@ export function createReviewOrb(panel, togglePlan) {
       number.textContent = plan.items.length;
       size.textContent = capacity(plan.bytes);
       ball.setAttribute('aria-label', `核对清单，${number.textContent} 项，${plan.bytes} 字节`);
-      for (const mark of marks.values()) mark.textContent = '';
-      for (const { bucket } of plan.items) {
-        if (!marks.has(bucket)) marks.set(bucket, element('span', 'ai-sector-count'));
-        const mark = marks.get(bucket);
-        mark.dataset.bucket = bucket;
-        mark.textContent = Number(mark.textContent) + 1;
+      bucketCounts.clear();
+      selectedIds.clear();
+      for (const { bucket, objectId } of plan.items) {
+        bucketCounts.set(bucket, (bucketCounts.get(bucket) || 0) + 1);
+        selectedIds.add(objectId);
       }
     }
-    for (const [bucket, mark] of marks) {
-      const a = S.specC.arcs.find(arc => arc.bucketId === bucket);
-      mark.hidden = !a || !mark.textContent;
-      if (mark.hidden) continue;
+    // Bind counts to visible IDs (including grouped arcs), never to a bucket's first child.
+    // Off-page and zero-share objects still count in the publication-wide orb.
+    let used = 0;
+    for (const a of S.specC.arcs) {
+      if (!plan.items.length || a.ghost) continue;
+      const count = a.drillSegment
+        ? a.interactive && a.memberIds.reduce((n, id) => n + Number(selectedIds.has(id)), 0)
+        : bucketCounts.get(a.bucketId);
+      if (!count) continue;
+      const mark = marks[used++] ??= element('span', 'ai-sector-count');
+      if (mark.hidden) mark.hidden = false;
+      if (mark.dataset.bucket !== a.bucketId) mark.dataset.bucket = a.bucketId;
+      if (mark.dataset.segment !== (a.drillKey || '')) mark.dataset.segment = a.drillKey || '';
+      if (mark.textContent !== String(count)) {
+        mark.dataset.role = 'selected-plan-count';
+        mark.textContent = count;
+        mark.setAttribute('aria-label', `已选 ${count} 项`);
+      }
       const mid = (a.a0 + a.a1) * Math.PI / 360;
-      // Leave the native capacity label at the centre of the band.
-      const r = (a.r0 + .78 * (a.r1 - a.r0)) * S.poseC.s;
+      // Visually partitioned into the outer radial band (r≈193) away from inner publish verdict dots (r=142) and mid-band capacity numbers (r=167).
+      const r = (a.r0 + .82 * (a.r1 - a.r0)) * S.poseC.s;
       mark.style.transform = `translate(${(S.poseC.cx + r * Math.cos(mid)) * scale}px, ${(S.poseC.cy + r * Math.sin(mid)) * scale}px) translate(-50%,-50%)`;
     }
-    if (s.view !== 'plan' && (!drill?.cards[drill.index] || drill.loading)) return detach();
+    for (; used < marks.length; ++used) if (!marks[used].hidden) marks[used].hidden = true;
+    if (!expanded && s.view !== 'plan' && (!drill?.cards[drill.index] || drill.loading)) return detach();
     if (ball.hidden) {
       anchor = getDockedBladeGeometry(S).centerLogical;
       ball.hidden = false;
     }
-    const x = m.vpW - m.stageX - Math.round(24 * scale) - width + 42;
-    const y = parseFloat(panel.style.top) + 38;
+    // In drill the orb has its own slot in the control bar; the blade stays on tour.
+    ball.classList.toggle('ai-orb-drill', expanded);
+    const item = expanded && !!drill.tour?.currentObjectId;
+    const x = expanded ? m.stageW / 2 - (item ? 239 : 155) * layout.barScale
+      : m.vpW - m.stageX - Math.round(24 * scale) - layout.width + 42;
+    const y = expanded ? layout.barTop + (item ? 33 : 23) * layout.barScale : parseFloat(panel.style.top) + 38;
+    if (expanded) { lift.x = 1; lift.v = 0; }
     const f = lift.x;
     const arc = Math.sin(Math.PI * f);
     const dx = (anchor.x * scale - x) * (1 - f);
     const dy = (anchor.y * scale - y) * (1 - f) - 40 * arc;
-    S.specC.blade.alpha = Math.max(0, 1 - f * 2);
-    S.spiritDocked = false;
+    if (!expanded) {
+      S.specC.blade.alpha = Math.max(0, 1 - f * 2);
+      S.spiritDocked = false;
+    }
     pending = s.view === 'cards' && !!drill?.followUp?.pending;
     ball.classList.toggle('waiting', pending);
     const pulse = pending ? .034 * Math.sin(clock * 6) : 0;
     ball.style.setProperty('--turn', `${clock * 210}deg`);
-    ball.style.transform = `translate(${x + dx}px,${y + dy - 3 * hover.x}px) translate(-50%,-50%) scale(${.16 + .84*f + .11*hover.x + pulse})`;
+    const zoom = expanded ? layout.barScale * (item ? .83 : .66) : 1;
+    ball.style.transform = `translate(${x + dx}px,${y + dy - 3 * hover.x}px) translate(-50%,-50%) scale(${zoom * (.16 + .84*f + .11*hover.x + pulse)})`;
     if (flight) {
       const t = flight.inward ? flight.t : 1 - flight.t;
       const bend = Math.sin(t * Math.PI);

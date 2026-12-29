@@ -1,0 +1,298 @@
+{
+  "ok": true,
+  "checks": [
+    "C-gold-30",
+    "C-gold-60",
+    "C-gold-120",
+    "C-preempt-60",
+    "C-batches-60",
+    "C-plan-60",
+    "C-group-60",
+    "C-resize-60",
+    "C-motion-960x600",
+    "C-motion-720x450",
+    "C-motion-720x900",
+    "C-motion-1360x620",
+    "C-motion-854x533"
+  ],
+  "samples": [
+    {
+      "hz": 30,
+      "scenario": "gold",
+      "frames": 431,
+      "peak": 6.000000000000028,
+      "maxError": 5.684341886080802e-14,
+      "labelChecks": 1901,
+      "movingRects": 257,
+      "crossings": 2,
+      "queue": [
+        "wsl",
+        "setup",
+        "wcache",
+        "temp",
+        "bin"
+      ],
+      "firstMs": 2100,
+      "openMs": 366.6666666666667,
+      "closeMs": 200,
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "gold",
+      "frames": 1437,
+      "peak": 3.0000000000000284,
+      "maxError": 5.684341886080802e-14,
+      "labelChecks": 7252,
+      "movingRects": 509,
+      "crossings": 2,
+      "queue": [
+        "wsl",
+        "setup",
+        "wcache",
+        "temp",
+        "bin"
+      ],
+      "firstMs": 2100,
+      "openMs": 366.6666666666667,
+      "idle": {
+        "seconds": 10,
+        "frames": 600,
+        "angle": 287.6103448266613,
+        "selected": [
+          "other_0"
+        ],
+        "calls": []
+      },
+      "closeMs": 200,
+      "models": 0
+    },
+    {
+      "hz": 120,
+      "scenario": "gold",
+      "frames": 1649,
+      "peak": 1.5000000000000568,
+      "maxError": 0,
+      "labelChecks": 7154,
+      "movingRects": 987,
+      "crossings": 2,
+      "queue": [
+        "wsl",
+        "setup",
+        "wcache",
+        "temp",
+        "bin"
+      ],
+      "firstMs": 2100,
+      "openMs": 366.6666666666667,
+      "closeMs": 200,
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "preempt",
+      "frames": 413,
+      "peak": 3.000000000000057,
+      "maxError": 0,
+      "labelChecks": 2194,
+      "movingRects": 212,
+      "crossings": 1,
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "batches",
+      "frames": 537,
+      "peak": 3.0000000000002274,
+      "maxError": 1.1368683772161603e-13,
+      "labelChecks": 1887,
+      "movingRects": 403,
+      "crossings": 3,
+      "batches": [
+        {
+          "ids": [
+            "t11",
+            "t10",
+            "t9",
+            "t8",
+            "t7"
+          ],
+          "bytes": 7600,
+          "local": false
+        },
+        {
+          "ids": [
+            "t6",
+            "t5",
+            "t4",
+            "t3",
+            "t2"
+          ],
+          "bytes": 4000,
+          "local": true
+        },
+        {
+          "ids": [
+            "t1",
+            "t0"
+          ],
+          "bytes": 2300,
+          "local": true
+        }
+      ],
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "plan",
+      "frames": 537,
+      "peak": 3.0000000000002274,
+      "maxError": 1.1368683772161603e-13,
+      "labelChecks": 1887,
+      "movingRects": 403,
+      "crossings": 3,
+      "batches": [
+        {
+          "ids": [
+            "t11",
+            "t10",
+            "t9",
+            "t8",
+            "t7"
+          ],
+          "bytes": 7600,
+          "local": false
+        },
+        {
+          "ids": [
+            "t6",
+            "t5",
+            "t4",
+            "t3",
+            "t2"
+          ],
+          "bytes": 4000,
+          "local": true
+        },
+        {
+          "ids": [
+            "t1",
+            "t0"
+          ],
+          "bytes": 2300,
+          "local": true
+        }
+      ],
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "group",
+      "frames": 92,
+      "peak": 3,
+      "maxError": 0,
+      "labelChecks": 225,
+      "movingRects": 42,
+      "crossings": 1,
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "resize",
+      "frames": 78,
+      "peak": 0.7319443001217678,
+      "maxError": 0,
+      "labelChecks": 93,
+      "movingRects": 27,
+      "crossings": 0,
+      "models": 0,
+      "resize": {
+        "id": "t0",
+        "kind": "tail",
+        "key": "drill:tail",
+        "focused": "drill:tail",
+        "error": 0
+      }
+    },
+    {
+      "hz": 60,
+      "scenario": "viewport",
+      "frames": 216,
+      "peak": 3.0000000000002274,
+      "maxError": 1.1368683772161603e-13,
+      "labelChecks": 676,
+      "movingRects": 164,
+      "crossings": 1,
+      "viewport": [
+        960,
+        600,
+        1
+      ],
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "viewport",
+      "frames": 215,
+      "peak": 3.0000000000002274,
+      "maxError": 0,
+      "labelChecks": 336,
+      "movingRects": 163,
+      "crossings": 2,
+      "viewport": [
+        720,
+        450,
+        1
+      ],
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "viewport",
+      "frames": 215,
+      "peak": 3.0000000000002274,
+      "maxError": 2.2737367544323206e-13,
+      "labelChecks": 336,
+      "movingRects": 162,
+      "crossings": 2,
+      "viewport": [
+        720,
+        900,
+        1
+      ],
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "viewport",
+      "frames": 215,
+      "peak": 3.0000000000004547,
+      "maxError": 0,
+      "labelChecks": 672,
+      "movingRects": 163,
+      "crossings": 2,
+      "viewport": [
+        1360,
+        620,
+        1
+      ],
+      "models": 0
+    },
+    {
+      "hz": 60,
+      "scenario": "viewport",
+      "frames": 214,
+      "peak": 3.0000000000004547,
+      "maxError": 0,
+      "labelChecks": 334,
+      "movingRects": 161,
+      "crossings": 2,
+      "viewport": [
+        854,
+        533,
+        1.5
+      ],
+      "models": 0
+    }
+  ]
+}

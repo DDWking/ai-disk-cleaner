@@ -303,6 +303,9 @@ export function createHoverController() {
     bladeNormAng: 0,
     footer: false,
     sectorId: null,
+    drillSegKey: null,
+    drillUiAction: null,
+    drillHitFromLabel: false,
     bubbleBtnKey: null,
     bubbleBtnRects: new Map(),
     cfgKey: null,
@@ -353,6 +356,9 @@ export function createHoverController() {
     targets.bladeNormAng = 0;
     targets.footer = false;
     targets.sectorId = null;
+    targets.drillSegKey = null;
+    targets.drillUiAction = null;
+    targets.drillHitFromLabel = false;
     targets.bubbleBtnKey = null;
     targets.cfgKey = null;
     targets.fixedBtn = false;
@@ -466,6 +472,9 @@ export function createHoverController() {
     let bladeNormAng = 0;
     let footerHit = false;
     let sectorId = null;
+    let drillSegKey = null;
+    let drillUiAction = null;
+    let drillHitFromLabel = false;
     let bubbleBtnKey = null;
     let cfgKey = null;
     let fixedBtnHit = false;
@@ -612,8 +621,90 @@ export function createHoverController() {
       }
     }
 
-    // 8) 圆环扇区（本体 + 外部标签双向命中，在真实扫描/fixture/快照假数据下均有效）
-    if (
+    // 8) 圆环扇区与原位展开项目命中严格互斥：
+    // - 展开态（S.analysisDrillMode）：屏蔽概览桶命中与外标签命中；仅在 active 态做精确弧段内命中（缝隙/环心/ghost/空白零激活）；
+    // - 非展开态：保持既有概览桶本体 + 外标签双向命中。
+    if (S.analysisDrillMode) {
+      if (S.analysisDrillPhase !== 'active') {
+        for (const [key, sp] of sectorMap.entries()) {
+          if (key.startsWith('drill:')) {
+            sp.x = 0;
+            sp.v = 0;
+          }
+        }
+      } else if (
+        !warnDetailCovered &&
+        !cfgKey &&
+        !bubbleBtnKey &&
+        !fixedBtnHit &&
+        !bubbleCovered &&
+        !configCovered &&
+        navIdx < 0 &&
+        !settingsBtnHit &&
+        !pipHit &&
+        !brandHit &&
+        !warnHit &&
+        !bladeHit &&
+        !isScanning &&
+        !S.driveSwitching &&
+        (S.ovA || 0) > 0.5 &&
+        S.specC &&
+        Array.isArray(S.specC.arcs) &&
+        S.specC.arcs.length > 0
+      ) {
+        // 8a) 展开态信息层控件与外圈标签命中（与画布绘制共用同一布局几何，按 drillKey/objectId/groupId 匹配，引线不作热区）
+        const drOv = S.drillOverlay;
+        if (drOv) {
+          if (drOv.expandedCloseRect && inRect(mx, my, drOv.expandedCloseRect, 2)) {
+            drillUiAction = 'closeExpanded';
+            activeLabel = 'drill:closeExpanded';
+          } else if (drOv.expandedCard?.rect && inRect(mx, my, drOv.expandedCard.rect, 0)) {
+            drillUiAction = 'expandedCardBody';
+            activeLabel = 'drill:expandedCard';
+          } else if (drOv.legend && drOv.legend.alpha > 0.25 && drOv.legend.toggleRect && inRect(mx, my, drOv.legend.toggleRect, 2)) {
+            drillUiAction = 'toggleLegend';
+            activeLabel = 'drill:toggleLegend';
+          } else if (drOv.legend && drOv.legend.alpha > 0.25 && drOv.legend.rect && inRect(mx, my, drOv.legend.rect, 0)) {
+            drillUiAction = 'legendBody';
+            activeLabel = 'drill:legend';
+          } else if (Array.isArray(drOv.labels)) {
+            for (const lb of drOv.labels) {
+              if (!lb.interactive || lb.alpha <= 0.25 || lb.suppressedByExpanded) continue;
+              if (drOv.expandedCard && drOv.expandedCard.drillKey === lb.drillKey) continue;
+              if (inRect(mx, my, lb.hitRect, 0)) {
+                drillSegKey = lb.drillKey;
+                drillHitFromLabel = true;
+                activeLabel = lb.drillKey;
+                break;
+              }
+            }
+          }
+        }
+        // 8b) 展开态圆环弧段精确命中（与外圈标签返回同一 drillKey）
+        if (!drillUiAction && !drillSegKey) {
+          const pose = S.poseC || { cx: CX, cy: CY, s: 1 };
+          const sc = pose.s || 1;
+          const dx = (mx - pose.cx) / sc;
+          const dy = (my - pose.cy) / sc;
+          const r = Math.hypot(dx, dy);
+          const ang = (((Math.atan2(dy, dx) / D2R) % 360) + 360) % 360;
+          for (const arc of S.specC.arcs) {
+            if (!arc.drillSegment || !arc.interactive || arc.ghost || !arc.drillKey) continue;
+            const baseR0 = arc.baseR0 != null ? arc.baseR0 : arc.r0;
+            const baseR1 = arc.baseR1 != null ? arc.baseR1 : arc.r1;
+            if (r < baseR0 || r > baseR1) continue;
+            const a0Norm = ((arc.a0 % 360) + 360) % 360;
+            const span = arc.a1 - arc.a0;
+            const rel = (((ang - a0Norm) % 360) + 360) % 360;
+            if (rel <= span) {
+              drillSegKey = arc.drillKey;
+              activeLabel = drillSegKey;
+              break;
+            }
+          }
+        }
+      }
+    } else if (
       !warnDetailCovered &&
       !cfgKey &&
       !bubbleBtnKey &&
@@ -695,6 +786,9 @@ export function createHoverController() {
     targets.bladeNormAng = bladeNormAng;
     targets.footer = footerHit;
     targets.sectorId = sectorId;
+    targets.drillSegKey = drillSegKey;
+    targets.drillUiAction = drillUiAction;
+    targets.drillHitFromLabel = drillHitFromLabel;
     targets.bubbleBtnKey = bubbleBtnKey;
     targets.cfgKey = cfgKey;
     targets.fixedBtn = fixedBtnHit;
@@ -815,13 +909,14 @@ export function createHoverController() {
 
     stepSpring(footer, targets.footer ? 1 : 0, dt, 240, 22);
 
-    // 4) 圆环扇区
-    if (targets.sectorId) getSectorSpring(targets.sectorId);
+    // 4) 圆环扇区 / 展开项目段（与桶键隔离，互不串扰）
+    const activeArcKey = targets.drillSegKey || targets.sectorId;
+    if (activeArcKey) getSectorSpring(activeArcKey);
     const sectorsOut = {};
     let maxSector = 0;
     let activeSectorId = null;
     for (const [id, sp] of sectorMap.entries()) {
-      const val = stepSpring(sp, targets.sectorId === id ? 1 : 0, dt, 290, 20);
+      const val = stepSpring(sp, activeArcKey === id ? 1 : 0, dt, 290, 20);
       const clamped = clamp01(val);
       if (clamped > 0.001 || Math.abs(sp.v) > 0.005) {
         sectorsOut[id] = { p: clamped, overshoot: val };
@@ -934,11 +1029,19 @@ export function createHoverController() {
         totalSpan += Math.max(0, a.a1 - a.a0);
       }
       let anyPopped = false;
+      const drillTransitioning = Boolean(S.analysisDrillMode && S.analysisDrillPhase !== 'active');
       for (const a of S.specC.arcs) {
         if (a.ghost) continue;
         if (a.baseR0 == null) a.baseR0 = a.r0;
         if (a.baseR1 == null) a.baseR1 = a.r1;
-        const id = a.bucketId || a.cat;
+        if (drillTransitioning) {
+          a.hover = 0;
+          a.hoverOvershoot = 0;
+          a.r0 = a.baseR0;
+          a.r1 = a.baseR1;
+          continue;
+        }
+        const id = a.drillSegment ? (a.interactive ? a.drillKey : null) : (S.analysisDrillMode ? null : (a.bucketId || a.cat));
         const st = id && hx.sectors[id] ? hx.sectors[id] : null;
         const h = st ? st.p : 0;
         const hOver = st ? Math.max(0, st.overshoot) : 0;
@@ -1076,6 +1179,10 @@ export function createHoverController() {
       footer: r3(hx.footer.p),
       maxSector: r3(hx.maxSector),
       activeSectorId: hx.activeSectorId,
+      sectorTarget: targets.sectorId,
+      drillTarget: targets.drillSegKey,
+      drillUiAction: targets.drillUiAction,
+      drillHitFromLabel: targets.drillHitFromLabel,
       bubbleBtns,
       cfg,
       fixedBtn: hx.fixedBtn ? r3(hx.fixedBtn.p) : 0,
@@ -1090,6 +1197,9 @@ export function createHoverController() {
     getDebugSnapshot,
     getCurrent: () => lastFrameSnapshot,
     sectorTarget: () => targets.sectorId,
+    drillTarget: () => targets.drillSegKey,
+    drillUiAction: () => targets.drillUiAction,
+    drillHitFromLabel: () => targets.drillHitFromLabel,
   };
 }
 

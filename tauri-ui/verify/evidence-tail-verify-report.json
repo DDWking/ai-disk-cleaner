@@ -57,18 +57,18 @@
             "percent": 98
           }
         ],
-        "readyCatchupSec": 0.15,
-        "snapshotMorphAge": 1.153
+        "readyCatchupSec": 0.3,
+        "snapshotMorphAge": 1.465
       }
     },
     {
-      "name": "③ indeterminate 扫描与整理期全程零假 %，弧线严格遵守 0–90–99–100",
+      "name": "③ indeterminate 扫描、整理与 ready 期全程零假 %，弧线严格遵守 0–90–99–100",
       "ok": true,
       "detail": {
-        "scanMaxArcPct": 86.62,
+        "scanMaxArcPct": 86.6,
         "prepArcsPct": [
-          90.56,
-          95.37
+          90.17,
+          95.19
         ],
         "scanFakeFrames": 0,
         "prepFakeFrames": 0

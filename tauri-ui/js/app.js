@@ -678,6 +678,7 @@ async function triggerRealScan(path = null) {
   // 手动/初始扫描开启全新轮次（重置本轮自动补扫机会）；scanId=0 表示等待后端分配的新 id，不误伤快速完成事件
   stopEvidencePolling();
   flow.closeWarnDetail?.();
+  if (!flow.state.startup) flow.clearHomeSettle?.();
   analysis.invalidate('重新扫描');
   driveSwitch.cancelSettle();
   const rootPath = targetPath || `${DISK.letter}\\`;
@@ -813,6 +814,7 @@ async function switchRealDrive(targetIndex = -1) {
 
   blurConfigInputs();
   flow.closeWarnDetail?.();
+  flow.clearHomeSettle?.();
 
   // 先冻结当前视觉帧快照并启动 0.72s 轨道交换（飞行期间并发只读刷新盘卷身份，落位后再决定命中缓存或发 start_scan）
   const sw = driveSwitch.beginSwitch({
@@ -875,8 +877,11 @@ function viewHookForCurrentMode() {
         startup: flow.state.startup,
         chromeOffset,
         modelBadge,
+        homeSettleAge: flow.state.homeSettleAge,
       });
-      analysis.decorate(S, stage.getMetrics(), chromeOffset, L);
+      const metrics = stage.getMetrics();
+      analysis.syncDrillScale(metrics.viewScale, S.poseC?.s || 1);
+      analysis.decorate(S, metrics, chromeOffset, L);
       driveSwitch.applyOverrides(S, L, {
         bridgeState,
         chromeOffset,
@@ -1170,6 +1175,10 @@ function interactionHooks() {
     settingsOpen: settingsPage.isOpen(),
     chromeOffset: currentChromeOffset(),
     onSector: analysis.openBucket,
+    onDrillSegment: analysis.selectDrillSegment,
+    onDrillToggleLegend: analysis.toggleDrillLegend,
+    onDrillCloseExpanded: analysis.collapseExpandedLabel,
+    onDrillBack: analysis.close,
     onOpenSettings: () => {
       openSettingsView('ai');
     },
@@ -1262,6 +1271,7 @@ function snapshot() {
   const S = lastFrame ? lastFrame.S : null;
   const metrics = stage.getMetrics();
   const stStage = currentStartupStage();
+  const startupView = flow.state.startup ? flow.getValues().startup : null;
   return {
     tauriDesktop,
     mode: flow.state.mode,
@@ -1275,6 +1285,16 @@ function snapshot() {
       ...flow.state.startup,
       frame: undefined,
       exitFrame: undefined,
+      rebuildFade: startupView?.rebuildFade
+        ? {
+            active: true,
+            alpha: Number(startupView.rebuildFade.alpha.toFixed(4)),
+            elapsed: Number(startupView.rebuildFade.elapsed.toFixed(4)),
+            duration: startupView.rebuildFade.duration,
+            fromProgress: Number(startupView.rebuildFade.fromProgress.toFixed(4)),
+            effectiveArc: Number((startupView.rebuildFade.fromProgress * startupView.rebuildFade.alpha).toFixed(4)),
+          }
+        : null,
       arc: lastFrame.frame.progress,
       revealFrontDeg: lastFrame.frame.revealFrontDeg,
       percent: lastFrame.frame.percent,
@@ -1282,8 +1302,11 @@ function snapshot() {
       showPercent: Boolean(lastFrame.frame.badgeAlpha > 0.005),
       blade: lastFrame.frame.bladeAnglesDeg,
       cx: S.poseC.cx, cy: S.poseC.cy, radius: S.rOut,
-      caption: lastFrame.S && flow.state.startup
-        ? flow.getValues().startup?.caption || null
+      waitBreath: startupView?.waitBreath || null,
+      captionPillWidth: lastFrame?.captionPillWidth ?? null,
+      captionPillTargetWidth: lastFrame?.captionPillTargetWidth ?? null,
+      caption: lastFrame.S && startupView
+        ? startupView.caption || null
         : null,
     } : null,
     t: flow.state.t,
@@ -1347,6 +1370,7 @@ function snapshot() {
       };
     })(),
     ovA: S ? S.ovA : 0,
+    ovLabelC: S ? Number((S.ovLabelC || 0).toFixed(6)) : 0,
     logoAlpha: S ? S.logoAlpha : null,
     ringPose: S?.poseC ? { ...S.poseC } : null,
     bladeAng: S ? S.bladeAng : null,
@@ -1385,7 +1409,29 @@ function snapshot() {
       };
     })(),
     arcs: S && S.specC && S.specC.arcs
-      ? S.specC.arcs.map((a) => ({ cat: a.bucketId || a.cat, labelVisible: Boolean(a.cat), a0: a.a0, a1: a.a1, val: a.val, bytes: a.bytes }))
+      ? S.specC.arcs.map((a) => ({
+          cat: a.bucketId || a.cat,
+          labelVisible: Boolean(a.cat),
+          a0: a.a0,
+          a1: a.a1,
+          r0: a.r0,
+          r1: a.r1,
+          baseR0: a.baseR0 ?? a.r0,
+          baseR1: a.baseR1 ?? a.r1,
+          hover: a.hover || 0,
+          ghost: Boolean(a.ghost),
+          val: a.val,
+          valA: a.valA ?? 0,
+          bytes: a.bytes,
+          drillSegment: Boolean(a.drillSegment),
+          drillKey: a.drillKey || null,
+          segKind: a.segKind || null,
+          objectId: a.objectId || null,
+          groupId: a.groupId || null,
+          memberIds: a.drillSegment ? a.memberIds?.slice() : undefined,
+          interactive: a.drillSegment ? Boolean(a.interactive) : !a.ghost,
+          focusExpand: a.drillSegment ? (a.focusExpand || 0) : 0,
+        }))
       : [],
     center: S && S.center ? S.center.map((s) => ({ A: s.A, B: s.B, U: s.U, C: s.C, D: s.D || '', alpha: s.alpha })) : null,
     bubble: S && S.aiBubble

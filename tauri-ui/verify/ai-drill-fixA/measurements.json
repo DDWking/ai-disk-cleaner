@@ -1,0 +1,475 @@
+{
+  "goldTimeline": [
+    {
+      "ms": 120,
+      "goldT": 24.32,
+      "m": 0,
+      "expectM": 0,
+      "item0R0": 126,
+      "item0R1": 208,
+      "appR0": 126,
+      "appR1": 208,
+      "centerB": "",
+      "centerC": "",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    },
+    {
+      "ms": 130,
+      "goldT": 24.33,
+      "m": 0.000013,
+      "expectM": 0.000013,
+      "item0R0": 140,
+      "item0R1": 222,
+      "appR0": 126.0014,
+      "appR1": 208.0004,
+      "centerB": "",
+      "centerC": "",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    },
+    {
+      "ms": 290,
+      "goldT": 24.49,
+      "m": 0.0625,
+      "expectM": 0.0625,
+      "item0R0": 135.1875,
+      "item0R1": 217.1875,
+      "appR0": 132.6875,
+      "appR1": 210.0625,
+      "centerB": "723",
+      "centerC": "5 项 · 默认 0 项预选",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    },
+    {
+      "ms": 460,
+      "goldT": 24.66,
+      "m": 0.5,
+      "expectM": 0.5,
+      "item0R0": 127.75,
+      "item0R1": 209.75,
+      "appR0": 179.5,
+      "appR1": 224.5,
+      "centerB": "454",
+      "centerC": "5 项 · 默认 0 项预选",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    },
+    {
+      "ms": 630,
+      "goldT": 24.83,
+      "m": 0.9375,
+      "expectM": 0.9375,
+      "item0R0": 126,
+      "item0R1": 208,
+      "appR0": 226.3125,
+      "appR1": 238.9375,
+      "centerB": "184",
+      "centerC": "5 项 · 默认 0 项预选",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    },
+    {
+      "ms": 800,
+      "goldT": 25,
+      "m": 1,
+      "expectM": 1,
+      "item0R0": 126,
+      "item0R1": 208,
+      "appR0": 233,
+      "appR1": 241,
+      "centerB": "145",
+      "centerC": "5 项 · 默认 0 项预选",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    },
+    {
+      "ms": 1200,
+      "goldT": 25.4,
+      "m": 1,
+      "expectM": 1,
+      "item0R0": 126,
+      "item0R1": 208,
+      "appR0": 233,
+      "appR1": 241,
+      "centerB": "145",
+      "centerC": "5 项 · 默认 0 项预选",
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0
+    }
+  ],
+  "goldMaxEdgeErrPx": 1.953999628767633e-7,
+  "goldMaxAngleErrDeg": 4.999999987376214e-7,
+  "fastExpandDurationMs60Hz": {
+    "enterFrame": 8,
+    "activeFrame": 48,
+    "totalMs": 800
+  },
+  "slowExpand": {
+    "sawPartial": false,
+    "phase": "loading",
+    "m": 0,
+    "elapsedMs": 350,
+    "arcCount": 5,
+    "expandStartMs": 350,
+    "dataReadyMs": 350,
+    "startPhase": "entering",
+    "startM": 0,
+    "expandDurMs": 683.33,
+    "activeFrame": 41
+  },
+  "nonFirstBuckets": {
+    "app": {
+      "phase": "active",
+      "orderOk": true,
+      "segCount": 3,
+      "ghostCats": [
+        "cache",
+        "sys",
+        "data",
+        "other"
+      ],
+      "startMod": 339.5,
+      "endSpan": 360
+    },
+    "sys": {
+      "phase": "active",
+      "orderOk": true,
+      "segCount": 3,
+      "ghostCats": [
+        "cache",
+        "app",
+        "data",
+        "other"
+      ],
+      "startMod": 339.5,
+      "endSpan": 360
+    },
+    "data": {
+      "phase": "active",
+      "orderOk": true,
+      "segCount": 3,
+      "ghostCats": [
+        "cache",
+        "app",
+        "sys",
+        "other"
+      ],
+      "startMod": 339.5,
+      "endSpan": 360
+    },
+    "other": {
+      "phase": "active",
+      "orderOk": true,
+      "segCount": 3,
+      "ghostCats": [
+        "cache",
+        "app",
+        "sys",
+        "data"
+      ],
+      "startMod": 339.5,
+      "endSpan": 360
+    }
+  },
+  "emptyAndInvalid": {
+    "emptyRes": {
+      "phase": "summary",
+      "drill": null,
+      "segs": 0,
+      "notice": "该分类暂无可展开的建议项"
+    },
+    "staleRes": {
+      "phase": "summary",
+      "drill": null,
+      "segs": 0,
+      "notice": "本机版本已失效"
+    },
+    "ovRes": {
+      "phase": "drill",
+      "status": "unattributed",
+      "segs": 0,
+      "overviewArcs": 5
+    }
+  },
+  "sixViewports": [
+    {
+      "viewport": "1280x800@1",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0,
+      "barGapBelowGhost": 65
+    },
+    {
+      "viewport": "960x600@1",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0,
+      "barGapBelowGhost": 48.75
+    },
+    {
+      "viewport": "720x450@1",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0,
+      "barGapBelowGhost": 36.07
+    },
+    {
+      "viewport": "720x900@1",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0,
+      "barGapBelowGhost": 36.56
+    },
+    {
+      "viewport": "1360x620@1",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0,
+      "barGapBelowGhost": 50.37
+    },
+    {
+      "viewport": "854x533@1.5",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "maxEdgeErrPx": 0,
+      "maxAngleErrDeg": 0,
+      "barGapBelowGhost": 43.13
+    }
+  ],
+  "hitMutualExclusion": {
+    "segTested": 5,
+    "fullLeave": {
+      "frames": 41,
+      "ms": 683.33,
+      "maxPop": 0,
+      "monoOk": true,
+      "finalPhase": "summary"
+    }
+  },
+  "midFlightReversal": {
+    "midBeforeEsc": {
+      "phase": "entering",
+      "bucket": "cache",
+      "progress": 0.313725,
+      "m": 0.123512,
+      "clickElapsed": 0.333333,
+      "dataReady": true,
+      "dataReadyAt": 0,
+      "expandStartAt": 0.12,
+      "popDrill": 7.291667,
+      "projectionStatus": "ok",
+      "bucketBytes": 155692564480,
+      "weightSum": 155692564480,
+      "residualBytes": 0,
+      "segmentCount": 5,
+      "itemCount": 5,
+      "batchCount": 1,
+      "focusedKey": null,
+      "focusedObjectId": null,
+      "focusedGroupId": null,
+      "pagesLoaded": 1,
+      "nextCursor": null,
+      "lastCursor": null,
+      "sort": "risk",
+      "expandedLabelKey": null,
+      "legendCollapsed": false,
+      "isBatchLocal": false,
+      "tour": {
+        "autoPending": true,
+        "autoCancelled": false,
+        "activeElapsed": 0,
+        "index": -1,
+        "objectId": null,
+        "batchIndex": 0,
+        "batchNum": 1,
+        "batchCount": 1,
+        "batchLen": 5,
+        "inBatchIndex": -1,
+        "queueIds": [
+          "wsl",
+          "setup",
+          "wcache",
+          "temp",
+          "bin"
+        ],
+        "bladeActive": true,
+        "bladeAng": 319,
+        "bladeTargetAng": 319,
+        "bladeVel": 0,
+        "bladeSettled": true,
+        "focusTracks": {}
+      }
+    },
+    "midAfterEsc": {
+      "phase": "leaving",
+      "bucket": "cache",
+      "progress": 0.313725,
+      "m": 0.123512,
+      "clickElapsed": 0.333333,
+      "dataReady": true,
+      "dataReadyAt": 0,
+      "expandStartAt": 0.12,
+      "popDrill": 7.291667,
+      "projectionStatus": "ok",
+      "bucketBytes": 155692564480,
+      "weightSum": 155692564480,
+      "residualBytes": 0,
+      "segmentCount": 5,
+      "itemCount": 5,
+      "batchCount": 1,
+      "focusedKey": null,
+      "focusedObjectId": null,
+      "focusedGroupId": null,
+      "pagesLoaded": 1,
+      "nextCursor": null,
+      "lastCursor": null,
+      "sort": "risk",
+      "expandedLabelKey": null,
+      "legendCollapsed": false,
+      "isBatchLocal": false,
+      "tour": {
+        "autoPending": false,
+        "autoCancelled": true,
+        "activeElapsed": 0,
+        "index": -1,
+        "objectId": null,
+        "batchIndex": 0,
+        "batchNum": 1,
+        "batchCount": 1,
+        "batchLen": 5,
+        "inBatchIndex": -1,
+        "queueIds": [
+          "wsl",
+          "setup",
+          "wcache",
+          "temp",
+          "bin"
+        ],
+        "bladeActive": true,
+        "bladeAng": 319,
+        "bladeTargetAng": 319,
+        "bladeVel": 0,
+        "bladeSettled": true,
+        "focusTracks": {}
+      }
+    },
+    "midCollapse": {
+      "frames": 13,
+      "monoM": true,
+      "monoPop": true,
+      "finalPhase": "summary",
+      "selected": 1
+    }
+  },
+  "degradation": {
+    "skew100": {
+      "T": 2512923000,
+      "wSum": 2412923000,
+      "residual": 100000000,
+      "pagesLoaded": 3,
+      "lastCursor": "custom-pub-13:cache:80",
+      "segmentCount": 7,
+      "weightSum": 2412923000,
+      "residualBytes": 100000000,
+      "sumRenderedBytes": 2512923000,
+      "first5Standalone": true,
+      "hasTail": true,
+      "hasResidual": true,
+      "kinds": [
+        [
+          "item",
+          "sk_000",
+          1000000000
+        ],
+        [
+          "item",
+          "sk_001",
+          353554000
+        ],
+        [
+          "item",
+          "sk_002",
+          192451000
+        ],
+        [
+          "item",
+          "sk_003",
+          125000000
+        ],
+        [
+          "item",
+          "sk_004",
+          89443000
+        ],
+        [
+          "tail",
+          "tail",
+          652475000
+        ],
+        [
+          "residual",
+          "residual",
+          100000000
+        ]
+      ]
+    },
+    "flat100": {
+      "T": 1000000000,
+      "segmentCount": 12,
+      "batchCount": 20,
+      "sumRenderedBytes": 1000000000,
+      "allGroups": true
+    },
+    "oneLarge100": {
+      "T": 1000099000,
+      "segmentCount": 2,
+      "sumRenderedBytes": 1000099000,
+      "mainKind": "item",
+      "tailKind": "tail",
+      "tailInteractive": false
+    }
+  },
+  "latePacket": {
+    "beforeBucket": "app",
+    "afterBucket": "app",
+    "afterPhase": "active",
+    "afterSegIds": [
+      "app_0",
+      "app_1",
+      "app_2"
+    ],
+    "cachePollutedMemory": false
+  },
+  "checks": [
+    "gold-145-762-morphology-and-center-gap",
+    "fast-expand-60Hz-800ms",
+    "slow-page-expand-from-max-120-ready",
+    "non-first-buckets-nearest-seam-ordered",
+    "empty-stale-overlap-zero-fake-segments",
+    "six-viewports-ring-lock-and-gold-geometry",
+    "hit-mutual-exclusion-and-mid-flight-reversal",
+    "degradation-100-items-skew-flat-oneLarge",
+    "late-packet-discard-on-bucket-switch",
+    "B1-publish-markers-gold-zero-badges-and-clear-gates",
+    "B2-B3-timing-breakpoints-and-anchor-accuracy",
+    "B4-label-arc-parity-reorder-immunity-and-restore",
+    "B5-dynamic-legend-and-pending-title",
+    "B6-degradation-100-labels-and-shareBytes-fallback",
+    "B7-six-viewports-zero-overlap-zero-clip-32px-min",
+    "B8-narrow-collapsible-legend-and-expandable-long-name"
+  ],
+  "ok": true
+}

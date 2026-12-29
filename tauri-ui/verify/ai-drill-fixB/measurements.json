@@ -1,0 +1,411 @@
+{
+  "ok": true,
+  "checks": [
+    "gold-145-762-morphology-and-center-gap",
+    "fast-expand-60Hz-800ms",
+    "slow-page-expand-from-max-120-ready",
+    "non-first-buckets-nearest-seam-ordered",
+    "empty-stale-overlap-zero-fake-segments",
+    "six-viewports-ring-lock-and-gold-geometry",
+    "hit-mutual-exclusion-and-mid-flight-reversal",
+    "degradation-100-items-skew-flat-oneLarge",
+    "late-packet-discard-on-bucket-switch",
+    "B1-publish-markers-gold-zero-badges-and-clear-gates",
+    "B2-B3-timing-breakpoints-and-anchor-accuracy",
+    "B4-label-arc-parity-reorder-immunity-and-restore",
+    "B5-dynamic-legend-and-pending-title",
+    "B6-degradation-100-labels-and-shareBytes-fallback",
+    "B7-six-viewports-zero-overlap-zero-clip-32px-min",
+    "B8-narrow-collapsible-legend-and-expandable-long-name"
+  ],
+  "b1Markers": {
+    "goldDots": [
+      [
+        "cache",
+        "suggested",
+        "#f25408",
+        348.6417,
+        142
+      ],
+      [
+        "cache",
+        "suggested",
+        "#f25408",
+        363.5945,
+        142
+      ],
+      [
+        "cache",
+        "suggested",
+        "#f25408",
+        372.3819,
+        142
+      ],
+      [
+        "cache",
+        "review",
+        "#d9952b",
+        381.8071,
+        142
+      ],
+      [
+        "cache",
+        "review",
+        "#d9952b",
+        398.1299,
+        142
+      ]
+    ],
+    "goldProtected": [
+      {
+        "bucketId": "data",
+        "a0": 573.9776,
+        "a1": 595.9382,
+        "midAng": 584.9579,
+        "protectedCount": 1,
+        "protectedBytes": 52183852646,
+        "alpha": 1,
+        "color": "#d4546a",
+        "onGhost": false
+      }
+    ],
+    "zeroSelectionPlanBadges": 0,
+    "prePublishNull": true,
+    "afterCancelNull": true,
+    "afterVersionSwitchNull": true,
+    "afterDriveSwitchNull": true
+  },
+  "b2Timing": {
+    "staggerFirstPopMs": [
+      16.67,
+      66.67,
+      133.33,
+      183.33,
+      250
+    ],
+    "protectStartMs": 316.67,
+    "ovLabelsClearedMs": 200,
+    "dotsClearedMs": 233.33,
+    "firstLabelMs": 483.33,
+    "legendStartMs": 716.67,
+    "pendingTitleMs": 833.33
+  },
+  "b3Anchors": {
+    "maxAnchorErrPx": 0,
+    "maxP0ErrPx": 0.006,
+    "anchorTable": [
+      {
+        "id": "wcache",
+        "anchor": [
+          908,
+          444
+        ],
+        "expected": [
+          908,
+          444
+        ],
+        "anchorErrPx": 0,
+        "p0ErrPx": 0.006,
+        "verdict": "suggested",
+        "phrase": "建议清理"
+      },
+      {
+        "id": "temp",
+        "anchor": [
+          556,
+          646
+        ],
+        "expected": [
+          556,
+          646
+        ],
+        "anchorErrPx": 0,
+        "p0ErrPx": 0.005,
+        "verdict": "suggested",
+        "phrase": "建议清理"
+      },
+      {
+        "id": "bin",
+        "anchor": [
+          372,
+          492
+        ],
+        "expected": [
+          372,
+          492
+        ],
+        "anchorErrPx": 0,
+        "p0ErrPx": 0.001,
+        "verdict": "suggested",
+        "phrase": "建议清理"
+      },
+      {
+        "id": "setup",
+        "anchor": [
+          372,
+          204
+        ],
+        "expected": [
+          372,
+          204
+        ],
+        "anchorErrPx": 0,
+        "p0ErrPx": 0.002,
+        "verdict": "review",
+        "phrase": "待核对"
+      },
+      {
+        "id": "wsl",
+        "anchor": [
+          908,
+          178
+        ],
+        "expected": [
+          908,
+          178
+        ],
+        "anchorErrPx": 0,
+        "p0ErrPx": 0.006,
+        "verdict": "review",
+        "phrase": "待核对"
+      },
+      {
+        "id": "drill:outer-protect:data",
+        "anchor": [
+          372,
+          348
+        ],
+        "expected": [
+          372,
+          348
+        ],
+        "anchorErrPx": 0,
+        "p0ErrPx": 0.004,
+        "verdict": "protected",
+        "phrase": ""
+      }
+    ]
+  },
+  "b4Parity": {
+    "parityRes": [
+      {
+        "drillKey": "drill:item:wcache",
+        "objectId": "wcache",
+        "cssW": 276,
+        "cssH": 32,
+        "lblObjId": "wcache",
+        "arcObjId": "wcache",
+        "lblGrpId": null,
+        "arcGrpId": null,
+        "lblKey": "drill:item:wcache",
+        "arcKey": "drill:item:wcache",
+        "arcHoverAfterLabelHover": 0.995,
+        "arcOrderLastId": "wcache"
+      },
+      {
+        "drillKey": "drill:item:temp",
+        "objectId": "temp",
+        "cssW": 222,
+        "cssH": 32,
+        "lblObjId": "temp",
+        "arcObjId": "temp",
+        "lblGrpId": null,
+        "arcGrpId": null,
+        "lblKey": "drill:item:temp",
+        "arcKey": "drill:item:temp",
+        "arcHoverAfterLabelHover": 0.3,
+        "arcOrderLastId": "wcache"
+      },
+      {
+        "drillKey": "drill:item:bin",
+        "objectId": "bin",
+        "cssW": 172,
+        "cssH": 32,
+        "lblObjId": "bin",
+        "arcObjId": "bin",
+        "lblGrpId": null,
+        "arcGrpId": null,
+        "lblKey": "drill:item:bin",
+        "arcKey": "drill:item:bin",
+        "arcHoverAfterLabelHover": 0.3,
+        "arcOrderLastId": "wcache"
+      },
+      {
+        "drillKey": "drill:item:setup",
+        "objectId": "setup",
+        "cssW": 187,
+        "cssH": 32,
+        "lblObjId": "setup",
+        "arcObjId": "setup",
+        "lblGrpId": null,
+        "arcGrpId": null,
+        "lblKey": "drill:item:setup",
+        "arcKey": "drill:item:setup",
+        "arcHoverAfterLabelHover": 0.3,
+        "arcOrderLastId": "bin"
+      },
+      {
+        "drillKey": "drill:item:wsl",
+        "objectId": "wsl",
+        "cssW": 248,
+        "cssH": 32,
+        "lblObjId": "wsl",
+        "arcObjId": "wsl",
+        "lblGrpId": null,
+        "arcGrpId": null,
+        "lblKey": "drill:item:wsl",
+        "arcKey": "drill:item:wsl",
+        "arcHoverAfterLabelHover": 0.3,
+        "arcOrderLastId": "setup"
+      }
+    ],
+    "restoredOverview": {
+      "phase": "summary",
+      "ovLabelC": 1,
+      "drillOverlay": null,
+      "dotCount": 5,
+      "protCount": 1
+    }
+  },
+  "b5LegendDynamic": {
+    "pendingText": "3 项待定 · 默认 0 项预选",
+    "globalLine1": "建议整理 11 · 待核对 7",
+    "globalLine2": "已保护 4 · 依据不足 2",
+    "expandedBucketText": "展开：缓存与残留 145 GB",
+    "headerText": "当前夹 · 其余 617 GB"
+  },
+  "b6DegradationAndShare": {
+    "degB6": {
+      "T": 2512923000,
+      "weightSum": 2412923000,
+      "residualBytes": 100000000,
+      "labelKinds": [
+        "item",
+        "item",
+        "item",
+        "item",
+        "item",
+        "tail"
+      ],
+      "labelNames": [
+        "降级缓存项 0",
+        "降级缓存项 1",
+        "降级缓存项 2",
+        "降级缓存项 3",
+        "降级缓存项 4",
+        "其余 95 项"
+      ],
+      "tailLabelPhrase": "",
+      "hasResidualLabel": false,
+      "idCount": 100,
+      "uniqueIdCount": 100,
+      "segCount": 7
+    },
+    "shareRes": {
+      "withShare": {
+        "status": "ok",
+        "weightSum": 80000000,
+        "residualBytes": 20000000,
+        "parentOwnTag": "自身占比",
+        "childOwnTag": ""
+      },
+      "withoutShare": {
+        "status": "unattributed",
+        "drillSegs": 0,
+        "labelCount": 0
+      }
+    }
+  },
+  "b7SixViewports": [
+    {
+      "viewport": "1280x800@1",
+      "labelCount": 6,
+      "legendCollapsed": false,
+      "minLabelCssW": 160,
+      "minLabelCssH": 32,
+      "legendToggleCss": [
+        41,
+        32
+      ],
+      "issues": []
+    },
+    {
+      "viewport": "960x600@1",
+      "labelCount": 4,
+      "legendCollapsed": false,
+      "minLabelCssW": 140.25,
+      "minLabelCssH": 32.25,
+      "legendToggleCss": [
+        32.25,
+        32.25
+      ],
+      "issues": []
+    },
+    {
+      "viewport": "720x450@1",
+      "labelCount": 2,
+      "legendCollapsed": true,
+      "minLabelCssW": 137.64,
+      "minLabelCssH": 32.19,
+      "legendToggleCss": [
+        75.48,
+        32.19
+      ],
+      "issues": []
+    },
+    {
+      "viewport": "720x900@1",
+      "labelCount": 2,
+      "legendCollapsed": true,
+      "minLabelCssW": 139.5,
+      "minLabelCssH": 32.06,
+      "legendToggleCss": [
+        76.5,
+        32.06
+      ],
+      "issues": []
+    },
+    {
+      "viewport": "1360x620@1",
+      "labelCount": 4,
+      "legendCollapsed": false,
+      "minLabelCssW": 144.93,
+      "minLabelCssH": 32.55,
+      "legendToggleCss": [
+        32.55,
+        32.55
+      ],
+      "issues": []
+    },
+    {
+      "viewport": "854x533@1.5",
+      "labelCount": 2,
+      "legendCollapsed": true,
+      "minLabelCssW": 164.61,
+      "minLabelCssH": 32.52,
+      "legendToggleCss": [
+        90.27,
+        32.52
+      ],
+      "issues": []
+    }
+  ],
+  "b8NarrowAndLongName": {
+    "initCollapsed": true,
+    "legExpanded": true,
+    "legExpandedInBounds": true,
+    "legReCollapsed": true,
+    "wasTruncated": true,
+    "truncatedDisplay": "企业微信历史多媒体归档缓存目录（…",
+    "expandedObjId": "long_1",
+    "expandedTextMatchesFull": true,
+    "expandedLineCount": 2,
+    "ecInBounds": true,
+    "closeRect": {
+      "x": 302,
+      "y": 502,
+      "w": 58,
+      "h": 58
+    }
+  }
+}

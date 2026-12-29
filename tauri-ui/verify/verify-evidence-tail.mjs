@@ -449,7 +449,7 @@ try {
   }
   assert(s2Morph && s2Morph.startup.arc === 1 && s2Morph.startup.percent === 100, `ready catchup must hit 100% on exact morph frame: ${JSON.stringify(s2Morph?.startup)}`);
 
-  // 快照秒回（0.05s complete + ready）预算校验（不破 minAnimDuration=1.0s / fastAnimTarget=1.15s）
+  // 快照秒回（0.05s complete + ready）预算校验（用户拍板预算 B：minAnimDuration=1.0s / fastAnimTarget=1.45s，允许一帧误差）
   await bootSplash();
   await tickSteps(3, 1 / 60); // 0.05s
   await evaluate(`window.__mockTauri.emit('scan-complete', ${JSON.stringify({ ...FIXTURE, source: '快照复用', sourceKind: 'Snapshot', elapsedMs: 6 })})`);
@@ -459,12 +459,12 @@ try {
   for (let i = 0; i < 120; i++) {
     const s = await tickSteps(1, 1 / 60);
     if (s.stage === 'morph') { snapMorph = s; break; }
-    if (s.startup && s.startup.badgeAlpha > 0.005) {
+    if (s.startup) {
       const d = Math.abs(s.startup.percent - expectedPercentFromArc(s.startup.arc));
       if (d > snapMaxDelta) snapMaxDelta = d;
     }
   }
-  assert(snapMorph && snapMorph.startup.age >= 1.0 - 1e-9 && snapMorph.startup.age <= 1.35 && snapMorph.startup.arc === 1 && snapMorph.startup.percent === 100 && snapMaxDelta === 0,
+  assert(snapMorph && snapMorph.startup.age >= 1.0 - 1e-9 && Math.abs(snapMorph.startup.age - 1.45) <= 1 / 60 + 1e-9 && snapMorph.startup.arc === 1 && snapMorph.startup.percent === 100 && snapMaxDelta === 0,
     `snapshot fast return budget broken: ${JSON.stringify({ age: snapMorph?.startup?.age, arc: snapMorph?.startup?.arc, percent: snapMorph?.startup?.percent, snapMaxDelta })}`);
   pass('② pending 限速爬向 99 不到 100、ready 补满 100 同帧进 morph、快照秒回预算不破', {
     creepSamples,
@@ -512,10 +512,11 @@ try {
   let indetMorph = null;
   for (let i = 0; i < 60; i++) {
     const s = await tickSteps(1, 1 / 60);
+    assert(s.startup.badgeAlpha === 0, 'indeterminate ready must keep the badge hidden');
     if (s.stage === 'morph') { indetMorph = s; break; }
   }
   assert(indetMorph && indetMorph.startup.arc === 1 && indetMorph.startup.percent === 100, `indeterminate ready must reach 100% on morph`);
-  pass('③ indeterminate 扫描与整理期全程零假 %，弧线严格遵守 0–90–99–100', {
+  pass('③ indeterminate 扫描、整理与 ready 期全程零假 %，弧线严格遵守 0–90–99–100', {
     scanMaxArcPct: Number((indetScanMaxArc * 100).toFixed(2)),
     prepArcsPct: indetPrepArcs,
     scanFakeFrames: indetScanFakeFrames,

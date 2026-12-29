@@ -5,8 +5,10 @@
     "running has only progress",
     "P4 running keeps ring centered",
     "P4 summary keeps ring centered before drill",
-    "P4 cards enters split lane",
+    "P4 drill during publish animation stays strictly queued until flash ends",
+    "P4 queued cards enters split lane after full circle and 1.5s flash",
     "protected local item blocked, no preselection",
+    "even a stale add event on a protected card cannot dispatch",
     "real source and evidence refs",
     "local why",
     "local impact, no request",
@@ -22,12 +24,30 @@
     "orb responds to pointer",
     "orb opens review-only plan",
     "row removal ejects and clears total",
+    "plan from all returns to the selected card",
     "hover leave returns to zero",
     "dock and summary agree",
-    "reopen via sector",
+    "plan from summary returns directly to summary",
+    "reopen via sector enters in-place drill and keeps selection intact",
+    "returning from sector drill preserves summary selection",
     "rescan restores no selections",
+    "protected drill only allows keep",
+    "drill local why and impact do not ask",
+    "explicit drill follow opens this P4 item and sends exactly one question",
+    "late drill answer cannot land in a different detail",
+    "plan from bucket card returns to exact choice",
+    "card to drill preserves focus and selected segment",
+    "drill orb opens current publication plan",
+    "plan to drill restores angle with no re-selection",
     "compact viewport fits question and orb",
-    "switch version resets backend and UI choices"
+    "switch version resets backend and UI choices",
+    "history rejects even stale add/keep permissions",
+    "40 objects: all pages and final P4 row",
+    "40 objects: bucket pages, unique IDs and batches",
+    "41 objects: all pages and final P4 row",
+    "41 objects: bucket pages, unique IDs and batches",
+    "100 objects: all pages and final P4 row",
+    "100 objects: bucket pages, unique IDs and batches"
   ],
   "geometries": [],
   "network": [],
@@ -185,6 +205,38 @@
       "cmd": "ai_items",
       "args": {
         "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_ask",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "questionId": "impact"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "add"
+      }
+    },
+    {
+      "cmd": "ai_plan",
+      "args": {
+        "publicationId": "ledger-7",
+        "objectId": "id0",
+        "action": "remove"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
         "bucket": "all",
         "cursor": null
       }
@@ -217,6 +269,128 @@
         "publicationId": "ledger-7",
         "objectId": "",
         "action": "reset"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "prior",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 4
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 5
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": "ledger-7:cache:40"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 6
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": "ledger-7:cache:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "cache",
+        "cursor": "ledger-7:cache:80"
       }
     }
   ],

@@ -1,6 +1,7 @@
 // node verify/verify-ai-real.mjs --p4. Reuse P3's file-only Chrome and IPC harness.
 function installReview() {
   const kept = new Set(), selected = new Set();
+  mock.resetReview = () => { kept.clear(); selected.clear(); };
   const rows = mock.rows;
   rows.splice(5);
   Object.assign(mock.receipt, {scopeTotal:5,summary:{suggested:3,protected:1,review:1,insufficient:0,selected:0}});
@@ -20,7 +21,7 @@ function installReview() {
     if (args.action==='reset') {selected.clear();kept.clear();}
     if (args.action==='add') {
       if (mock.deny) notice='后端已拒绝纳入';
-      else selected.add(id);
+      else { if (id==='id0') selected.delete('id1'); selected.add(id); }
     }
     if (args.action==='remove') selected.delete(id);
     if (args.action==='keep') {kept.add(id);selected.delete(id);if(id==='id1')selected.delete('id0');}
@@ -55,7 +56,9 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await run('jump(220)');
   await settle();
   await check('P4 queued cards enters split lane after full circle and 1.5s flash', `state().analysis.phase==='cards' && state().analysis.layoutMode==='lane' && mock.screenPose().cx < ${p4ReadyPose.cx} - 80`);
-  await check('protected local item blocked, no preselection',`has('本地识别') && btn('add').disabled && state().analysis.selected===0 && !orb().hidden`);
+  await check('protected local item blocked, no preselection',`has('本地识别') && !btn('add') && has('这一项要保护') && !!btn('keep') && state().analysis.selected===0 && !orb().hidden`);
+  await run(`(()=>{const b=btn('keep'); b.dataset.action='add'; b.click(); b.dataset.action='keep'})()`);
+  await check('even a stale add event on a protected card cannot dispatch', `!mock.count('ai_plan') && !mock.count('ai_ask')`);
   await shot('protected');
   await press('select','2');
   await check('real source and evidence refs',`has('安装包归档') && has('实时 AI') && has('模型引用：目录名、标记')`);
@@ -82,7 +85,7 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await run(`mock.reply('上一项迟答')`);await settle();
   await check('late answer discarded on card switch',`has('缓存命中') && has('补证') && !has('上一项迟答') && !state().analysis.orb.pending && !panel().querySelector('.ai-answer')`);
   await press('keep'); await press('select','2');
-  await check('kept child shields parent',`btn('add').disabled && has('含已保留') && !state().analysis.selected`);
+  await check('kept child shields parent',`!btn('add') && has('含已保留') && !state().analysis.selected`);
   await shot('kept-child');
   await press('select','4');await press('unkeep');await press('select','2');
   await run('mock.deny=true');await press('add');
@@ -102,15 +105,39 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await check('row removal ejects and clears total',`!mark() && !state().analysis.bytes && has('清单为空') && state().analysis.orb.flight>0`);
   await shot('eject');
   await press('close');await run('jump(60)');
+  await check('plan from all returns to the selected card', `state().analysis.phase==='cards' && state().analysis.bucket==='all' && panel().querySelector('[aria-current=true]').dataset.objectId==='id0'`);
   await check('hover leave returns to zero',`state().analysis.orb.hover===0 && !btn('add').disabled`);
   await press('add');await press('remove');await run('jump(12)');await shot('withdraw');
   await press('add');await press('plan');await press('close');await press('close');
   await check('dock and summary agree',`orb().hidden && has('已选 1') && state().analysis.layoutMode==='overlay' && Math.abs(mock.screenPose().cx-${p4ReadyPose.cx})<0.01 && Math.abs(mock.screenPose().cy-${p4ReadyPose.cy})<0.01`);
+  await press('plan');await press('close');
+  await check('plan from summary returns directly to summary', `state().analysis.phase==='summary' && has('已选 1') && mark()?.innerText==='1' && !state().analysis.sources.length`);
   await clickAt(await run('mock.point()'));
-  await check('reopen via sector',`state().analysis.bucket==='cache' && has('已纳入')`);
+  await check('reopen via sector enters in-place drill and keeps selection intact',`state().analysis.phase==='drill' && state().analysis.bucket==='cache' && state().analysis.selected===1 && state().analysis.bytes===54000000 && state().analysis.layoutMode!=='lane' && Math.abs(mock.screenPose().cx-${p4ReadyPose.cx})<0.01 && Math.abs(mock.screenPose().cy-${p4ReadyPose.cy})<0.01`);
   await press('close');
-  await run(`(async()=>{mock.versions=[mock.receipt];await __dashao.startScan();mock.finish();})()`);await settle();
+  await check('returning from sector drill preserves summary selection',`state().analysis.phase==='summary' && has('已选 1') && state().analysis.selected===1`);
+  await run(`(async()=>{mock.resetReview();mock.rows[0].shareBytes=42000000;mock.rows[3].bytes=23000000;mock.versions=[mock.receipt];await __dashao.startScan();mock.finish();})()`);await settle();
   await check('rescan restores no selections',`has('已选 0') && !state().analysis.selected && !mark()`);
+  await clickAt(await run('mock.point()'));await run('jump(205)');
+  await check('protected drill only allows keep',`state().analysis.drill.tour.objectId==='id3' && !btn('add') && !!btn('keep') && bar().innerText.includes('这一项要保护')`);
+  await press('tour-next');await run('jump(90);window.savedTour=state().analysis.drill.tour;window.asks=mock.count("ai_ask")');
+  await press('explain','why');await press('explain','impact');
+  await check('drill local why and impact do not ask',`mock.count('ai_ask')===asks && bar().innerText.includes('离线重新安装') && state().analysis.phase==='drill'`);
+  await press('follow');
+  await check('explicit drill follow opens this P4 item and sends exactly one question', `mock.count('ai_ask')===asks+1 && JSON.stringify(mock.calls.at(-1).args)==='{"publicationId":"ledger-7","objectId":"id0","questionId":"impact"}' && has('正在思考')`);
+  await press('close');await press('tour-next');await press('tour-details');
+  await run(`mock.reply('另一个对象的迟答')`);await settle();
+  await check('late drill answer cannot land in a different detail',`has('下载缓存') && !has('另一个对象的迟答') && !state().analysis.orb.pending && mock.count('ai_ask')===asks+1`);
+  await press('close');await press('tour-prev');await run('jump(100)');
+  await press('tour-details');await press('add');await press('plan');await press('close');
+  await check('plan from bucket card returns to exact choice', `state().analysis.bucket==='cache' && btn('remove','id0') && panel().querySelector('[aria-current=true]').dataset.objectId==='id0' && state().analysis.selected===1 && mark()?.innerText==='1'`);
+  await press('close');await run('jump(90)');
+  await check('card to drill preserves focus and selected segment',`state().analysis.drill.tour.objectId===savedTour.objectId && state().analysis.drill.tour.bladeAng===savedTour.bladeAng && mark()?.dataset.segment===state().analysis.drill.focusedKey && orb().querySelector('strong').innerText==='1' && !!btn('remove','id0')`);
+  await clickAt(await run(`(()=>{const r=orb().getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`));
+  await check('drill orb opens current publication plan',`state().analysis.phase==='plan' && state().analysis.sources.at(-1).view==='drill' && has('54,000,000 字节')`);
+  await press('remove');await press('close');await run('jump(100)');
+  await check('plan to drill restores angle with no re-selection',`state().analysis.drill.tour.bladeAng===savedTour.bladeAng && !state().analysis.bytes && !mark() && !!btn('add','id0') && orb().querySelector('strong').innerText==='0'`);
+  await press('close');await run('jump(50)');
   await viewport(720,450);await press('all');await run('jump(40)');await press('explain','why');
   await check('compact viewport fits question and orb',`panel().getBoundingClientRect().bottom<=innerHeight && orb().getBoundingClientRect().top>0 && panel().querySelector('article').scrollWidth<=panel().querySelector('article').clientWidth`);
   await shot('compact');
@@ -119,4 +146,21 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await press('all');await press('select','2');await press('add');await press('close');
   await run('panel().querySelector("details").open=true');await press('version','1');
   await check('switch version resets backend and UI choices',`state().analysis.publicationId==='prior' && !state().analysis.selected && mock.calls.at(-1).args.action==='reset'`);
+  await press('all');await press('select','2');
+  await check('history rejects even stale add/keep permissions', `!btn('add') && !btn('keep') && has('历史版本') && !state().analysis.selected`);
+  await press('close');
+  await viewport(1280,800);
+  for (const n of [40,41,100]) {
+    await run(`(async()=>{
+      const base=mock.rows[0]; mock.rows.splice(0,mock.rows.length,...Array.from({length:${n}},(_,i)=>({...base,objectId:'page'+i,displayName:'分页'+i,bytes:1000,shareBytes:1000})));
+      mock.versions=[{...mock.receipt,scopeTotal:${n},summary:{suggested:${n},review:0,protected:0,insufficient:0}}];
+      await __dashao.startScan();mock.finish(); window.pagesStart=mock.count('ai_items');
+    })()`);await settle();
+    await press('all');
+    await run(`(()=>{for(let i=5;i<${n};i+=5) btn('select',String(i)).click(); btn('select','${n-1}').click()})()`);
+    await check(`${n} objects: all pages and final P4 row`, `mock.count('ai_items')-pagesStart===${Math.ceil(n/40)} && has('${n}/${n}') && panel().querySelector('[aria-current=true]').dataset.objectId==='page${n-1}'`);
+    await press('close');await clickAt(await run('mock.point()'));await run('jump(60)');
+    await check(`${n} objects: bucket pages, unique IDs and batches`, `(()=>{const d=state().analysis.drill;return d.pagesLoaded===${Math.ceil(n/40)} && new Set(d.tour.queueIds).size===${n} && d.batchCount===${Math.ceil(n/5)} && mock.count('ai_items')-pagesStart===${2*Math.ceil(n/40)}})()`);
+    await press('close');await run('jump(50)');
+  }
 }
