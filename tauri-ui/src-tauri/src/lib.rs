@@ -1,7 +1,9 @@
 mod ai_analysis;
 pub mod ai_config;
+mod browse;
 mod drives;
 mod evidence;
+mod recycle;
 mod scan;
 use evidence::analysis;
 
@@ -325,6 +327,8 @@ fn prepare_startup_splash_window(win: &tauri::WebviewWindow) -> tauri::Result<()
 pub fn run() {
     tauri::Builder::default()
         .manage(ScanManager::default())
+        .manage(browse::BrowseCache::default())
+        .manage(recycle::RecyclePreviewCoordinator::default())
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 if let Err(err) = prepare_startup_splash_window(&win) {
@@ -346,6 +350,9 @@ pub fn run() {
             start_scan,
             stop_scan,
             scan::get_scan_evidence_status,
+            browse::browse_directory,
+            browse::detail::browse_detail,
+            recycle::recycle_preview,
             reveal_startup,
             finalize_home_window,
             get_ai_config,
@@ -446,5 +453,56 @@ mod tests {
             .any(|p| p.as_str() == Some("allow-ai-abandon-failed")));
         let build_rs = include_str!("../build.rs");
         assert!(build_rs.contains("\"ai_abandon_failed\""));
+    }
+
+    #[test]
+    fn browse_directory_command_is_registered_in_manifest_and_capabilities() {
+        let cap: serde_json::Value = serde_json::from_str(include_str!(
+            "../capabilities/default.json"
+        ))
+        .expect("valid default capability");
+        let perms = cap["permissions"].as_array().expect("permissions array");
+        assert!(perms
+            .iter()
+            .any(|p| p.as_str() == Some("allow-browse-directory")));
+        let build_rs = include_str!("../build.rs");
+        assert!(build_rs.contains("\"browse_directory\""));
+        assert!(perms.iter().any(|p| p.as_str() == Some("allow-browse-detail")));
+        assert!(build_rs.contains("\"browse_detail\""));
+    }
+
+    #[test]
+    fn recycle_preview_command_is_minimal_readonly_in_manifest_and_capabilities() {
+        let cap: serde_json::Value = serde_json::from_str(include_str!(
+            "../capabilities/default.json"
+        ))
+        .expect("valid default capability");
+        let perms = cap["permissions"].as_array().expect("permissions array");
+        let perm_strs: Vec<&str> = perms.iter().filter_map(|p| p.as_str()).collect();
+        let recycle_perms: Vec<&str> = perm_strs
+            .iter()
+            .copied()
+            .filter(|p| p.contains("recycle"))
+            .collect();
+        assert_eq!(
+            recycle_perms,
+            vec!["allow-recycle-preview"],
+            "capabilities must only grant allow-recycle-preview as the single recycle permission"
+        );
+        for forbidden in ["restore", "delete", "empty", "fs:", "shell:"] {
+            assert!(
+                !perm_strs.iter().any(|p| p.contains(forbidden)),
+                "capabilities must not grant forbidden permission containing {forbidden}"
+            );
+        }
+
+        let build_rs = include_str!("../build.rs");
+        assert!(build_rs.contains("\"recycle_preview\""));
+        for forbidden in ["recycle_restore", "recycle_delete", "recycle_empty"] {
+            assert!(
+                !build_rs.contains(forbidden),
+                "build.rs must not register forbidden command {forbidden}"
+            );
+        }
     }
 }

@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter};
 
 mod snapshot;
 use crate::evidence::analysis::{AnalysisManager, Live};
+#[cfg(test)]
+pub(crate) use snapshot::override_stamp_for_test;
 pub(crate) use snapshot::{stamp, ScanSnapshot, Stamp};
 use snapshot::{LocalFacts, Protections};
 
@@ -357,6 +359,7 @@ struct ScanSlot {
 struct ScanActive {
     next_id: u64,
     generation: u64,
+    snapshot_seq: u64,
     use_clock: u64,
 
     // 全局单活跃扫描任务（不做双盘并行；用于发送侧 is_current 过滤与未入槽前的 pending/取消回读）
@@ -383,6 +386,11 @@ impl ScanActive {
     fn next_use_tick(&mut self) -> u64 {
         self.use_clock = self.use_clock.wrapping_add(1).max(1);
         self.use_clock
+    }
+
+    fn next_snapshot_version(&mut self) -> u64 {
+        self.snapshot_seq = self.snapshot_seq.wrapping_add(1).max(1);
+        self.snapshot_seq
     }
 
     fn clear_foreground_work(&mut self) {
@@ -506,6 +514,31 @@ impl ScanActive {
         }
         (id, cancel)
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowseSlot {
+    pub scan_id: u64,
+    pub generation: u64,
+    pub snapshot_version: u64,
+    pub root_key: String,
+    pub root_path: PathBuf,
+    pub root_display: String,
+    pub root_identity: Stamp,
+    pub snapshot: Arc<ScanSnapshot>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManagerAuditState {
+    pub foreground_scan_id: u64,
+    pub foreground_generation: u64,
+    pub preview_revision: u64,
+    pub use_clock: u64,
+    pub active_scan_id: u64,
+    pub has_prepared: bool,
+    pub analyzing: bool,
+    pub slots: Vec<(u64, u64, u64, String, u64, usize, usize)>,
 }
 
 #[derive(Clone, Default)]
@@ -734,9 +767,17 @@ impl ScanManager {
         let last_used = guard.next_use_tick();
         let (slot, ready, reason) = match (identity, protection) {
             (Some(id), Ok(protections)) => {
+                let mut bucket_totals = [0u64; 5];
+                for cat in &payload.categories {
+                    if let Some(bucket) = Bucket::ALL.iter().find(|b| b.id() == cat.id) {
+                        bucket_totals[bucket.index()] = cat.bytes;
+                    }
+                }
+                let snapshot_version = guard.next_snapshot_version();
                 let snapshot = ScanSnapshot {
                     scan_id: state.scan_id,
                     generation,
+                    snapshot_version,
                     root: root.clone(),
                     identity: id,
                     index: state.indexed.clone(),
@@ -745,6 +786,8 @@ impl ScanManager {
                         .filter(|e| e.is_dir && e.path.parent() == Some(root))
                         .map(|entry| (entry.path.clone(), entry))
                         .collect(),
+                    bucket_totals,
+                    detail_cards: Default::default(),
                     incomplete: payload.incomplete,
                     skipped: payload.skipped,
                     truncated: payload.truncated,
@@ -922,6 +965,88 @@ impl ScanManager {
     pub fn invalidate_scan(&self, scan_id: u64) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.invalidate_scan_id(scan_id);
+    }
+
+    /// 严格只读：按 `scan_id` 定位多槽快照表中已登记且未停用的盘槽，不触发扫描、不修改
+    /// `foreground_scan_id` / `generation` / `last_used` / `prepared` / `jobs` / `slots` 或索引。
+    pub(crate) fn browse_slot_readonly(&self, scan_id: u64) -> Option<BrowseSlot> {
+        if scan_id == 0 {
+            return None;
+        }
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = guard.slots.iter().find(|s| s.scan_id == scan_id)?;
+        if slot.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let snapshot = slot.snapshot.as_ref()?.clone();
+        let root_identity = slot.key.identity?;
+        if snapshot.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(BrowseSlot {
+            scan_id: slot.scan_id,
+            generation: slot.generation,
+            snapshot_version: snapshot.snapshot_version,
+            root_key: slot.key.root_key.clone(),
+            root_path: slot.root_path.clone(),
+            root_display: slot.root_display.clone(),
+            root_identity,
+            snapshot,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn audit_state(&self) -> ManagerAuditState {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let slots = guard
+            .slots
+            .iter()
+            .map(|s| {
+                let snap_ptr = s
+                    .snapshot
+                    .as_ref()
+                    .map_or(0usize, |sn| Arc::as_ptr(sn) as usize);
+                let idx_ptr = s
+                    .snapshot
+                    .as_ref()
+                    .and_then(|sn| sn.index.as_ref())
+                    .map_or(0usize, |ix| Arc::as_ptr(ix) as usize);
+                (
+                    s.scan_id,
+                    s.generation,
+                    s.snapshot.as_ref().map_or(0, |sn| sn.snapshot_version),
+                    s.key.root_key.clone(),
+                    s.last_used,
+                    snap_ptr,
+                    idx_ptr,
+                )
+            })
+            .collect();
+        ManagerAuditState {
+            foreground_scan_id: guard.foreground_scan_id,
+            foreground_generation: guard.generation,
+            preview_revision: guard.preview_revision,
+            use_clock: guard.use_clock,
+            active_scan_id: guard.active_scan_id,
+            has_prepared: guard.prepared.is_some(),
+            analyzing: guard.analyzing,
+            slots,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_test_slot_without_index(&self, root: &Path) -> (u64, u64) {
+        let norm_root = normalize_root_path(&root.to_string_lossy());
+        let root_str = norm_root.to_string_lossy().to_string();
+        let (scan_id, _cancel) = self.begin_task_for_root(&norm_root);
+        let mut state = AdapterState::new(scan_id, norm_root.clone(), root_str);
+        state.indexed = None;
+        let payload = state.make_complete();
+        let (generation, _, _) = self
+            .register(&mut state, &payload)
+            .expect("register test slot without index");
+        self.finish_task(scan_id);
+        (scan_id, generation)
     }
 
     #[cfg(test)]

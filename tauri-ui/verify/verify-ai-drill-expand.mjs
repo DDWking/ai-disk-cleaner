@@ -18,6 +18,8 @@ const outDir = new URL('./ai-drill-fixA/', import.meta.url);
 mkdirSync(outDir, { recursive: true });
 const outDirB = new URL('./ai-drill-fixB/', import.meta.url);
 mkdirSync(outDirB, { recursive: true });
+const outDirE2 = new URL('./ai-drill-fixE2/', import.meta.url);
+mkdirSync(outDirE2, { recursive: true });
 
 const goldFramesData = JSON.parse(
   readFileSync(new URL('./ai-drill-expansion/frames.json', import.meta.url), 'utf8'),
@@ -77,6 +79,10 @@ async function shot(name) {
 async function shotB(name) {
   const { data } = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(new URL(`${name}.png`, outDirB), Buffer.from(data, 'base64'));
+}
+async function shotE2(name) {
+  const { data } = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(new URL(`${name}.png`, outDirE2), Buffer.from(data, 'base64'));
 }
 const settle = () => run('new Promise(done => setTimeout(() => (window.__origRaf || requestAnimationFrame)(() => (window.__origRaf || requestAnimationFrame)(() => done(true))), 20))');
 async function viewport(width, height, deviceScaleFactor = 1) {
@@ -146,6 +152,8 @@ function installHarness() {
       displayName: name,
       displayPath: `C:\\Sample\\${id}`,
       bytes,
+      shareBytes: bytes,
+      attributionStatus: 'trusted',
       bucket: 'cache',
       source: 'ai',
       purpose: `${name} 用途`,
@@ -167,6 +175,8 @@ function installHarness() {
           displayName: `${cat.id} 项目 ${idx}`,
           displayPath: `C:\\Sample\\${cat.id}\\${idx}`,
           bytes,
+          shareBytes: bytes,
+          attributionStatus: 'trusted',
           bucket: cat.id,
           source: 'ai',
           purpose: '测试用途',
@@ -331,6 +341,10 @@ function installHarness() {
           protected: 0,
           insufficient: 0,
           protectedBytes: 0,
+          bucketBytes: goldCats[0].bytes,
+          shareSumBytes: goldCats[0].bytes,
+          residualBytes: 0,
+          attributionStatus: 'trusted',
           dots: cacheRows.map((r) => ({ verdict: r.verdict, shareBytes: r.bytes, count: 1 })),
         },
         data: {
@@ -339,6 +353,10 @@ function installHarness() {
           protected: 1,
           insufficient: 0,
           protectedBytes: photoBytes,
+          bucketBytes: goldCats[3].bytes,
+          shareSumBytes: photoBytes,
+          residualBytes: goldCats[3].bytes - photoBytes,
+          attributionStatus: 'trusted',
           dots: [],
         },
       };
@@ -492,6 +510,7 @@ async function measureTour(hz, scenario) {
   const rows = Array.from({ length: 12 }, (_, i) => ({
     bucket: 'cache', objectId: 't' + i, displayName: '样本' + i, bytes: (i + 1) * 1024,
     verdict: ['suggested', 'review', 'protected'][i % 3], shareBytes: (12 - i) * 100,
+    attributionStatus: 'trusted',
     facts: [], allowedActions: ['locate'], selected: false,
   }));
   const batched = scenario === 'batches' || scenario === 'plan';
@@ -764,7 +783,7 @@ async function measureReviewSync() {
     ['protected', 9, 'protected'], ['spare1', 20], ['spare2', 18], ['unknown', 5, 'insufficient'],
   ].map(([id, mb, verdict = 'suggested']) => ({
     objectId: id, bucket: 'cache', displayName: ['child', 'parent'].includes(id) ? '同名目录' : id,
-    bytes: mb * 1e6, shareBytes: (id === 'parent' ? 10 : mb) * 1e6, verdict,
+    bytes: mb * 1e6, shareBytes: (id === 'parent' ? 10 : mb) * 1e6, attributionStatus: 'trusted', verdict,
     purpose: '目录用途', reason: id + ' 的依据', impact: id + ' 的影响', facts: [],
     allowedActions: id === 'limited' ? ['keep'] : ['add', 'keep'], selected: false,
   }));
@@ -1485,21 +1504,26 @@ try {
   // =========================================================================
   // 7a) 100 项偏斜（ceil(1e6 / rank^1.5)）+ 明确残差 -> 3 页串行拉取，段数 ≤12、权重+残差=T、首批 5 项独立成段、尾项聚合段存在
   const skew100 = await run(`(async () => {
-    const rows = Array.from({ length: 100 }, (_, i) => ({
-      objectId: 'sk_' + String(i).padStart(3, '0'),
-      displayName: '偏斜项 ' + i,
-      displayPath: 'C:\\\\Skew\\\\' + i,
-      bytes: Math.ceil(1e6 / Math.pow(i + 1, 1.5)) * 1000,
-      bucket: 'cache',
-      source: 'ai',
-      purpose: 'p',
-      reason: 'r',
-      impact: 'i',
-      verdict: i < 5 ? 'suggested' : 'review',
-      facts: [],
-      selected: false,
-      allowedActions: ['locate', 'keep'],
-    }));
+    const rows = Array.from({ length: 100 }, (_, i) => {
+      const bytes = Math.ceil(1e6 / Math.pow(i + 1, 1.5)) * 1000;
+      return {
+        objectId: 'sk_' + String(i).padStart(3, '0'),
+        displayName: '偏斜项 ' + i,
+        displayPath: 'C:\\\\Skew\\\\' + i,
+        bytes,
+        shareBytes: bytes,
+        attributionStatus: 'trusted',
+        bucket: 'cache',
+        source: 'ai',
+        purpose: 'p',
+        reason: 'r',
+        impact: 'i',
+        verdict: i < 5 ? 'suggested' : 'review',
+        facts: [],
+        selected: false,
+        allowedActions: ['locate', 'keep'],
+      };
+    });
     const wSum = rows.reduce((a, b) => a + b.bytes, 0);
     const residual = 100000000; // 100 MB 其余空间
     const T = wSum + residual;
@@ -1543,6 +1567,8 @@ try {
       displayName: '等大项 ' + i,
       displayPath: 'C:\\\\Flat\\\\' + i,
       bytes: 10000000,
+      shareBytes: 10000000,
+      attributionStatus: 'trusted',
       bucket: 'cache',
       source: 'ai',
       purpose: 'p',
@@ -1577,21 +1603,26 @@ try {
 
   // 7c) 100 项一巨项 + 99 微项 -> 1 主段 + 1 不可命中微尾，和=T
   const oneLarge100 = await run(`(async () => {
-    const rows = Array.from({ length: 100 }, (_, i) => ({
-      objectId: 'ol_' + String(i).padStart(3, '0'),
-      displayName: '极端项 ' + i,
-      displayPath: 'C:\\\\OneLarge\\\\' + i,
-      bytes: i === 0 ? 1000000000 : 1000,
-      bucket: 'cache',
-      source: 'ai',
-      purpose: 'p',
-      reason: 'r',
-      impact: 'i',
-      verdict: 'review',
-      facts: [],
-      selected: false,
-      allowedActions: ['locate', 'keep'],
-    }));
+    const rows = Array.from({ length: 100 }, (_, i) => {
+      const bytes = i === 0 ? 1000000000 : 1000;
+      return {
+        objectId: 'ol_' + String(i).padStart(3, '0'),
+        displayName: '极端项 ' + i,
+        displayPath: 'C:\\\\OneLarge\\\\' + i,
+        bytes,
+        shareBytes: bytes,
+        attributionStatus: 'trusted',
+        bucket: 'cache',
+        source: 'ai',
+        purpose: 'p',
+        reason: 'r',
+        impact: 'i',
+        verdict: 'review',
+        facts: [],
+        selected: false,
+        allowedActions: ['locate', 'keep'],
+      };
+    });
     const T = 1000000000 + 99 * 1000;
     mock.setCustomBucket('cache', T, rows);
     await mock.bootPublished();
@@ -1999,16 +2030,17 @@ try {
   // ---- B5: 动态图例与标题（自定义真实计数 11/7/4/2，禁止复用 Demo 固定 5/1）
   const dynB5 = await run(`(async () => {
     const rows = [
-      { objectId: 'd1', displayName: '构建缓存', displayPath: 'C:\\\\d1', bytes: Math.round(45 * mock.GIB), bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
-      { objectId: 'd2', displayName: '日志归档', displayPath: 'C:\\\\d2', bytes: Math.round(35 * mock.GIB), bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
-      { objectId: 'd3', displayName: '本地包仓', displayPath: 'C:\\\\d3', bytes: Math.round(30 * mock.GIB), bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
-      { objectId: 'd4', displayName: '受保护配置', displayPath: 'C:\\\\d4', bytes: Math.round(20 * mock.GIB), bucket: 'cache', source: 'local', purpose: 'p', reason: 'r', impact: 'i', verdict: 'protected', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      { objectId: 'd1', displayName: '构建缓存', displayPath: 'C:\\\\d1', bytes: Math.round(45 * mock.GIB), shareBytes: Math.round(45 * mock.GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+      { objectId: 'd2', displayName: '日志归档', displayPath: 'C:\\\\d2', bytes: Math.round(35 * mock.GIB), shareBytes: Math.round(35 * mock.GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+      { objectId: 'd3', displayName: '本地包仓', displayPath: 'C:\\\\d3', bytes: Math.round(30 * mock.GIB), shareBytes: Math.round(30 * mock.GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      { objectId: 'd4', displayName: '受保护配置', displayPath: 'C:\\\\d4', bytes: Math.round(20 * mock.GIB), shareBytes: Math.round(20 * mock.GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'local', purpose: 'p', reason: 'r', impact: 'i', verdict: 'protected', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
     ];
     mock.setCustomBucket('cache', Math.round(145 * mock.GIB), rows, {
       summary: { suggested: 11, review: 7, protected: 4, insufficient: 2, selected: 0 },
       bucketOverview: {
         cache: {
           suggested: 2, review: 1, protected: 1, insufficient: 0, protectedBytes: Math.round(20 * mock.GIB),
+          attributionStatus: 'trusted',
           dots: [
             { verdict: 'suggested', shareBytes: Math.round(45 * mock.GIB), count: 1 },
             { verdict: 'suggested', shareBytes: Math.round(35 * mock.GIB), count: 1 },
@@ -2046,21 +2078,26 @@ try {
 
   // ---- B6: 100 项降级标签（只标首批段+聚合段、无漏重 ID、权重+残差=T）+ shareBytes 消费与旧缓存无字段回退
   const degB6 = await run(`(async () => {
-    const rows = Array.from({ length: 100 }, (_, i) => ({
-      objectId: 'skB_' + String(i).padStart(3, '0'),
-      displayName: '降级缓存项 ' + i,
-      displayPath: 'C:\\\\SkewB\\\\' + i,
-      bytes: Math.ceil(1e6 / Math.pow(i + 1, 1.5)) * 1000,
-      bucket: 'cache',
-      source: 'ai',
-      purpose: 'p',
-      reason: 'r',
-      impact: 'i',
-      verdict: i < 5 ? 'suggested' : 'review',
-      facts: [],
-      selected: false,
-      allowedActions: ['locate', 'keep'],
-    }));
+    const rows = Array.from({ length: 100 }, (_, i) => {
+      const bytes = Math.ceil(1e6 / Math.pow(i + 1, 1.5)) * 1000;
+      return {
+        objectId: 'skB_' + String(i).padStart(3, '0'),
+        displayName: '降级缓存项 ' + i,
+        displayPath: 'C:\\\\SkewB\\\\' + i,
+        bytes,
+        shareBytes: bytes,
+        attributionStatus: 'trusted',
+        bucket: 'cache',
+        source: 'ai',
+        purpose: 'p',
+        reason: 'r',
+        impact: 'i',
+        verdict: i < 5 ? 'suggested' : 'review',
+        facts: [],
+        selected: false,
+        allowedActions: ['locate', 'keep'],
+      };
+    });
     const wSum = rows.reduce((a, b) => a + b.bytes, 0);
     const residual = 100000000;
     const T = wSum + residual;
@@ -2101,10 +2138,10 @@ try {
 
   // shareBytes 前端消费 + 旧缓存无字段回退验证
   const shareRes = await run(`(async () => {
-    // 1) 带后端 shareBytes：父 80MB(shareBytes=20MB) + 子 60MB(shareBytes=60MB)，T=100MB -> 正常展开，父标「自身占比」
+    // 1) 带后端 shareBytes + attributionStatus='trusted'：父 80MB(shareBytes=20MB) + 子 60MB(shareBytes=60MB)，T=100MB -> 正常展开，父标「自身占比」
     mock.setCustomBucket('cache', 100000000, [
-      { objectId: 'p_dir', displayName: '缓存总目录', displayPath: 'C:\\\\Cache', bytes: 80000000, shareBytes: 20000000, bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
-      { objectId: 'c_dir', displayName: '视频子目录', displayPath: 'C:\\\\Cache\\\\Video', bytes: 60000000, shareBytes: 60000000, bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      { objectId: 'p_dir', displayName: '缓存总目录', displayPath: 'C:\\\\Cache', bytes: 80000000, shareBytes: 20000000, attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+      { objectId: 'c_dir', displayName: '视频子目录', displayPath: 'C:\\\\Cache\\\\Video', bytes: 60000000, shareBytes: 60000000, attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
     ], { summary: { suggested: 1, review: 1, protected: 0, insufficient: 0, selected: 0 } });
     await mock.bootPublished();
     let p = mock.pointForBucket('cache');
@@ -2243,8 +2280,8 @@ try {
   const b8Res = await run(`(async () => {
     const fullName = ${JSON.stringify(longNameFull)};
     const rows = [
-      { objectId: 'long_1', displayName: fullName, displayPath: 'C:\\\\Long\\\\1', bytes: Math.round(90 * mock.GIB), bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
-      { objectId: 'long_2', displayName: '另一项常规临时目录', displayPath: 'C:\\\\Long\\\\2', bytes: Math.round(55 * mock.GIB), bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      { objectId: 'long_1', displayName: fullName, displayPath: 'C:\\\\Long\\\\1', bytes: Math.round(90 * mock.GIB), shareBytes: Math.round(90 * mock.GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+      { objectId: 'long_2', displayName: '另一项常规临时目录', displayPath: 'C:\\\\Long\\\\2', bytes: Math.round(55 * mock.GIB), shareBytes: Math.round(55 * mock.GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
     ];
     mock.setCustomBucket('cache', Math.round(145 * mock.GIB), rows, {
       summary: { suggested: 1, review: 1, protected: 0, insufficient: 0, selected: 0 },
@@ -2357,6 +2394,860 @@ try {
   writeFileSync(new URL('drill-controls.png', outDirD), Buffer.from(strip, 'base64'));
   const reportD = await run('(' + measureReviewSync.toString() + ')()');
   for (const [name, evidence] of Object.entries(reportD)) pass(name, JSON.stringify(evidence));
+
+  // =========================================================================
+  // E1 专项验收：份额可信度（attributionStatus）门禁、无原始 bytes 回退、后批不复活、切桶记忆一致、父子重叠 trusted W+R=T
+  // =========================================================================
+  await viewport(1280, 800, 1);
+  const reportE1 = await run(`(async () => {
+    const { computeDrillProjection } = await import('./js/aiDrill.js');
+    const { computeBatchProjection, buildTourQueue } = await import('./js/aiDrillTour.js');
+    const check = (ok, why) => { if (!ok) throw Error('E1: ' + why); };
+    const out = {};
+
+    // E1-1: 纯模块门禁矩阵（禁止任何原始 bytes 回退画比例；旧缓存缺 attributionStatus 按 unattributed 安全回退；后批不复活）
+    const pLegacyRaw = computeDrillProjection([{ objectId: 'a', bytes: 30 }], 100);
+    check(pLegacyRaw.status === 'unattributed' && pLegacyRaw.attributionStatus === 'unattributed' && pLegacyRaw.attributionReason === 'missing_share' && pLegacyRaw.segments.length === 0, 'legacy raw bytes < T must be unattributed');
+    const pLegacyShareOnly = computeDrillProjection([{ objectId: 'a', bytes: 30, shareBytes: 30 }], 100);
+    check(pLegacyShareOnly.status === 'unattributed' && pLegacyShareOnly.attributionReason === 'missing_share' && pLegacyShareOnly.segments.length === 0, 'legacy shareBytes without attributionStatus must be unattributed');
+    const pExplicitUnattr = computeDrillProjection([{ objectId: 'a', bytes: 30, shareBytes: 30, attributionStatus: 'unattributed', attributionReason: 'invalid_share' }], 100);
+    check(pExplicitUnattr.status === 'unattributed' && pExplicitUnattr.attributionReason === 'invalid_share' && pExplicitUnattr.segments.length === 0, 'explicit unattributed must not draw');
+    const pZeroShare = computeDrillProjection([{ objectId: 'a', bytes: 30, shareBytes: 0, attributionStatus: 'trusted' }], 100);
+    check(pZeroShare.status === 'unattributed' && pZeroShare.attributionReason === 'zero_share' && pZeroShare.segments.length === 0, 'all-zero share must be unattributed(zero_share)');
+    const pOverflow = computeDrillProjection([{ objectId: 'a', bytes: 110, shareBytes: 110, attributionStatus: 'trusted' }], 100);
+    check(pOverflow.status === 'unattributed' && pOverflow.attributionReason === 'overflow' && pOverflow.segments.length === 0, 'W>T must be unattributed(overflow)');
+    const pNoCards = computeDrillProjection([], 100);
+    check(pNoCards.status === 'empty' && pNoCards.attributionStatus === 'unattributed' && pNoCards.attributionReason === 'no_cards' && pNoCards.segments.length === 0, 'no cards must be empty/no_cards');
+    const pTrusted = computeDrillProjection([{ objectId: 'a', bytes: 80, shareBytes: 30, attributionStatus: 'trusted' }], 100);
+    check(pTrusted.status === 'ok' && pTrusted.attributionStatus === 'trusted' && pTrusted.attributionReason === null && pTrusted.weightSum === 30 && pTrusted.residualBytes === 70 && pTrusted.weightSum + pTrusted.residualBytes === 100, 'trusted projection W+R=T');
+
+    // 后批不复活：12 项无可信数据，batchIndex=1/2 绝不能复活成段
+    const untrusted12 = Array.from({ length: 12 }, (_, i) => ({
+      objectId: 'u' + i, displayName: '无效项' + i, bytes: 1000, verdict: 'review',
+    }));
+    const uQueue = buildTourQueue(untrusted12, 'risk');
+    const bp1 = computeBatchProjection(untrusted12, uQueue, 100000, 1, 'unattributed', { attribution: { status: 'unattributed', reason: 'missing_share' } });
+    check(bp1.projection.status === 'unattributed' && bp1.projection.segments.length === 0 && bp1.isBatchLocal === false, 'post-batch resurrected on unattributed bucket');
+    // 即使某调用误传了 fullProjectionStatus='ok'，无 attributionStatus 的后批项也绝不能回退原始 bytes 成段
+    const bpSneak = computeBatchProjection(untrusted12, uQueue, 100000, 1, 'ok');
+    check(bpSneak.projection.status === 'unattributed' && bpSneak.projection.segments.length === 0 && bpSneak.isBatchLocal === false, 'sneak post-batch resurrected without attributionStatus');
+    out['E1-1-pure-gate-matrix'] = {
+      legacyRaw: [pLegacyRaw.status, pLegacyRaw.attributionReason, pLegacyRaw.segments.length],
+      legacyShareOnly: [pLegacyShareOnly.status, pLegacyShareOnly.attributionReason, pLegacyShareOnly.segments.length],
+      explicitUnattr: [pExplicitUnattr.status, pExplicitUnattr.attributionReason, pExplicitUnattr.segments.length],
+      zeroShare: [pZeroShare.status, pZeroShare.attributionReason, pZeroShare.segments.length],
+      overflow: [pOverflow.status, pOverflow.attributionReason, pOverflow.segments.length],
+      noCards: [pNoCards.status, pNoCards.attributionReason, pNoCards.segments.length],
+      trusted: [pTrusted.status, pTrusted.weightSum, pTrusted.residualBytes],
+      postBatchBlocked: [bp1.projection.status, bp1.projection.segments.length, bpSneak.projection.status, bpSneak.projection.segments.length],
+    };
+
+    const waitMs = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+    const clickBucket = async (b) => {
+      const p = mock.pointForBucket(b);
+      __dashao.clickLogical(p.lx, p.ly);
+      await waitMs(25);
+      mock.advance(0.95, 1 / 60);
+    };
+
+    // 结束 D7 遗留的切盘飞行与 mock 钩子，确保 E1 从干净的 summary 状态启动
+    mock.advance(1.0, 1 / 60);
+    mock.onPlan = null;
+    mock.onAsk = null;
+    mock.onItems = null;
+
+    // E1-2: UI 端到端 — 12 项原始和 < T（24MB < 100MB）且为旧缓存缺 attributionStatus -> 0 伪段、保留原 5 类环与标签、底条说明暂不能拆占比、可进列表翻页不复活
+    const legacy12 = Array.from({ length: 12 }, (_, i) => ({
+      objectId: 'leg_' + i, displayName: '旧缓存项 ' + i, displayPath: 'C:\\\\Leg\\\\' + i,
+      bytes: 2000000, bucket: 'cache', source: 'cache', purpose: '旧缓存用途', reason: '旧缓存依据', impact: '旧缓存影响',
+      verdict: i < 4 ? 'suggested' : 'review', facts: ['完整目录'], selected: false, allowedActions: ['locate', 'keep'],
+    }));
+    mock.setCustomBucket('cache', 100000000, legacy12, { summary: { suggested: 4, review: 8, protected: 0, insufficient: 0, selected: 0 } });
+    await mock.bootPublished();
+    await clickBucket('cache');
+    const sLeg = state();
+    check(sLeg.analysis.phase === 'drill' && sLeg.analysis.drill.phase === 'active', 'legacy drill active: ' + JSON.stringify(sLeg.analysis));
+    check(sLeg.analysis.drill.projectionStatus === 'unattributed' && sLeg.analysis.drill.attributionStatus === 'unattributed' && sLeg.analysis.drill.attributionReason === 'missing_share', 'legacy status/reason');
+    check(sLeg.arcs.filter(a => a.drillSegment).length === 0 && sLeg.arcs.length === 5, 'legacy must keep 5 overview arcs & 0 fake segments');
+    check(sLeg.ovLabelC > 0.99, 'overview ring labels must stay visible on unattributed fallback: ' + sLeg.ovLabelC);
+    check((sLeg.analysis.drillOverlay?.labels?.length ?? 0) === 0 && (sLeg.analysis.drillOverlay?.brackets?.length ?? 0) === 0 && (sLeg.analysis.drillOverlay?.legend?.alpha ?? 0) === 0, 'no drill overlay clutter on overview ring');
+    check(bar().innerText.includes('暂不能拆占比') && !!bar().querySelector('button[data-action="drill-list"]') && !bar().querySelector('button[data-action="tour-next"]'), 'bar must explain & offer list without tour');
+    // 方向键不得在无可信数据时唤醒后批或假焦点
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    __dashao.tickManual(0.1);
+    check(state().analysis.drill.focusedKey === null && state().arcs.filter(a => a.drillSegment).length === 0, 'ArrowRight resurrected fake segment');
+    // 点「查看列表」进入列表并翻到第 2/3 页，返回后仍为 0 伪段
+    const itemsCallsBeforeList = mock.calls.filter(c => c.cmd === 'ai_items').length;
+    bar().querySelector('button[data-action="drill-list"]').click();
+    await waitMs(15);
+    check(state().analysis.phase === 'cards' && panel().innerText.includes('暂不能拆分占比') && mock.calls.filter(c => c.cmd === 'ai_items').length === itemsCallsBeforeList, 'list view missing unattributed explanation or re-fetched IPC');
+    const nextListPage = [...panel().querySelectorAll('.ai-list button')].find(b => b.textContent === '下一页');
+    check(Boolean(nextListPage), 'list should paginate 12 items');
+    nextListPage.click();
+    await waitMs(10);
+    panel().querySelector('button[data-action="close"]').click();
+    await waitMs(15);
+    mock.advance(0.2, 1 / 60);
+    const sBackLeg = state();
+    check(sBackLeg.analysis.phase === 'drill' && sBackLeg.analysis.drill.projectionStatus === 'unattributed' && sBackLeg.arcs.filter(a => a.drillSegment).length === 0 && sBackLeg.arcs.length === 5, 'returning from list resurrected segments');
+    out['E1-2-legacy-raw-lt-T-overview-and-list'] = {
+      reason: sLeg.analysis.drill.attributionReason,
+      segs: sLeg.arcs.filter(a => a.drillSegment).length,
+      overviewArcs: sLeg.arcs.length,
+      ovLabelC: +sLeg.ovLabelC.toFixed(3),
+      listOpened: true,
+    };
+
+    // E1-3: 跨 40 条分页边界：第 1 页看似 trusted，第 2 页返回 unattributed(invalid_share) -> 整桶阻断、0 伪段、后批不复活
+    const rows45 = Array.from({ length: 45 }, (_, i) => ({
+      objectId: 'pg_' + i, displayName: '分页项 ' + i, displayPath: 'C:\\\\Pg\\\\' + i,
+      bytes: 1000000, shareBytes: i < 40 ? 1000000 : undefined,
+      attributionStatus: i < 40 ? 'trusted' : 'unattributed',
+      attributionReason: i < 40 ? undefined : 'invalid_share',
+      bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i',
+      verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'],
+    }));
+    mock.setCustomBucket('cache', 100000000, rows45, {
+      summary: { suggested: 0, review: 45, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        cache: { suggested: 0, review: 45, protected: 0, insufficient: 0, protectedBytes: 0, bucketBytes: 100000000, attributionStatus: 'unattributed', attributionReason: 'invalid_share', dots: [] },
+      },
+    });
+    mock.onItems = (args, all) => {
+      const items = all.filter(r => args.bucket === 'all' || r.bucket === args.bucket);
+      const start = Number(args.cursor?.split(':').at(-1) || 0);
+      const slice = items.slice(start, start + 40);
+      const nextCursor = items.length > start + 40 ? 'pub:' + args.bucket + ':' + (start + 40) : null;
+      return args.bucket === 'cache'
+        ? { items: slice, nextCursor, attributionStatus: 'unattributed', attributionReason: 'invalid_share', bucketBytes: 100000000 }
+        : { items: slice, nextCursor };
+    };
+    await mock.bootPublished();
+    await clickBucket('cache');
+    const sPg = state();
+    check(sPg.analysis.drill.pagesLoaded === 2 && sPg.analysis.drill.projectionStatus === 'unattributed' && sPg.analysis.drill.attributionReason === 'invalid_share' && sPg.arcs.filter(a => a.drillSegment).length === 0, '45-item cross-page invalid bucket must block whole bucket');
+    out['E1-3-cross-40-page-invalid-blocks-all'] = {
+      pagesLoaded: sPg.analysis.drill.pagesLoaded,
+      reason: sPg.analysis.drill.attributionReason,
+      segs: sPg.arcs.filter(a => a.drillSegment).length,
+    };
+
+    // E1-4: 全零份额（zero_share）独立原因码 + 0 伪段 + 原环与列表说明
+    const zeroRows = Array.from({ length: 3 }, (_, i) => ({
+      objectId: 'z_' + i, displayName: '零份额项 ' + i, displayPath: 'C:\\\\Zero\\\\' + i,
+      bytes: 5000000, attributionStatus: 'unattributed', attributionReason: 'zero_share',
+      bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i',
+      verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'],
+    }));
+    mock.setCustomBucket('cache', 100000000, zeroRows, {
+      summary: { suggested: 0, review: 3, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        cache: { suggested: 0, review: 3, protected: 0, insufficient: 0, protectedBytes: 0, bucketBytes: 100000000, attributionStatus: 'unattributed', attributionReason: 'zero_share', dots: [] },
+      },
+    });
+    await mock.bootPublished();
+    await clickBucket('cache');
+    const sZero = state();
+    check(sZero.analysis.drill.projectionStatus === 'unattributed' && sZero.analysis.drill.attributionReason === 'zero_share' && sZero.arcs.filter(a => a.drillSegment).length === 0 && bar().innerText.includes('份额全为 0'), 'zero_share status/bar mismatch');
+    out['E1-4-zero-share-fallback'] = {
+      reason: sZero.analysis.drill.attributionReason,
+      segs: sZero.arcs.filter(a => a.drillSegment).length,
+      barText: bar().querySelector('.scan-stop-status')?.textContent || '',
+    };
+
+    // E1-5: 切桶再切回（cache unattributed -> app trusted -> cache unattributed -> app trusted）结论完全一致且命中记忆不重拉
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await waitMs(15);
+    await clickBucket('app');
+    const sApp1 = state();
+    check(sApp1.analysis.drill.bucket === 'app' && sApp1.analysis.drill.projectionStatus === 'ok' && sApp1.analysis.drill.attributionStatus === 'trusted' && sApp1.arcs.filter(a => a.drillSegment).length === 3, 'app bucket should expand as trusted');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    mock.advance(0.75, 1 / 60);
+    const itemsBeforeReenter = mock.calls.filter(c => c.cmd === 'ai_items').length;
+    await clickBucket('cache');
+    const sCache2 = state();
+    check(sCache2.analysis.drill.bucket === 'cache' && sCache2.analysis.drill.projectionStatus === 'unattributed' && sCache2.analysis.drill.attributionReason === 'zero_share' && sCache2.arcs.filter(a => a.drillSegment).length === 0 && mock.calls.filter(c => c.cmd === 'ai_items').length === itemsBeforeReenter, 're-entering cache lost unattributed verdict or re-fetched');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await waitMs(15);
+    await clickBucket('app');
+    const sApp2 = state();
+    check(sApp2.analysis.drill.bucket === 'app' && sApp2.analysis.drill.projectionStatus === 'ok' && sApp2.analysis.drill.attributionStatus === 'trusted' && sApp2.analysis.drill.weightSum + sApp2.analysis.drill.residualBytes === sApp2.analysis.drill.bucketBytes, 're-entering app lost trusted verdict');
+    out['E1-5-bucket-switch-roundtrip-consistency'] = {
+      cacheReenterReason: sCache2.analysis.drill.attributionReason,
+      cacheReenterSegs: sCache2.arcs.filter(a => a.drillSegment).length,
+      appReenterStatus: sApp2.analysis.drill.attributionStatus,
+      reenterExtraIpc: mock.calls.filter(c => c.cmd === 'ai_items').length - itemsBeforeReenter,
+    };
+
+    // E1-6: trusted 桶（含父子重叠构造：原始和 140MB > T=100MB，去重后 W=80MB, R=20MB, W+R=T 精确到字节，每正份额 ID 恰落 1 段）
+    const T_ov = 100000000;
+    const overlapTrustedRows = [
+      { objectId: 'ov_parent', displayName: '应用缓存总包', displayPath: 'C:\\\\AppCache', bytes: 80000000, shareBytes: 20000000, attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: '父目录用途', reason: '父目录依据', impact: '父目录影响', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+      { objectId: 'ov_child1', displayName: '媒体缓存', displayPath: 'C:\\\\AppCache\\\\Media', bytes: 45000000, shareBytes: 45000000, attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: '子目录1用途', reason: '子目录1依据', impact: '子目录1影响', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      { objectId: 'ov_child2', displayName: '缩略图缓存', displayPath: 'C:\\\\AppCache\\\\Thumb', bytes: 15000000, shareBytes: 15000000, attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: '子目录2用途', reason: '子目录2依据', impact: '子目录2影响', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+    ];
+    mock.setCustomBucket('cache', T_ov, overlapTrustedRows, {
+      summary: { suggested: 2, review: 1, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        cache: {
+          suggested: 2, review: 1, protected: 0, insufficient: 0, protectedBytes: 0,
+          bucketBytes: T_ov, shareSumBytes: 80000000, residualBytes: 20000000,
+          attributionStatus: 'trusted',
+          dots: [
+            { verdict: 'suggested', shareBytes: 20000000, count: 1 },
+            { verdict: 'review', shareBytes: 45000000, count: 1 },
+            { verdict: 'suggested', shareBytes: 15000000, count: 1 },
+          ],
+        },
+      },
+    });
+    mock.onItems = (args, all) => {
+      const items = all.filter(r => args.bucket === 'all' || r.bucket === args.bucket);
+      return args.bucket === 'cache'
+        ? { items, nextCursor: null, attributionStatus: 'trusted', bucketBytes: T_ov, shareSumBytes: 80000000, residualBytes: 20000000 }
+        : { items, nextCursor: null };
+    };
+    await mock.bootPublished();
+    await clickBucket('cache');
+    mock.advance(0.4, 1 / 60);
+    const sTr = state();
+    const trSegs = sTr.arcs.filter(a => a.drillSegment);
+    const trMemberIds = trSegs.flatMap(a => a.memberIds || []);
+    const trByteSum = trSegs.reduce((acc, a) => acc + a.bytes, 0);
+    check(sTr.analysis.drill.phase === 'active' && sTr.analysis.drill.projectionStatus === 'ok' && sTr.analysis.drill.attributionStatus === 'trusted' && sTr.analysis.drill.attributionReason === null, 'trusted overlap bucket failed to expand');
+    check(sTr.analysis.drill.weightSum === 80000000 && sTr.analysis.drill.residualBytes === 20000000 && sTr.analysis.drill.weightSum + sTr.analysis.drill.residualBytes === T_ov, 'trusted W+R !== T');
+    check(trByteSum === T_ov, 'rendered segment bytes sum !== T');
+    check(trMemberIds.length === 3 && new Set(trMemberIds).size === 3 && ['ov_parent', 'ov_child1', 'ov_child2'].every(id => trMemberIds.includes(id)), 'each positive-share ID must land in exactly 1 segment');
+    check(sTr.analysis.drillOverlay?.labels?.find(l => l.objectId === 'ov_parent')?.ownTag === '自身占比', 'parent must show ownTag');
+    out['E1-6-trusted-parent-child-overlap-W-plus-R-eq-T'] = {
+      T: T_ov,
+      W: sTr.analysis.drill.weightSum,
+      R: sTr.analysis.drill.residualBytes,
+      renderedSum: trByteSum,
+      segmentKinds: trSegs.map(a => [a.segKind, a.objectId || 'residual', a.bytes]),
+    };
+
+    return out;
+  })()`);
+  for (const [name, evidence] of Object.entries(reportE1)) pass(name, JSON.stringify(evidence));
+  const outDirE1 = new URL('./ai-drill-fixE1/', import.meta.url);
+  mkdirSync(outDirE1, { recursive: true });
+  writeFileSync(new URL('measurements.json', outDirE1), JSON.stringify({ ok: true, checks: Object.keys(reportE1), samples: reportE1 }, null, 2));
+
+  // =========================================================================
+  // E2 专项验收：稀疏桶呈现（微项实名、余量底纹、三段图例、保护段开关、6/4/2 标签预算、后批返回恢复）
+  // =========================================================================
+  await viewport(1280, 800, 1);
+  const reportE2 = {};
+
+  // E2-1: 79.3 GB / 32.5 MB 稀疏样本（0 个「其余 1 项」、1 条实名可点引线 ≥32×32、底条/标签/焦点同 ID、
+  //       原角 0.14408° 不扩角、金色虚线样例、单段中性暗底细纹余量弧、三段图例说明 99.96%、零预选、0 ai_plan/ai_ask）
+  const e2Sparse = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-1: ' + why); };
+    const GIB = mock.GIB;
+    const MIB = 1048576;
+    const T = Math.round(79.3 * GIB); // 85,147,726,643 B
+    const w = Math.round(32.5 * MIB); // 34,078,720 B
+    const R = T - w;
+    const workshopRow = {
+      objectId: 'workshop',
+      displayName: 'workshop',
+      displayPath: 'C:\\\\Games\\\\Steam\\\\workshop',
+      bytes: w,
+      shareBytes: w,
+      attributionStatus: 'trusted',
+      bucket: 'app',
+      source: 'ai',
+      purpose: '创意工坊模组缓存',
+      reason: '目录包含大量已订阅模组，需确认后处理',
+      impact: '清理后游戏会自动重新下载模组',
+      verdict: 'review',
+      facts: ['完整目录'],
+      selected: false,
+      allowedActions: ['locate', 'keep'],
+    };
+    mock.setCustomBucket('app', T, [workshopRow], {
+      summary: { suggested: 0, review: 1, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        app: {
+          suggested: 0, review: 1, protected: 0, insufficient: 0, protectedBytes: 0,
+          bucketBytes: T, shareSumBytes: w, residualBytes: R,
+          attributionStatus: 'trusted',
+          dots: [{ verdict: 'review', shareBytes: w, count: 1 }],
+        },
+      },
+    });
+    mock.onItems = (args, all) => {
+      const items = all.filter(r => args.bucket === 'all' || r.bucket === args.bucket);
+      return args.bucket === 'app'
+        ? { items, nextCursor: null, attributionStatus: 'trusted', bucketBytes: T, shareSumBytes: w, residualBytes: R }
+        : { items, nextCursor: null };
+    };
+    await mock.bootPublished();
+    const callsBefore = mock.calls.length;
+    const p = mock.pointForBucket('app');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 25));
+    mock.advance(1.25, 1 / 60);
+
+    const s = state();
+    const ov = s.analysis.drillOverlay;
+    const segs = s.arcs.filter(a => a.drillSegment);
+    const resSegs = segs.filter(a => a.segKind === 'residual');
+    const itemSegs = segs.filter(a => a.segKind === 'item');
+    check(s.analysis.phase === 'drill' && s.analysis.drill.phase === 'active', 'sparse drill must reach active');
+    check(resSegs.length === 1 && !resSegs[0].interactive && resSegs[0].bytes === R, 'must draw single non-interactive residual arc');
+    check(ov.residualTexture && ov.residualTexture.baseColor === '#7c7871' && ov.residualTexture.alpha > 0.99, 'missing neutral dark hatch residualTexture');
+    check(itemSegs.length === 1 && itemSegs[0].objectId === 'workshop' && itemSegs[0].isMicro === true, 'workshop must be sole named micro item');
+    check(Math.abs(itemSegs[0].rawSpanDeg - 0.144083) < 0.001, 'angle must remain 0.14408° raw share, got ' + itemSegs[0].rawSpanDeg);
+    check(segs.reduce((acc, a) => acc + a.bytes, 0) === T, 'rendered bytes must conserve T');
+    check(ov.labels.every(l => !l.displayName.includes('其余 1 项') && !l.fullName.includes('其余 1 项')), 'must have 0 其余 1 项');
+    check(ov.labels.length === 1, 'expected 1 real label, got ' + ov.labels.length);
+    const lb = ov.labels[0];
+    const scale = s.stageMetrics.viewScale;
+    const cssW = +(lb.hitRect.w * scale).toFixed(2);
+    const cssH = +(lb.hitRect.h * scale).toFixed(2);
+    check(lb.objectId === 'workshop' && lb.interactive === true && lb.isMicro === true, 'micro label must be interactive with objectId=workshop');
+    check(lb.labelText.includes('workshop') && lb.labelText.includes('32.5 MB') && lb.labelText.includes('待核对'), 'unexpected micro labelText: ' + lb.labelText);
+    check(lb.verdictSwatch && lb.verdictSwatch.color === '#d9952b' && Array.isArray(lb.verdictSwatch.dash), 'micro review label must show gold dashed swatch');
+    check(cssW >= 32 && cssH >= 32, 'micro label hitRect < 32x32 CSS px: ' + cssW + 'x' + cssH);
+    check(ov.microMarkers.length === 1 && ov.microMarkers[0].objectId === 'workshop' && ov.microMarkers[0].color === '#d9952b', 'missing fixed-pixel micro marker');
+    check(ov.brackets.length === 0, 'micro arc must not draw clipped sub-degree bracket rim');
+    // 环心主值保持 T (79.3 GB)，副行按真实计数生成「1 项待核对 · 默认 0 项预选」
+    check(s.center[0].A === '应用与游戏' && s.center[0].B === '79.3' && s.center[0].U === 'GB', 'center primary must preserve T=79.3 GB: ' + JSON.stringify(s.center[0]));
+    check(s.center[0].C === '1 项待核对 · 默认 0 项预选', 'center subline mismatch: ' + s.center[0].C);
+    // 图例三段分开说明且避免 79.3 GB 与同舍入余量并排
+    const lg = ov.legend;
+    check(lg.hasResidual === true && lg.residualSwatch && lg.residualSwatch.baseColor === '#7c7871', 'legend must carry residual hatch swatch');
+    check(lg.mappedText.includes('本类已映射') && lg.mappedText.includes('32.5 MB') && lg.mappedText.includes('0.04%'), 'legend mappedText mismatch: ' + lg.mappedText);
+    check(lg.residualText.includes('本类其余') && lg.residualText.includes('99.96%') && lg.residualText.includes('未归入建议卡') && !lg.residualText.includes('79.3 GB'), 'legend residualText mismatch: ' + lg.residualText);
+    check(lg.otherHeaderText.includes('其他分类合计'), 'legend otherHeaderText mismatch: ' + lg.otherHeaderText);
+    // 点击余量段不得命中微项
+    const resMid = (resSegs[0].a0 + resSegs[0].a1) / 2;
+    const resPt = mock.screenPointPolar(resMid, 167);
+    const sResClick = __dashao.clickLogical(resPt.lx, resPt.ly);
+    check(sResClick.hover.drillTarget === null && sResClick.analysis.drill.focusedObjectId === null, 'clicking residual must not focus micro item');
+    // 点击标签同步聚焦（底条 / 标签 / 焦点三者同 objectId = workshop）
+    const sLblClick = __dashao.clickLogical(lb.hitRect.x + lb.hitRect.w / 2, lb.hitRect.y + lb.hitRect.h / 2);
+    mock.advance(0.6, 1 / 60);
+    const sFocused = state();
+    const barName = bar().querySelector('.ai-drill-name')?.textContent || '';
+    check(sFocused.analysis.drill.focusedObjectId === 'workshop' && sFocused.analysis.drill.tour.objectId === 'workshop' && sFocused.analysis.drill.focusedKey === 'drill:item:workshop', 'label click did not focus workshop');
+    check(barName === 'workshop' && bar().innerText.includes('待核对'), 'bottom bar did not sync with workshop');
+    check(sFocused.analysis.drillOverlay.labels[0].focused === true, 'label focused state not synced');
+    check(sFocused.analysis.selected === 0 && mock.selection().length === 0, 'zero preselection violated');
+    const newCmds = mock.calls.slice(callsBefore).map(c => c.cmd);
+    check(!newCmds.includes('ai_plan') && !newCmds.includes('ai_ask'), 'unexpected ai_plan/ai_ask: ' + JSON.stringify(newCmds));
+
+    return {
+      T, w, R,
+      rawSpanDeg: itemSegs[0].rawSpanDeg,
+      labelText: lb.labelText,
+      hitCss: [cssW, cssH],
+      center: s.center[0],
+      legendMapped: lg.mappedText,
+      legendResidual: lg.residualText,
+      legendOther: lg.otherHeaderText,
+      focusedId: sFocused.analysis.drill.focusedObjectId,
+      barName,
+      planOrAskCalls: newCmds.filter(c => c === 'ai_plan' || c === 'ai_ask').length,
+    };
+  })()`);
+  await shotE2('e2-01-sparse-79.3g-32.5m');
+  reportE2['E2-1-sparse-79.3GB-32.5MB'] = e2Sparse;
+  pass('E2-1-sparse-79.3GB-32.5MB', JSON.stringify(e2Sparse));
+
+  // E2-2: 单项全覆盖（R=0 无底纹段、金标满圈扇区、非写死副行）
+  const e2FullSingle = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-2: ' + why); };
+    const T = Math.round(145 * mock.GIB);
+    const onlyRow = {
+      objectId: 'solo_full', displayName: '全桶单一缓存目录', displayPath: 'C:\\\\Solo',
+      bytes: T, shareBytes: T, attributionStatus: 'trusted', bucket: 'cache', source: 'ai',
+      purpose: '全桶缓存', reason: '完整占据缓存桶', impact: '可重建', verdict: 'suggested',
+      facts: ['完整目录'], selected: false, allowedActions: ['locate', 'keep', 'add'],
+    };
+    mock.setCustomBucket('cache', T, [onlyRow], {
+      summary: { suggested: 1, review: 0, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        cache: {
+          suggested: 1, review: 0, protected: 0, insufficient: 0, protectedBytes: 0,
+          bucketBytes: T, shareSumBytes: T, residualBytes: 0,
+          attributionStatus: 'trusted',
+          dots: [{ verdict: 'suggested', shareBytes: T, count: 1 }],
+        },
+      },
+    });
+    mock.onItems = (args, all) => ({
+      items: all.filter(r => args.bucket === 'all' || r.bucket === args.bucket),
+      nextCursor: null,
+      ...(args.bucket === 'cache' ? { attributionStatus: 'trusted', bucketBytes: T, shareSumBytes: T, residualBytes: 0 } : {}),
+    });
+    await mock.bootPublished();
+    const p = mock.pointForBucket('cache');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 20));
+    mock.advance(1.2, 1 / 60);
+    const s = state();
+    const ov = s.analysis.drillOverlay;
+    const segs = s.arcs.filter(a => a.drillSegment);
+    check(segs.length === 1 && segs[0].segKind === 'item' && segs[0].objectId === 'solo_full' && segs[0].isMicro === false, 'single full coverage must render 1 non-micro item arc');
+    check(segs.filter(a => a.segKind === 'residual').length === 0 && ov.residualTexture === null, 'R=0 must have 0 residual arc and null residualTexture');
+    check(ov.microMarkers.length === 0 && ov.brackets.length === 1 && ov.brackets[0].color === '#f25408', 'full coverage must use standard bracket');
+    check(ov.legend.hasResidual === false && ov.legend.residualText === '' && ov.legend.mappedText.includes('100%'), 'R=0 legend must not show residual');
+    check(s.center[0].C === '1 项待定 · 默认 0 项预选', 'suggested-only single item must not hardcode 待核对: ' + s.center[0].C);
+    return {
+      segCount: segs.length,
+      rawSpanDeg: segs[0].rawSpanDeg,
+      hasResidualTexture: Boolean(ov.residualTexture),
+      legendHasResidual: ov.legend.hasResidual,
+      legendMapped: ov.legend.mappedText,
+      centerSub: s.center[0].C,
+    };
+  })()`);
+  await shotE2('e2-02-single-full-coverage-R0');
+  reportE2['E2-2-single-full-coverage-R0'] = e2FullSingle;
+  pass('E2-2-single-full-coverage-R0', JSON.stringify(e2FullSingle));
+
+  // E2-3: 单微项挂在大项之后（微项不扩角、保留实名、原始 bytes > shareBytes 标「本项份额」、微弧本体绝不抢邻段命中）
+  const e2MicroAfterLarge = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-3: ' + why); };
+    const GIB = mock.GIB;
+    const MIB = 1048576;
+    const T = Math.round(100 * GIB);
+    const bigB = Math.round(90 * GIB);
+    const tinyShare = Math.round(50 * MIB);
+    const tinyOrig = Math.round(120 * MIB);
+    const R = T - bigB - tinyShare;
+    const rows = [
+      {
+        objectId: 'big_dir', displayName: '主游戏包体', displayPath: 'C:\\\\App\\\\Big',
+        bytes: bigB, shareBytes: bigB, attributionStatus: 'trusted', bucket: 'app', source: 'ai',
+        purpose: '游戏主包', reason: '占用较大', impact: '卸载需重装', verdict: 'suggested',
+        facts: ['完整目录'], selected: false, allowedActions: ['locate', 'keep', 'add'],
+      },
+      {
+        objectId: 'tiny_sub', displayName: '模组索引', displayPath: 'C:\\\\App\\\\Tiny',
+        bytes: tinyOrig, shareBytes: tinyShare, attributionStatus: 'trusted', bucket: 'app', source: 'ai',
+        purpose: '索引父目录', reason: '含子项已拆分', impact: '可重建', verdict: 'review',
+        facts: ['完整目录'], selected: false, allowedActions: ['locate', 'keep'],
+      },
+    ];
+    mock.setCustomBucket('app', T, rows, {
+      summary: { suggested: 1, review: 1, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        app: {
+          suggested: 1, review: 1, protected: 0, insufficient: 0, protectedBytes: 0,
+          bucketBytes: T, shareSumBytes: bigB + tinyShare, residualBytes: R,
+          attributionStatus: 'trusted',
+          dots: [
+            { verdict: 'suggested', shareBytes: bigB, count: 1 },
+            { verdict: 'review', shareBytes: tinyShare, count: 1 },
+          ],
+        },
+      },
+    });
+    mock.onItems = (args, all) => ({
+      items: all.filter(r => args.bucket === 'all' || r.bucket === args.bucket),
+      nextCursor: null,
+      ...(args.bucket === 'app' ? { attributionStatus: 'trusted', bucketBytes: T, shareSumBytes: bigB + tinyShare, residualBytes: R } : {}),
+    });
+    await mock.bootPublished();
+    const p = mock.pointForBucket('app');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 20));
+    mock.advance(1.2, 1 / 60);
+    const s = state();
+    const ov = s.analysis.drillOverlay;
+    const segs = s.arcs.filter(a => a.drillSegment);
+    const bigArc = segs.find(a => a.objectId === 'big_dir');
+    const tinyArc = segs.find(a => a.objectId === 'tiny_sub');
+    const resArc = segs.find(a => a.segKind === 'residual');
+    check(bigArc && tinyArc && resArc && segs.length === 3, 'expected big + micro + residual');
+    check(bigArc.isMicro === false && tinyArc.isMicro === true, 'only tiny_sub should be micro');
+    const expectedTinyDeg = (360 * tinyShare) / T;
+    check(Math.abs(tinyArc.rawSpanDeg - expectedTinyDeg) < 0.001, 'tiny angle expanded: ' + tinyArc.rawSpanDeg);
+    check(ov.labels.every(l => !l.displayName.includes('其余 1 项')), 'must not emit 其余 1 项');
+    const tinyLb = ov.labels.find(l => l.objectId === 'tiny_sub');
+    check(tinyLb && tinyLb.interactive && tinyLb.ownTag === '本项份额' && tinyLb.gbStr === '50.0 MB' && tinyLb.phrase === '待核对', 'tiny label text mismatch: ' + JSON.stringify(tinyLb));
+    check(tinyLb.verdictSwatch && tinyLb.verdictSwatch.color === '#d9952b' && Array.isArray(tinyLb.verdictSwatch.dash), 'tiny label must show gold dashed swatch');
+    // 临近微弧的邻段大弧边缘（bigArc.a1 - 0.3° / -0.1°）必须稳定命中 big_dir，微弧绝不抢命中
+    const edgePt1 = mock.screenPointPolar(bigArc.a1 - 0.3, 167);
+    const sEdge1 = __dashao.clickLogical(edgePt1.lx, edgePt1.ly);
+    check(sEdge1.hover.drillTarget === 'drill:item:big_dir' && sEdge1.analysis.drill.focusedObjectId === 'big_dir', 'micro arc stole neighbor edge hit at -0.3°');
+    const edgePt2 = mock.screenPointPolar(bigArc.a1 - 0.1, 167);
+    const sEdge2 = __dashao.clickLogical(edgePt2.lx, edgePt2.ly);
+    check(sEdge2.hover.drillTarget === 'drill:item:big_dir' && sEdge2.analysis.drill.focusedObjectId === 'big_dir', 'micro arc stole neighbor edge hit at -0.1°');
+    // 点微项标签同步聚焦 tiny_sub
+    __dashao.clickLogical(tinyLb.hitRect.x + tinyLb.hitRect.w / 2, tinyLb.hitRect.y + tinyLb.hitRect.h / 2);
+    mock.advance(0.6, 1 / 60);
+    const sTiny = state();
+    check(sTiny.analysis.drill.focusedObjectId === 'tiny_sub' && sTiny.analysis.drill.tour.objectId === 'tiny_sub', 'clicking micro label failed to focus tiny_sub');
+    check(bar().querySelector('.ai-drill-name')?.textContent === '模组索引', 'bar not synced to tiny_sub');
+    // 残差不与 T 同舍入时，图例显示明确余量字节 + 百分比
+    check(ov.legend.residualText.includes('10.0 GB') || ov.legend.residualText.includes('9.9 GB'), 'non-colliding residual should display byte size: ' + ov.legend.residualText);
+    return {
+      tinyRawSpanDeg: tinyArc.rawSpanDeg,
+      tinyLabelText: tinyLb.labelText,
+      ownTag: tinyLb.ownTag,
+      neighborEdgeHit: sEdge2.analysis.drill.focusedObjectId,
+      afterLabelClickId: sTiny.analysis.drill.focusedObjectId,
+      legendResidual: ov.legend.residualText,
+    };
+  })()`);
+  await shotE2('e2-03-micro-after-large');
+  reportE2['E2-3-single-micro-after-large'] = e2MicroAfterLarge;
+  pass('E2-3-single-micro-after-large', JSON.stringify(e2MicroAfterLarge));
+
+  // E2-4: 多微项聚合与组内聚焦标注（「其余 3 项」→ 聚焦组内项改标「当前 {名称} · 组内 i/3」）
+  const e2MultiMicro = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-4: ' + why); };
+    const GIB = mock.GIB;
+    const MIB = 1048576;
+    const T = Math.round(79.3 * GIB);
+    const rows = [
+      { objectId: 'm1', displayName: '着陆缓存A', displayPath: 'C:\\\\M\\\\1', bytes: 10 * MIB, shareBytes: 10 * MIB, attributionStatus: 'trusted', bucket: 'app', source: 'ai', purpose: 'p1', reason: 'r1', impact: 'i1', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      { objectId: 'm2', displayName: '着陆缓存B', displayPath: 'C:\\\\M\\\\2', bytes: 15 * MIB, shareBytes: 15 * MIB, attributionStatus: 'trusted', bucket: 'app', source: 'ai', purpose: 'p2', reason: 'r2', impact: 'i2', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep', 'add'] },
+      { objectId: 'm3', displayName: '着陆缓存C', displayPath: 'C:\\\\M\\\\3', bytes: 20 * MIB, shareBytes: 20 * MIB, attributionStatus: 'trusted', bucket: 'app', source: 'ai', purpose: 'p3', reason: 'r3', impact: 'i3', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+    ];
+    const W = 45 * MIB;
+    const R = T - W;
+    mock.setCustomBucket('app', T, rows, {
+      summary: { suggested: 1, review: 2, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: {
+        app: {
+          suggested: 1, review: 2, protected: 0, insufficient: 0, protectedBytes: 0,
+          bucketBytes: T, shareSumBytes: W, residualBytes: R, attributionStatus: 'trusted',
+          dots: rows.map(r => ({ verdict: r.verdict, shareBytes: r.shareBytes, count: 1 })),
+        },
+      },
+    });
+    mock.onItems = (args, all) => ({
+      items: all.filter(r => args.bucket === 'all' || r.bucket === args.bucket),
+      nextCursor: null,
+      ...(args.bucket === 'app' ? { attributionStatus: 'trusted', bucketBytes: T, shareSumBytes: W, residualBytes: R } : {}),
+    });
+    await mock.bootPublished();
+    const p = mock.pointForBucket('app');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 20));
+    mock.advance(1.2, 1 / 60);
+
+    const s0 = state();
+    const tailArc = s0.arcs.find(a => a.drillSegment && a.segKind === 'tail');
+    const tailLb0 = s0.analysis.drillOverlay.labels.find(l => l.segKind === 'tail');
+    check(tailArc && tailArc.isMicro === true && tailArc.interactive === false, 'multi-micro tail arc must be non-interactive micro');
+    check(tailLb0 && tailLb0.interactive === true && tailLb0.displayName === '其余 3 项' && tailLb0.phrase === '', 'unfocused multi-micro label mismatch: ' + JSON.stringify(tailLb0));
+    // 点标签聚焦组内第 1 项（按风险+体积排序：m3 -> m1 -> m2）
+    __dashao.clickLogical(tailLb0.hitRect.x + tailLb0.hitRect.w / 2, tailLb0.hitRect.y + tailLb0.hitRect.h / 2);
+    mock.advance(0.1, 1 / 60);
+    const s1 = state();
+    const lb1 = s1.analysis.drillOverlay.labels.find(l => l.segKind === 'tail');
+    check(s1.analysis.drill.focusedObjectId === 'm3' && lb1.fullName === '当前 着陆缓存C · 组内 1/3' && lb1.inGroupIndex === 1 && lb1.inGroupTotal === 3, 'focus 1/3 mismatch: ' + JSON.stringify(lb1));
+    // 下一项 -> m1 (2/3)
+    bar().querySelector('button[data-action="tour-next"]').click();
+    mock.advance(0.1, 1 / 60);
+    const s2 = state();
+    const lb2 = s2.analysis.drillOverlay.labels.find(l => l.segKind === 'tail');
+    check(s2.analysis.drill.focusedObjectId === 'm1' && lb2.fullName === '当前 着陆缓存A · 组内 2/3' && lb2.inGroupIndex === 2 && lb2.inGroupTotal === 3, 'focus 2/3 mismatch: ' + JSON.stringify(lb2));
+    // 下一项 -> m2 (3/3)
+    bar().querySelector('button[data-action="tour-next"]').click();
+    mock.advance(0.1, 1 / 60);
+    const s3 = state();
+    const lb3 = s3.analysis.drillOverlay.labels.find(l => l.segKind === 'tail');
+    check(s3.analysis.drill.focusedObjectId === 'm2' && lb3.fullName === '当前 着陆缓存B · 组内 3/3' && lb3.inGroupIndex === 3 && lb3.inGroupTotal === 3, 'focus 3/3 mismatch: ' + JSON.stringify(lb3));
+    return {
+      unfocused: tailLb0.displayName,
+      focusedSeq: [lb1.fullName, lb2.fullName, lb3.fullName],
+      focusedIds: [s1.analysis.drill.focusedObjectId, s2.analysis.drill.focusedObjectId, s3.analysis.drill.focusedObjectId],
+    };
+  })()`);
+  await shotE2('e2-04-multi-micro-group-focus');
+  reportE2['E2-4-multi-micro-aggregation-and-focus'] = e2MultiMicro;
+  pass('E2-4-multi-micro-aggregation-and-focus', JSON.stringify(e2MultiMicro));
+
+  // E2-5: 等大 / 偏斜 100 项降级渲染（含余量底纹、预算内引线、组内聚焦标注与图例超预算列表可达）
+  const e2Degrade100 = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-5: ' + why); };
+    // 5a) 等大 100 项 + 余量
+    const flatRows = Array.from({ length: 100 }, (_, i) => ({
+      objectId: 'ef_' + String(i).padStart(3, '0'), displayName: '等大项' + i, displayPath: 'C:\\\\EF\\\\' + i,
+      bytes: 10000000, shareBytes: 10000000, attributionStatus: 'trusted', bucket: 'cache', source: 'ai',
+      purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'],
+    }));
+    const T_flat = 100 * 10000000 + 250000000;
+    mock.setCustomBucket('cache', T_flat, flatRows, { summary: { suggested: 0, review: 100, protected: 0, insufficient: 0, selected: 0 } });
+    mock.onItems = null;
+    await mock.bootPublished();
+    let p = mock.pointForBucket('cache');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 30));
+    mock.advance(1.2, 1 / 60);
+    const sFlat = state();
+    const ovFlat = sFlat.analysis.drillOverlay;
+    const flatSegs = sFlat.arcs.filter(a => a.drillSegment);
+    check(flatSegs.length <= 12 && flatSegs.reduce((acc, a) => acc + a.bytes, 0) === T_flat, 'flat100 segment cap or conservation failed');
+    check(ovFlat.residualTexture && ovFlat.legend.hasResidual, 'flat100 residual hatch missing');
+    check(ovFlat.labels.length === 6 && ovFlat.legend.overflowCount > 0 && ovFlat.legend.overflowActionRect, 'flat100 budget=6 & overflow missing');
+    // 聚焦到组内第 1 项，验证组标签切换为「当前 等大项0 · 组内 1/N」
+    bar().querySelector('button[data-action="tour-next"]').click();
+    mock.advance(0.1, 1 / 60);
+    const sFlatFoc = state();
+    const focGroupLb = sFlatFoc.analysis.drillOverlay.labels.find(l => l.focused);
+    check(focGroupLb && focGroupLb.fullName.startsWith('当前 等大项0 · 组内 1/'), 'flat100 group focus label mismatch: ' + JSON.stringify(focGroupLb));
+
+    // 5b) 偏斜 100 项 + 余量
+    const skewRows = Array.from({ length: 100 }, (_, i) => {
+      const b = Math.ceil(1e6 / Math.pow(i + 1, 1.5)) * 1000;
+      return {
+        objectId: 'es_' + String(i).padStart(3, '0'), displayName: '偏斜项' + i, displayPath: 'C:\\\\ES\\\\' + i,
+        bytes: b, shareBytes: b, attributionStatus: 'trusted', bucket: 'cache', source: 'ai',
+        purpose: 'p', reason: 'r', impact: 'i', verdict: i < 5 ? 'suggested' : 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'],
+      };
+    });
+    const wSkew = skewRows.reduce((a, b) => a + b.bytes, 0);
+    const T_skew = wSkew + 300000000;
+    mock.setCustomBucket('cache', T_skew, skewRows, { summary: { suggested: 5, review: 95, protected: 0, insufficient: 0, selected: 0 } });
+    await mock.bootPublished();
+    p = mock.pointForBucket('cache');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 30));
+    mock.advance(1.2, 1 / 60);
+    const sSkew = state();
+    const ovSkew = sSkew.analysis.drillOverlay;
+    const skewSegs = sSkew.arcs.filter(a => a.drillSegment);
+    check(skewSegs.length <= 12 && skewSegs.reduce((acc, a) => acc + a.bytes, 0) === T_skew, 'skew100 conservation failed');
+    check(ovSkew.residualTexture && ovSkew.legend.hasResidual && ovSkew.legend.mappedText.includes('本类已映射') && ovSkew.legend.residualText.includes('本类其余'), 'skew100 residual/legend failed');
+    check(ovSkew.labels.every(l => l.segKind !== 'residual'), 'skew100 must not label residual');
+    return {
+      flat: { segCount: flatSegs.length, labels: ovFlat.labels.length, overflowCount: ovFlat.legend.overflowCount, focusedGroupLabel: focGroupLb.fullName },
+      skew: { segCount: skewSegs.length, labels: ovSkew.labels.length, mapped: ovSkew.legend.mappedText, residual: ovSkew.legend.residualText },
+    };
+  })()`);
+  reportE2['E2-5-degradation-100-flat-and-skew'] = e2Degrade100;
+  pass('E2-5-degradation-100-flat-and-skew', JSON.stringify(e2Degrade100));
+
+  // E2-6: 保护段开关（有外桶保护 / 无保护 / 桶内受保护微项 —— 底纹始终中性无等级色，保护标记按真实开关切换）
+  const e2ProtToggle = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-6: ' + why); };
+    const GIB = mock.GIB;
+    const MIB = 1048576;
+    const T = Math.round(79.3 * GIB);
+    const w = Math.round(32.5 * MIB);
+    const R = T - w;
+    const runCase = async (verdict, withOuterProt) => {
+      const row = {
+        objectId: 'workshop', displayName: 'workshop', displayPath: 'C:\\\\App\\\\workshop',
+        bytes: w, shareBytes: w, attributionStatus: 'trusted', bucket: 'app', source: 'ai',
+        purpose: 'p', reason: 'r', impact: 'i', verdict, facts: [], selected: false, allowedActions: ['locate', 'keep'],
+      };
+      const ovMap = {
+        app: {
+          suggested: verdict === 'suggested' ? 1 : 0,
+          review: verdict === 'review' ? 1 : 0,
+          protected: verdict === 'protected' ? 1 : 0,
+          insufficient: 0,
+          protectedBytes: verdict === 'protected' ? w : 0,
+          bucketBytes: T, shareSumBytes: w, residualBytes: R,
+          attributionStatus: 'trusted',
+          dots: verdict === 'protected' ? [] : [{ verdict, shareBytes: w, count: 1 }],
+        },
+      };
+      if (withOuterProt) {
+        ovMap.data = { suggested: 0, review: 0, protected: 1, insufficient: 0, protectedBytes: Math.round(48.6 * GIB), attributionStatus: 'trusted', dots: [] };
+        ovMap.sys = { suggested: 0, review: 0, protected: 1, insufficient: 0, protectedBytes: Math.round(12 * GIB), attributionStatus: 'trusted', dots: [] };
+      }
+      mock.setCustomBucket('app', T, [row], {
+        summary: { suggested: 0, review: verdict === 'review' ? 1 : 0, protected: (withOuterProt ? 2 : 0) + (verdict === 'protected' ? 1 : 0), insufficient: 0, selected: 0 },
+        bucketOverview: ovMap,
+      });
+      mock.onItems = (args, all) => ({
+        items: all.filter(r => args.bucket === 'all' || r.bucket === args.bucket),
+        nextCursor: null,
+        ...(args.bucket === 'app' ? { attributionStatus: 'trusted', bucketBytes: T, shareSumBytes: w, residualBytes: R } : {}),
+      });
+      await mock.bootPublished();
+      mock.advance(0.55, 1 / 60);
+      const p = mock.pointForBucket('app');
+      __dashao.clickLogical(p.lx, p.ly);
+      await new Promise(r => setTimeout(r, 20));
+      mock.advance(1.2, 1 / 60);
+      const s = state();
+      return {
+        outerProtSegs: s.analysis.publishMarkers?.protectedSegments?.length || 0,
+        outerProtLabels: s.analysis.drillOverlay.labels.filter(l => l.isOuterContext).length,
+        legendProtBuckets: s.analysis.drillOverlay.legend.otherBuckets.filter(b => b.hasProtected).map(b => b.id),
+        residualColor: s.analysis.drillOverlay.residualTexture?.baseColor,
+        microColor: s.analysis.drillOverlay.microMarkers[0]?.color,
+        microSwatch: s.analysis.drillOverlay.labels.find(l => l.objectId === 'workshop')?.verdictSwatch,
+        centerSub: s.center[0].C,
+      };
+    };
+    const withOuter = await runCase('review', true);
+    const withoutOuter = await runCase('review', false);
+    const innerProt = await runCase('protected', false);
+    check(withOuter.outerProtSegs === 2 && withOuter.outerProtLabels === 1 && withOuter.legendProtBuckets.length === 2, 'outer protection ON failed: ' + JSON.stringify(withOuter));
+    check(withoutOuter.outerProtSegs === 0 && withoutOuter.outerProtLabels === 0 && withoutOuter.legendProtBuckets.length === 0, 'outer protection OFF failed: ' + JSON.stringify(withoutOuter));
+    check(withOuter.residualColor === '#7c7871' && withoutOuter.residualColor === '#7c7871' && innerProt.residualColor === '#7c7871', 'residual base must stay neutral regardless of protection');
+    check(innerProt.microColor === '#d4546a' && innerProt.microSwatch?.color === '#d4546a' && innerProt.microSwatch?.dash === null && innerProt.centerSub === '1 项已保护 · 默认 0 项预选', 'inner protected micro item mismatch: ' + JSON.stringify(innerProt));
+    return { withOuter, withoutOuter, innerProt };
+  })()`);
+  reportE2['E2-6-protection-toggle-and-neutral-residual'] = e2ProtToggle;
+  pass('E2-6-protection-toggle-and-neutral-residual', JSON.stringify(e2ProtToggle));
+
+  // E2-7: 6 / 4 / 2 标签预算在三档视口分别生效 + 超预算收进图例/列表可达（零额外 ai_items）+ 零交集裁切
+  const rows8 = Array.from({ length: 8 }, (_, i) => ({
+    objectId: 'b8_' + i, displayName: '预算测试项' + i, displayPath: 'C:\\\\B8\\\\' + i,
+    bytes: Math.round((12 + (7 - i)) * 1073741824), shareBytes: Math.round((12 + (7 - i)) * 1073741824),
+    attributionStatus: 'trusted', bucket: 'cache', source: 'ai',
+    purpose: 'p', reason: 'r', impact: 'i', verdict: i % 2 === 0 ? 'suggested' : 'review',
+    facts: [], selected: false, allowedActions: ['locate', 'keep'],
+  }));
+  const T_b8 = rows8.reduce((a, b) => a + b.bytes, 0) + Math.round(20 * 1073741824);
+  await run(`(() => {
+    const rows = ${JSON.stringify(rows8)};
+    mock.setCustomBucket('cache', ${T_b8}, rows, { summary: { suggested: 4, review: 4, protected: 0, insufficient: 0, selected: 0 } });
+    mock.onItems = null;
+  })()`);
+  await run('mock.bootPublished()');
+  const e2BudgetResults = [];
+  for (const [vw, vh, expectedBudget] of [
+    [1280, 800, 6],
+    [960, 600, 4],
+    [720, 450, 2],
+  ]) {
+    await viewport(vw, vh, 1);
+    const tierRes = await run(`(async () => {
+      const check = (ok, why) => { if (!ok) throw Error('E2-7 ' + ${vw} + 'x' + ${vh} + ': ' + why); };
+      const p = mock.pointForBucket('cache');
+      __dashao.clickLogical(p.lx, p.ly);
+      await new Promise(r => setTimeout(r, 20));
+      mock.advance(1.2, 1 / 60);
+      let s = state();
+      let ov = s.analysis.drillOverlay;
+      check(ov.labelBudget === ${expectedBudget}, 'labelBudget mismatch: ' + ov.labelBudget);
+      const visLabels = ov.labels.filter(l => l.alpha > 0.05 && !l.suppressedByExpanded);
+      check(visLabels.length <= ${expectedBudget} && visLabels.length === ${expectedBudget}, 'visible labels expected ' + ${expectedBudget} + ', got ' + visLabels.length);
+      check(ov.legend.overflowCount === 8 - ${expectedBudget}, 'overflowCount mismatch: ' + ov.legend.overflowCount);
+      // 窄窗默认折叠时点开图例，确认超预算按钮 ≥32×32 且可零 IPC 打开列表再返回
+      if (ov.legend.collapsed) {
+        const tg = ov.legend.toggleRect;
+        __dashao.clickLogical(tg.x + tg.w / 2, tg.y + tg.h / 2);
+        s = state();
+        ov = s.analysis.drillOverlay;
+      }
+      const m = s.stageMetrics;
+      const sc = m.viewScale;
+      const or = ov.legend.overflowActionRect;
+      check(or && or.w * sc >= 31.9 && or.h * sc >= 31.9, 'overflow button < 32x32 CSS px: ' + JSON.stringify(or));
+      const lr = ov.legend.rect;
+      check(m.stageX + lr.x * sc >= -0.5 && m.stageX + (lr.x + lr.w) * sc <= m.vpW + 0.5 && m.stageY + lr.y * sc >= -0.5 && m.stageY + (lr.y + lr.h) * sc <= m.vpH + 0.5, 'expanded legend clipped');
+      const itemsBefore = mock.calls.filter(c => c.cmd === 'ai_items').length;
+      __dashao.clickLogical(or.x + or.w / 2, or.y + or.h / 2);
+      await new Promise(r => setTimeout(r, 15));
+      check(state().analysis.phase === 'cards' && mock.calls.filter(c => c.cmd === 'ai_items').length === itemsBefore, 'overflow list button did not open cards cleanly without extra IPC');
+      panel().querySelector('button[data-action="close"]').click();
+      await new Promise(r => setTimeout(r, 15));
+      mock.advance(0.1, 1 / 60);
+      check(state().analysis.phase === 'drill' && state().analysis.drill.phase === 'active', 'returning from overflow list failed');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      mock.advance(0.75, 1 / 60);
+      check(state().analysis.phase === 'summary', 'Esc did not return to summary');
+      return { viewport: ${JSON.stringify(`${vw}x${vh}`)}, budget: ov.labelBudget, visibleLabels: visLabels.length, overflowCount: ov.legend.overflowCount, overflowBtnCss: [+(or.w * sc).toFixed(1), +(or.h * sc).toFixed(1)] };
+    })()`);
+    e2BudgetResults.push(tierRes);
+  }
+  await viewport(1280, 800, 1);
+  reportE2['E2-7-label-budget-6-4-2-tiers'] = e2BudgetResults;
+  pass('E2-7-label-budget-6-4-2-tiers', JSON.stringify(e2BudgetResults));
+
+  // E2-8: 后批返回焦点与标签状态按 objectId 恢复（宽窗 & 窄窗，棒C 队列语义不变；且 unattributed 不伪造底纹）
+  const e2PostBatchReturn = await run(`(async () => {
+    const check = (ok, why) => { if (!ok) throw Error('E2-8: ' + why); };
+    const GIB = mock.GIB;
+    const MIB = 1048576;
+    const T = Math.round(100 * GIB);
+    // 1 大项 + 11 微项（含残差），Batch 0 含 head(big) + tail(11微项) + residual；Batch 1 局部 5 项
+    const rows = [
+      { objectId: 'pb_big', displayName: '主大包', displayPath: 'C:\\\\PB\\\\big', bytes: Math.round(60 * GIB), shareBytes: Math.round(60 * GIB), attributionStatus: 'trusted', bucket: 'cache', source: 'ai', purpose: 'p', reason: 'r', impact: 'i', verdict: 'suggested', facts: [], selected: false, allowedActions: ['locate', 'keep'] },
+      ...Array.from({ length: 11 }, (_, i) => ({
+        objectId: 'pb_m' + i, displayName: '小项' + i, displayPath: 'C:\\\\PB\\\\m' + i,
+        bytes: (20 - i) * MIB, shareBytes: (20 - i) * MIB, attributionStatus: 'trusted', bucket: 'cache', source: 'ai',
+        purpose: 'p', reason: 'r', impact: 'i', verdict: 'review', facts: [], selected: false, allowedActions: ['locate', 'keep'],
+      })),
+    ];
+    mock.setCustomBucket('cache', T, rows, { summary: { suggested: 1, review: 11, protected: 0, insufficient: 0, selected: 0 } });
+    mock.onItems = null;
+    await mock.bootPublished();
+    const p = mock.pointForBucket('cache');
+    __dashao.clickLogical(p.lx, p.ly);
+    await new Promise(r => setTimeout(r, 25));
+    mock.advance(1.2, 1 / 60);
+
+    // 步进至第 1 批第 5 项（index 4 -> pb_m4，位于 Batch 0 聚合尾段内）
+    for (let k = 0; k < 5; k++) {
+      bar().querySelector('button[data-action="tour-next"]').click();
+      mock.advance(0.05, 1 / 60);
+    }
+    const sB0End = state();
+    const id4 = sB0End.analysis.drill.focusedObjectId;
+    const lbB0Before = sB0End.analysis.drillOverlay.labels.find(l => l.focused);
+    check(id4 === 'pb_m4' && sB0End.analysis.drill.isBatchLocal === false && lbB0Before?.fullName === '当前 小项4 · 组内 5/11', 'batch 0 end focus mismatch: ' + JSON.stringify({ id4, lbB0Before }));
+
+    // 进第 2 批（batchIndex=1，局部归一无余量，焦点落 pb_m5）
+    bar().querySelector('button[data-action="tour-next-batch"]').click();
+    mock.advance(0.6, 1 / 60);
+    const sB1 = state();
+    const id5 = sB1.analysis.drill.focusedObjectId;
+    const b1Ang = sB1.analysis.drill.tour.bladeAng;
+    check(id5 === 'pb_m5' && sB1.analysis.drill.isBatchLocal === true && sB1.analysis.drillOverlay.residualTexture === null, 'batch 1 state mismatch');
+    check(sB1.analysis.drillOverlay.labels.find(l => l.objectId === 'pb_m5')?.focused === true, 'batch 1 focused label mismatch');
+
+    // 从第 2 批打开详情再返回 -> 第 2 批焦点/标签/拨片角按 objectId 完整恢复
+    bar().querySelector('button[data-action="tour-details"]').click();
+    await new Promise(r => setTimeout(r, 15));
+    check(state().analysis.phase === 'cards', 'details did not open from batch 1');
+    panel().querySelector('button[data-action="close"]').click();
+    await new Promise(r => setTimeout(r, 15));
+    const sB1Back = state();
+    check(sB1Back.analysis.drill.focusedObjectId === 'pb_m5' && sB1Back.analysis.drill.tour.batchIndex === 1 && sB1Back.analysis.drill.tour.bladeAng === b1Ang, 'returning to batch 1 lost focus or blade angle');
+    check(sB1Back.analysis.drillOverlay.labels.find(l => l.objectId === 'pb_m5')?.focused === true, 'returning to batch 1 lost label focus');
+
+    // 从第 2 批退回第 1 批（tour-prev）-> 恢复全桶 T、余量底纹、objectId=pb_m4 及组内 5/11 标签态
+    bar().querySelector('button[data-action="tour-prev"]').click();
+    mock.advance(0.6, 1 / 60);
+    const sB0Restored = state();
+    const lbB0After = sB0Restored.analysis.drillOverlay.labels.find(l => l.focused);
+    check(sB0Restored.analysis.drill.tour.batchIndex === 0 && sB0Restored.analysis.drill.isBatchLocal === false, 'failed to restore batch 0');
+    check(sB0Restored.analysis.drill.focusedObjectId === 'pb_m4' && sB0Restored.analysis.drillOverlay.residualTexture !== null, 'batch 0 residual or objectId not restored');
+    check(lbB0After && lbB0After.fullName === '当前 小项4 · 组内 5/11' && lbB0After.focused === true, 'batch 0 group label state not restored: ' + JSON.stringify(lbB0After));
+
+    // 同时核验 unattributed 桶不画余量底纹伪装展开
+    mock.setCustomBucket('cache', T, [{ ...rows[0], attributionStatus: 'unattributed', attributionReason: 'invalid_share', shareBytes: undefined }], {
+      summary: { suggested: 1, review: 0, protected: 0, insufficient: 0, selected: 0 },
+      bucketOverview: { cache: { suggested: 1, review: 0, protected: 0, insufficient: 0, protectedBytes: 0, bucketBytes: T, attributionStatus: 'unattributed', attributionReason: 'invalid_share', dots: [] } },
+    });
+    await mock.bootPublished();
+    const pU = mock.pointForBucket('cache');
+    __dashao.clickLogical(pU.lx, pU.ly);
+    await new Promise(r => setTimeout(r, 20));
+    mock.advance(0.6, 1 / 60);
+    const sUnattr = state();
+    check(sUnattr.analysis.drill.projectionStatus === 'unattributed' && sUnattr.analysis.drillOverlay.residualTexture === null && sUnattr.arcs.filter(a => a.drillSegment).length === 0, 'unattributed must not paint fake residual hatch');
+
+    return {
+      b0Before: lbB0Before.fullName,
+      b1RestoredId: sB1Back.analysis.drill.focusedObjectId,
+      b0RestoredId: sB0Restored.analysis.drill.focusedObjectId,
+      b0RestoredLabel: lbB0After.fullName,
+      b0ResidualRestored: Boolean(sB0Restored.analysis.drillOverlay.residualTexture),
+      unattributedResidualTexture: sUnattr.analysis.drillOverlay.residualTexture,
+    };
+  })()`);
+  reportE2['E2-8-post-batch-return-focus-and-unattributed-guard'] = e2PostBatchReturn;
+  pass('E2-8-post-batch-return-focus-and-unattributed-guard', JSON.stringify(e2PostBatchReturn));
+
+  writeFileSync(new URL('measurements.json', outDirE2), JSON.stringify({ ok: true, checks: Object.keys(reportE2), samples: reportE2 }, null, 2));
   assert.deepEqual(network, [], `unexpected network: ${JSON.stringify(network)}`);
   assert.deepEqual(errors, [], `runtime errors: ${JSON.stringify(errors)}`);
   const outDirC = new URL('./ai-drill-fixC/', import.meta.url);

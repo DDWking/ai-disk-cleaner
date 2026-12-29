@@ -1,0 +1,101 @@
+{
+  "timestamp": "2026-12-29T22:32:05.723Z",
+  "transitionConstantMs": 180,
+  "measurements": {
+    "basicNav": {
+      "transitionDurationMs": 180,
+      "diffOvFiles": 202873,
+      "diffFilesRec": 70886,
+      "writeCalls": 0,
+      "totalCallsReadyState": 2
+    },
+    "cancelInterrupt": {
+      "cancelledCountDelta": 4,
+      "directDurationMs": 103.54
+    },
+    "keyboardFocusDiffPx": 2110,
+    "crossPagePreserve": {
+      "aiRunningProgressedTo": 60,
+      "aiStaleDropped": 2,
+      "scanStaleDropped": 1,
+      "drillRestored": {
+        "drive": "C:",
+        "scanId": 2,
+        "bucket": "cache",
+        "batchIndex": 1,
+        "focusedObjectId": "cache_obj_6",
+        "bladeAngBefore": 159.5,
+        "bladeAngAfter": 159.5,
+        "bladeAngDelta": 0,
+        "ringCx": 640,
+        "ringCy": 400,
+        "restoredFocusAction": "tour-details"
+      }
+    },
+    "viewports": [
+      {
+        "viewport": "1280x800@1",
+        "ringPose": {
+          "cx": 640,
+          "cy": 400,
+          "s": 1,
+          "tilt": 0,
+          "yaw": 0
+        }
+      },
+      {
+        "viewport": "960x600@1",
+        "ringPose": {
+          "cx": 640,
+          "cy": 400,
+          "s": 1,
+          "tilt": 0,
+          "yaw": 0
+        }
+      },
+      {
+        "viewport": "720x450@1",
+        "ringPose": {
+          "cx": 640,
+          "cy": 400,
+          "s": 1,
+          "tilt": 0,
+          "yaw": 0
+        }
+      },
+      {
+        "viewport": "720x900@1",
+        "ringPose": {
+          "cx": 640,
+          "cy": 400,
+          "s": 1,
+          "tilt": 0,
+          "yaw": 0
+        }
+      },
+      {
+        "viewport": "1360x620@1",
+        "ringPose": {
+          "cx": 640,
+          "cy": 400,
+          "s": 1,
+          "tilt": 0,
+          "yaw": 0
+        }
+      }
+    ]
+  },
+  "checks": [
+    "01-startup-gate",
+    "02-forward-backward-and-honest-shells",
+    "03-rapid-and-mid-transition-cancel",
+    "04-hit-test-and-overlay-isolation",
+    "05-settings-modal-preserves-page",
+    "06-keyboard-nav-and-focus-ring",
+    "07-readonly-evidence-poll-policy",
+    "08-ai-session-and-drill-cross-page-restore",
+    "09-multi-viewport-nav-and-ring-lock",
+    "10-overview-blade-and-warn-detail-parity"
+  ],
+  "ok": true
+}

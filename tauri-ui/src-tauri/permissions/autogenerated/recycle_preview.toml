@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recycle-preview"
+description = "Enables the recycle_preview command without any pre-configured scope."
+commands.allow = ["recycle_preview"]
+
+[[permission]]
+identifier = "deny-recycle-preview"
+description = "Denies the recycle_preview command without any pre-configured scope."
+commands.deny = ["recycle_preview"]

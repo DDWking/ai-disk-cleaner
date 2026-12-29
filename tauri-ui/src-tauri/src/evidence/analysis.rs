@@ -11,7 +11,7 @@ mod worker;
 
 use super::*;
 use ai_config::AiConfig;
-pub(crate) use published::{history, Receipt, Recovery};
+pub(crate) use published::{history, DetailCard, DetailCards, Receipt, Recovery};
 use serde::Deserialize;
 use std::{
     fs,

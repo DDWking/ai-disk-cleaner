@@ -15,6 +15,8 @@ import { CX, SEAM } from './demo/layout.js';
 import { BLADE_REST } from './demo/state.js';
 import { D2R, clamp01, lerp, seg } from './demo/kit.js';
 import {
+  ATTRIBUTION_REASON,
+  ATTRIBUTION_STATUS,
   DRILL_BATCH_SIZE,
   DRILL_CENTER_IN_END_SEC,
   DRILL_CENTER_IN_START_SEC,
@@ -29,6 +31,8 @@ import {
   drillEase,
   findRawBucketBounds,
   formatDrillCenterBytes,
+  unattributedNoticeText,
+  unattributedShortStatus,
 } from './aiDrill.js';
 import {
   DRILL_FOCUS_LIFT_PX,
@@ -45,6 +49,7 @@ import {
   transitionFocusTracks,
 } from './aiDrillTour.js';
 import {
+  computeBucketPendingCounts,
   computeDrillOverlay,
   computePublishMarkers,
 } from './aiDrillOverlay.js';
@@ -167,6 +172,103 @@ function solveStaticBubblePos(w, h, pose, tipx, tipy, angRad) {
     consider(40, 560);
   }
   return [best.x, best.y];
+}
+
+function resolveBucketAttribution(overview, pageMetaList) {
+  const sources = [];
+  if (overview && typeof overview === 'object') {
+    sources.push({
+      status: overview.attributionStatus,
+      reason: overview.attributionReason ?? null,
+      bucketBytes: overview.bucketBytes,
+      shareSumBytes: overview.shareSumBytes,
+      residualBytes: overview.residualBytes,
+    });
+  }
+  for (const pm of pageMetaList || []) {
+    if (!pm || typeof pm !== 'object') continue;
+    if (
+      pm.attributionStatus !== undefined ||
+      pm.attributionReason !== undefined ||
+      pm.bucketBytes !== undefined ||
+      pm.shareSumBytes !== undefined ||
+      pm.residualBytes !== undefined
+    ) {
+      sources.push({
+        status: pm.attributionStatus,
+        reason: pm.attributionReason ?? null,
+        bucketBytes: pm.bucketBytes,
+        shareSumBytes: pm.shareSumBytes,
+        residualBytes: pm.residualBytes,
+      });
+    }
+  }
+  if (sources.length === 0) return null;
+  for (const src of sources) {
+    if (src.status !== ATTRIBUTION_STATUS.TRUSTED) {
+      return {
+        status: ATTRIBUTION_STATUS.UNATTRIBUTED,
+        reason:
+          src.status === ATTRIBUTION_STATUS.UNATTRIBUTED
+            ? src.reason || ATTRIBUTION_REASON.INVALID_SHARE
+            : ATTRIBUTION_REASON.MISSING_SHARE,
+        bucketBytes: src.bucketBytes ?? null,
+        shareSumBytes: null,
+        residualBytes: null,
+      };
+    }
+  }
+  let bucketBytes = null;
+  let shareSumBytes = null;
+  let residualBytes = null;
+  for (const src of sources) {
+    if (src.bucketBytes != null) {
+      const v = Number(src.bucketBytes);
+      if (!Number.isFinite(v) || (bucketBytes != null && Math.abs(bucketBytes - v) > 0.5)) {
+        return {
+          status: ATTRIBUTION_STATUS.UNATTRIBUTED,
+          reason: ATTRIBUTION_REASON.INVALID_SHARE,
+          bucketBytes: null,
+          shareSumBytes: null,
+          residualBytes: null,
+        };
+      }
+      bucketBytes = v;
+    }
+    if (src.shareSumBytes != null) {
+      const v = Number(src.shareSumBytes);
+      if (!Number.isFinite(v) || (shareSumBytes != null && Math.abs(shareSumBytes - v) > 0.5)) {
+        return {
+          status: ATTRIBUTION_STATUS.UNATTRIBUTED,
+          reason: ATTRIBUTION_REASON.INVALID_SHARE,
+          bucketBytes: null,
+          shareSumBytes: null,
+          residualBytes: null,
+        };
+      }
+      shareSumBytes = v;
+    }
+    if (src.residualBytes != null) {
+      const v = Number(src.residualBytes);
+      if (!Number.isFinite(v) || (residualBytes != null && Math.abs(residualBytes - v) > 0.5)) {
+        return {
+          status: ATTRIBUTION_STATUS.UNATTRIBUTED,
+          reason: ATTRIBUTION_REASON.INVALID_SHARE,
+          bucketBytes: null,
+          shareSumBytes: null,
+          residualBytes: null,
+        };
+      }
+      residualBytes = v;
+    }
+  }
+  return {
+    status: ATTRIBUTION_STATUS.TRUSTED,
+    reason: null,
+    bucketBytes,
+    shareSumBytes,
+    residualBytes,
+  };
 }
 
 function emptyAutoRetry() {
@@ -331,7 +433,12 @@ export function createAiAnalysis({
   const bar = document.getElementById('ai-control');
   const notice = document.getElementById('ai-notice');
   let session, noticeTimer, layoutKey, barLayoutKey;
+  let globalHidden = true;
+  let offOverview = false;
+  let overviewLayerVisible = true;
+  let lastRenderedOffOverview = false;
   let stageHidden = true;
+  let staleEventsDropped = 0;
   let renderedCompactOverlay = false;
   let lastReadyBubbleRect = null;
   let lastViewScale = 1;
@@ -422,7 +529,7 @@ export function createAiAnalysis({
     const intent = s.pendingIntent;
     s.pendingIntent = null;
     if (intent.type === 'openBucket') {
-      openBucket(intent.bucket);
+      openBucket(intent.bucket, intent.target);
     } else if (intent.type === 'close') {
       close();
     } else if (intent.type === 'togglePlan') {
@@ -780,13 +887,15 @@ export function createAiAnalysis({
   }
 
   function renderDom(s) {
+    lastRenderedOffOverview = offOverview;
     if (takesAnalysisStage(s)) {
-      const showPanel = isDomPanelView(s);
+      const showPanel = isDomPanelView(s) && (!offOverview || (s.view === 'progress' && Boolean(s.detailsOpen || s.question)));
       const compactOverlay = !needsSplitLane(s) && renderedCompactOverlay;
       renderAnalysis(panel, bar, s, pausable.includes(s.job?.phase), {
         compactOverlay,
         showPanel,
         autoRetryActive: isAutoRetryActive(s),
+        offOverview,
       });
       if (!showPanel) {
         layoutKey = null;
@@ -809,8 +918,12 @@ export function createAiAnalysis({
     }
   }
 
-  function sync(settingsVisible) {
+  function sync(settingsVisible, activePage = 'overview', overviewAlpha = 1) {
     if (session && (scan.scanId !== session.scanId || scan.status !== 'complete')) invalidate('更新扫描');
+    globalHidden = settingsVisible || !!flow.state.startup || flow.state.stage === 'config' || isSwitching();
+    offOverview = activePage !== 'overview';
+    overviewLayerVisible = !offOverview && overviewAlpha > 0.003;
+    stageHidden = globalHidden || offOverview;
     if (
       session &&
       session.view === 'confirming' &&
@@ -825,18 +938,22 @@ export function createAiAnalysis({
     }
     // A single local history read once enhanced data and configuration have both arrived.
     // Drive switches may hold scan-complete until the transition finishes.
-    if (!session && isEvidenceReadyForScan(scan) && scan.status === 'complete'
+    if (!session && !offOverview && isEvidenceReadyForScan(scan) && scan.status === 'complete'
       && !isSwitching() && configStore.getModelBadge()) prepare('history');
-    if (session?.progressDirty) {
+    if (session && (session.progressDirty || offOverview !== lastRenderedOffOverview)) {
       session.progressDirty = false;
       renderDom(session);
     }
-    stageHidden = settingsVisible || !!flow.state.startup || flow.state.stage === 'config' || isSwitching();
-    const activeStage = takesAnalysisStage(session) && !stageHidden;
-    const hidePanel = !activeStage || !isDomPanelView(session);
+    const isProgressJob = Boolean(session && session.view === 'progress' && session.job);
+    const activeStage = takesAnalysisStage(session) && !globalHidden;
+    const showOverviewAi = activeStage && overviewLayerVisible;
+    const showPanel = (showOverviewAi && isDomPanelView(session))
+      || (activeStage && offOverview && isProgressJob && Boolean(session.detailsOpen || session.question));
+    const hidePanel = !showPanel;
     if (panel.hidden !== hidePanel) panel.hidden = hidePanel;
-    if (!activeStage) orb.hide();
-    const hideBar = !activeStage || !bar.childElementCount;
+    if (!showOverviewAi) orb.hide();
+    const allowBar = showOverviewAi || (activeStage && offOverview && isProgressJob);
+    const hideBar = !allowBar || !bar.childElementCount;
     if (bar.hidden !== hideBar) bar.hidden = hideBar;
   }
   function update(s, view = s.view) {
@@ -854,6 +971,10 @@ export function createAiAnalysis({
       publicationId: d.publicationId,
       scanId: s.scanId,
       cards: Array.isArray(d.cards) ? d.cards.slice() : [],
+      pageMetaList: Array.isArray(d.pageMetaList) ? d.pageMetaList.slice() : [],
+      bucketAttribution: d.bucketAttribution ? { ...d.bucketAttribution } : null,
+      attributionStatus: d.attributionStatus || null,
+      attributionReason: d.attributionReason ?? null,
       complete: Boolean(d.complete),
       pagesLoaded: d.pagesLoaded || 0,
       nextCursor: d.nextCursor ?? null,
@@ -918,6 +1039,14 @@ export function createAiAnalysis({
     if (source.view === 'cards' && source.objectId) {
       d.index = d.cards.findIndex(c => c.objectId === source.objectId);
       if (d.index < 0) return overview(s);
+    }
+    if (source.view === 'drill' && d?.projection?.status === 'ok' && d.focusedObjectId) {
+      const rawBounds = findRawBucketBounds(scan.complete?.categories, scan.complete?.totalBytes, d.bucket);
+      const found = findSegmentForObject(d.projection, rawBounds, d.focusedObjectId);
+      if (found) {
+        d.focusedKey = found.segItem.key;
+        d.focusedGroupId = found.segItem.groupId || null;
+      }
     }
     update(s, source.view);
     revealCard(s);
@@ -1353,7 +1482,10 @@ export function createAiAnalysis({
   }
   function onProgress(e) {
     const j = session?.job;
-    if (!j || !matches(j, e)) return;
+    if (!j || !matches(j, e)) {
+      staleEventsDropped += 1;
+      return;
+    }
     if (j.syncing || !j.generation || e.seq !== j.seq + 1 || j.pending.size) {
       j.pending.set(e.seq, e);
       return resync(session, j);
@@ -1415,7 +1547,16 @@ export function createAiAnalysis({
     const index = cards.findIndex(c => c.objectId === objectId && c.bucket === d.bucket);
     if (index < 0) return false;
     pushSource(s);
-    s.drill = { publicationId: d.publicationId, bucket: d.bucket, sort: d.sort, cards, index, followUp: d.followUp };
+    s.drill = {
+      publicationId: d.publicationId,
+      bucket: d.bucket,
+      sort: d.sort,
+      cards,
+      index,
+      followUp: d.followUp,
+      attributionStatus: d.attributionStatus,
+      attributionReason: d.attributionReason,
+    };
     d.followUp = null;
     update(s, 'cards');
     if (asking) panel.querySelector('.ai-qa')?.scrollIntoView({ block: 'nearest' });
@@ -1423,13 +1564,41 @@ export function createAiAnalysis({
     return true;
   }
 
-  async function openBucket(bucket) {
+  function openDrillList(s) {
+    const d = s.drill;
+    if (s.view !== 'drill' || d?.phase !== 'active' || d.publicationId !== s.receipt?.publicationId) return false;
+    const cards = Array.isArray(d.tour?.queue) && d.tour.queue.length ? d.tour.queue.slice() : (d.cards || []).slice();
+    if (!cards.length) return false;
+    pushSource(s);
+    s.drill = {
+      publicationId: d.publicationId,
+      bucket: d.bucket,
+      sort: d.sort,
+      cards,
+      index: 0,
+      followUp: null,
+      attributionStatus: d.attributionStatus,
+      attributionReason: d.attributionReason,
+    };
+    update(s, 'cards');
+    revealCard(s);
+    return true;
+  }
+
+  function matchesPublishedCard(target) {
+    return Boolean(target?.objectId && target.publicationId && session?.scanId === target.scanId &&
+      scan.evidence?.generation === target.generation && session?.receipt?.publicationId === target.publicationId &&
+      !session.job && ['summary', 'cards', 'drill'].includes(session.view));
+  }
+
+  async function openBucket(bucket, target = null) {
+    if (target && !matchesPublishedCard(target)) return false;
     const s = session;
     if (s?.job || !s?.receipt || !s.receipt.publicationId || !['summary', 'cards', 'drill'].includes(s.view)) {
       return false;
     }
     if (isPublishAnimActive(s)) {
-      s.pendingIntent = { type: 'openBucket', bucket };
+      s.pendingIntent = { type: 'openBucket', bucket, target };
       return true;
     }
     if (s.drill?.loading || (s.view === 'drill' && s.drill.phase !== 'active')) return false;
@@ -1469,7 +1638,17 @@ export function createAiAnalysis({
         } while (cursor);
         d.loading = false;
         sortP4(s, d);
+        if (target) {
+          const index = d.cards.findIndex(c => c.objectId === target.objectId);
+          if (index < 0 || !matchesPublishedCard(target)) {
+            popSource(s);
+            notify('卡片已变化，请重新查看分析结果');
+            return false;
+          }
+          d.index = index;
+        }
         update(s);
+        if (target) revealCard(s);
       } catch (err) {
         if (
           s !== session
@@ -1538,6 +1717,10 @@ export function createAiAnalysis({
       bucketBytes: rawBounds.bytes,
       totalBytes: Number(rec?.totalBytes) || rawBounds.bytes,
       cards: reuseComplete || reusePartial ? mem.cards.slice() : [],
+      pageMetaList: reuseComplete || reusePartial ? (mem.pageMetaList ? mem.pageMetaList.slice() : []) : [],
+      bucketAttribution: reuseComplete && mem.bucketAttribution ? { ...mem.bucketAttribution } : null,
+      attributionStatus: reuseComplete ? (mem.attributionStatus || null) : null,
+      attributionReason: reuseComplete ? (mem.attributionReason ?? null) : null,
       complete: reuseComplete,
       pagesLoaded: reuseComplete || reusePartial ? mem.pagesLoaded : 0,
       nextCursor: reusePartial ? mem.nextCursor : null,
@@ -1575,16 +1758,40 @@ export function createAiAnalysis({
       if (!isCurrent()) return false;
       d.loading = false;
       d.complete = true;
-      // 分页边界可能重发同一 ID：计数、底条、标签和投影统一保留首次出现的记录。
-      const seen = new Set();
+      // 分页边界可能重发同一完全一致 ID：保留首次出现记录；若同 ID 携带矛盾状态或份额则整桶判无效。
+      const seen = new Map();
+      let dupConflict = false;
       d.cards = d.cards.filter(c => {
-        if (!c?.objectId || seen.has(c.objectId)) return false;
-        seen.add(c.objectId);
+        if (!c?.objectId) return false;
+        const prev = seen.get(c.objectId);
+        if (prev) {
+          if (prev.attributionStatus !== c.attributionStatus || prev.shareBytes !== c.shareBytes) {
+            dupConflict = true;
+          }
+          return false;
+        }
+        seen.set(c.objectId, c);
         return true;
       });
-      const proj = computeDrillProjection(d.cards, d.bucketBytes, { viewScale: lastViewScale, poseScale: 1 });
+      const resolvedAttr = dupConflict
+        ? {
+            status: ATTRIBUTION_STATUS.UNATTRIBUTED,
+            reason: ATTRIBUTION_REASON.INVALID_SHARE,
+            bucketBytes: null,
+            shareSumBytes: null,
+            residualBytes: null,
+          }
+        : resolveBucketAttribution(s.receipt?.bucketOverview?.[bucket], d.pageMetaList);
+      d.bucketAttribution = resolvedAttr;
+      const proj = computeDrillProjection(d.cards, d.bucketBytes, {
+        viewScale: lastViewScale,
+        poseScale: 1,
+        attribution: resolvedAttr,
+      });
       d.projection = proj;
       d.fullProjectionStatus = proj.status;
+      d.attributionStatus = proj.attributionStatus;
+      d.attributionReason = proj.attributionReason;
       d.isBatchLocal = false;
       d.projectionScale = lastViewScale;
       if (proj.status === 'empty') {
@@ -1602,8 +1809,8 @@ export function createAiAnalysis({
         index: -1,
         currentObjectId: null,
         currentItem: null,
-        autoPending: proj.status === 'ok' && tourQueue.length > 0,
-        autoCancelled: false,
+        autoPending: proj.status === 'ok' && proj.attributionStatus === ATTRIBUTION_STATUS.TRUSTED && tourQueue.length > 0,
+        autoCancelled: proj.status !== 'ok' || proj.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED,
         activeElapsed: 0,
         focusTracks: {},
       };
@@ -1622,7 +1829,7 @@ export function createAiAnalysis({
         d.progress = 0;
         d.m = 0;
         d.popDrill = 0;
-        notify('存在目录重叠，暂不拆分占比，已保留原分类环');
+        notify(unattributedNoticeText(proj.attributionReason));
         update(s);
         return true;
       }
@@ -1650,6 +1857,23 @@ export function createAiAnalysis({
         if (!isCurrent()) return false;
         const items = Array.isArray(page?.items) ? page.items : [];
         d.cards.push(...items);
+        if (
+          page &&
+          typeof page === 'object' &&
+          (page.attributionStatus !== undefined ||
+            page.attributionReason !== undefined ||
+            page.bucketBytes !== undefined ||
+            page.shareSumBytes !== undefined ||
+            page.residualBytes !== undefined)
+        ) {
+          d.pageMetaList.push({
+            attributionStatus: page.attributionStatus,
+            attributionReason: page.attributionReason,
+            bucketBytes: page.bucketBytes,
+            shareSumBytes: page.shareSumBytes,
+            residualBytes: page.residualBytes,
+          });
+        }
         d.pagesLoaded += 1;
         d.lastCursor = cursor;
         cursor = page?.nextCursor || null;
@@ -1683,6 +1907,7 @@ export function createAiAnalysis({
   function focusTourItem(s, targetIndex, opts = null) {
     if (!s || s.view !== 'drill' || !s.drill) return false;
     const d = s.drill;
+    if (d.fullProjectionStatus !== 'ok' || d.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED) return false;
     const t = d.tour;
     if (!t || !t.queue.length) return false;
     const idx = Math.max(0, Math.min(t.queue.length - 1, Number(targetIndex) || 0));
@@ -1710,7 +1935,7 @@ export function createAiAnalysis({
         d.bucketBytes,
         nextBatchIndex,
         d.fullProjectionStatus,
-        { viewScale: lastViewScale, poseScale: 1 },
+        { viewScale: lastViewScale, poseScale: 1, attribution: d.bucketAttribution },
       );
       d.projection = bp.projection;
       d.isBatchLocal = bp.isBatchLocal;
@@ -1760,7 +1985,9 @@ export function createAiAnalysis({
     const s = session;
     if (!s || s.view !== 'drill' || !s.drill || s.drill.phase !== 'active') return false;
     const d = s.drill;
-    const segItem = d.projection?.segments?.find(x => x.key === segKey && x.interactive);
+    const segItem = d.projection?.segments?.find(
+      x => x.key === segKey && (x.interactive || (opts?.fromLabel && x.kind !== 'residual' && x.memberIds?.length > 0)),
+    );
     if (!segItem) return false;
 
     // 组/尾不代表单个 verdict，进入其在 P4 顺序中的首个成员（可能跨批）。
@@ -1929,6 +2156,7 @@ export function createAiAnalysis({
         break;
       case 'version': switchVersion(s, s.versions[Number(value)]); break;
       case 'plan': togglePlan(); break;
+      case 'drill-list': openDrillList(s); break;
       case 'tour-details': openDetails(s, value); break;
       case 'explain': {
         const item = reviewItem(s);
@@ -1957,6 +2185,14 @@ export function createAiAnalysis({
   bar.addEventListener('click', click);
   function keydown(ev) {
     const s = session;
+    if (offOverview) {
+      // 非概览页严禁概览气泡/展开/对象卡劫持键盘；仅当用户主动打开进度详情或取消确认弹窗时由 Esc 关闭该弹窗
+      if (s?.view === 'progress' && (s.question || s.detailsOpen) && ev.key === 'Escape') {
+        ev.preventDefault();
+        return close();
+      }
+      return false;
+    }
     if (s?.view === 'confirming') {
       if (ev.key === 'Escape') {
         ev.preventDefault();
@@ -2588,9 +2824,12 @@ export function createAiAnalysis({
       s.staticBubbleAge = (s.staticBubbleAge || 0) + Math.max(0, Number(dt) || 0);
     }
     advanceDisplay(s, dt);
-    advanceDrill(s, dt);
+    if (!offOverview) {
+      advanceDrill(s, dt);
+    }
     const rawDt = Math.max(0, Number(dt) || 0);
     if (
+      !offOverview &&
       rawDt > 0 &&
       s.receipt &&
       isLatestPublication(s) &&
@@ -2613,9 +2852,14 @@ export function createAiAnalysis({
     lastViewScale = (viewScale || 1) * poseScale;
     const s = session;
     const d = s?.view === 'drill' && s.drill;
-    if (!d?.dataReady || d.projection?.status !== 'ok' || d.projectionScale === lastViewScale) return;
+    if (
+      !d?.dataReady ||
+      d.projection?.status !== 'ok' ||
+      d.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED ||
+      d.projectionScale === lastViewScale
+    ) return;
     const bp = computeBatchProjection(d.cards, d.tour.queue, d.bucketBytes, d.tour.batchIndex,
-      d.fullProjectionStatus, { viewScale, poseScale });
+      d.fullProjectionStatus, { viewScale, poseScale, attribution: d.bucketAttribution });
     d.projection = bp.projection;
     d.isBatchLocal = bp.isBatchLocal;
     d.projectionScale = lastViewScale;
@@ -2633,10 +2877,14 @@ export function createAiAnalysis({
     }
     if (!s || !S.specC?.blade) return;
     if (s.view === 'confirming' && s.preview && !isSwitching() && !flow.state.startup && flow.state.stage !== 'config') {
+      if (offOverview && (S.ovA || 0) <= 0.003) {
+        S.aiBubble = null;
+        return;
+      }
       S.aiBubble = buildConfirmingBubble(s, S, L);
       return;
     }
-    if (!takesAnalysisStage(s) || stageHidden) {
+    if (!takesAnalysisStage(s) || globalHidden) {
       S.analysisDrillMode = false;
       S.analysisDrillPhase = null;
       const button = S.aiBubble?.buttons?.find(b => b.key === 'start');
@@ -2650,29 +2898,30 @@ export function createAiAnalysis({
       }
       return;
     }
-    S.analysisPanel = true;
-    S.analysisDrill = s.view === 'summary' || s.view === 'cards';
-    S.analysisDrillMode = s.view === 'drill';
-    S.analysisDrillPhase = s.view === 'drill' ? (s.drill?.phase || 'loading') : null;
-    S.aiBubble = S.fixedAction = null;
-    // Stage-box is stage-relative; layout mode distinguishes split lane (cards/plan) from locked-ring overlay.
+    const isProgressJob = Boolean(s.view === 'progress' && s.job);
     const scale = m.viewScale;
     const layout = computePanelLayout(s, m, offset);
-    const bKey = `${layout.barTop}/${layout.barScale}`;
-    if (bKey !== barLayoutKey) {
-      barLayoutKey = bKey;
-      bar.style.top = `${layout.barTop}px`;
-      bar.style.setProperty('--ai-bar-scale', String(layout.barScale));
+    if (!offOverview || isProgressJob) {
+      const bKey = `${layout.barTop}/${layout.barScale}`;
+      if (bKey !== barLayoutKey) {
+        barLayoutKey = bKey;
+        bar.style.top = `${layout.barTop}px`;
+        bar.style.setProperty('--ai-bar-scale', String(layout.barScale));
+      }
     }
-    if (isDomPanelView(s)) {
+    const showDomNow = (!offOverview && overviewLayerVisible && isDomPanelView(s))
+      || (offOverview && isProgressJob && Boolean(s.detailsOpen || s.question));
+    if (showDomNow) {
       if (layout.compact !== renderedCompactOverlay) {
         renderedCompactOverlay = layout.compact;
         renderAnalysis(panel, bar, s, pausable.includes(s.job?.phase), {
           compactOverlay: layout.compact,
           showPanel: true,
           autoRetryActive: isAutoRetryActive(s),
+          offOverview,
         });
-        const hideBar = !bar.childElementCount;
+        const allowBarNow = (!offOverview && overviewLayerVisible) || (offOverview && isProgressJob);
+        const hideBar = !allowBarNow || !bar.childElementCount;
         if (bar.hidden !== hideBar) bar.hidden = hideBar;
       }
       const key = `${layout.mode}/${layout.compact ? 1 : 0}/${m.vpW}/${m.vpH}/${scale}/${m.stageX}/${m.stageY}/${m.headerTopY}/${layout.width}/${layout.panelTop}/${layout.panelRight}/${layout.maxHeight}`;
@@ -2689,6 +2938,25 @@ export function createAiAnalysis({
         });
       }
     }
+    const overviewVisualActive = (S.ovA || 0) > 0.003;
+    if (offOverview || !overviewVisualActive) {
+      // 非概览页（及退场期）严禁开放概览命中门禁与 DOM 灵核
+      S.analysisPanel = false;
+      S.analysisDrill = false;
+      S.analysisDrillMode = false;
+      S.analysisDrillPhase = null;
+      orb.hide();
+      if (!overviewVisualActive) {
+        S.aiBubble = S.fixedAction = null;
+        return;
+      }
+    } else {
+      S.analysisPanel = true;
+      S.analysisDrill = s.view === 'summary' || s.view === 'cards';
+      S.analysisDrillMode = s.view === 'drill';
+      S.analysisDrillPhase = s.view === 'drill' ? (s.drill?.phase || 'loading') : null;
+    }
+    S.aiBubble = S.fixedAction = null;
     if (layout.mode === 'lane') {
       const lane = (m.vpW - layout.inset - layout.width) / scale;
       S.poseC.cx = Math.min(S.poseC.cx, (lane / 2 - m.stageX / scale));
@@ -2797,7 +3065,9 @@ export function createAiAnalysis({
         S.specC.track = null;
       }
       const origOvLabelC = S.ovLabelC || 0;
-      if (dr.phase === 'leaving') {
+      if (dr.projection?.status === 'unattributed') {
+        S.ovLabelC = origOvLabelC;
+      } else if (dr.phase === 'leaving') {
         S.ovLabelC = origOvLabelC * (1 - seg(dr.m, 0, 0.35));
       } else {
         S.ovLabelC = origOvLabelC * (1 - seg(dr.clickElapsed, 0, DRILL_OV_LABEL_OUT_SEC));
@@ -2806,7 +3076,7 @@ export function createAiAnalysis({
       const origCenter = Array.isArray(S.center) && S.center.length > 0 ? S.center[0] : null;
       const totalFmt = formatScanTotal(dr.totalBytes);
       const bucketLabel = REAL_BUCKETS.find(b => b.id === dr.bucket)?.label || dr.bucket;
-      const bucketSelected = s.plan.items.filter(x => x.bucket === dr.bucket).length;
+      const bucketCounts = computeBucketPendingCounts(dr.cards, s.plan, dr.bucket);
       const buildDrillCenter = (alpha, dy) => {
         const curBytes = lerp(dr.totalBytes, dr.bucketBytes, dr.m);
         const useRef = dr.m < 0.999 || dr.bucketBytes >= 0.05 * totalFmt.divisor;
@@ -2816,12 +3086,10 @@ export function createAiAnalysis({
         const subLine = !dr.dataReady
           ? '正在读取建议…'
           : dr.projection?.status === 'unattributed'
-            ? `${dr.cards.length} 项 · 存在目录重叠`
+            ? `${dr.cards.length} 项 · ${unattributedShortStatus(dr.attributionReason)}`
             : dr.isBatchLocal && dr.tour
               ? `${dr.cards.length} 项 · 第 ${dr.tour.batchIndex + 1}/${dr.tour.batchCount} 批 · 本批占比`
-              : bucketSelected > 0
-                ? `${dr.cards.length} 项 · 已选 ${bucketSelected} 项`
-                : `${dr.cards.length} 项 · 默认 0 项预选`;
+              : bucketCounts.pendingSummaryText;
         return [{
           A: bucketLabel,
           B: numFmt.num,
@@ -2907,7 +3175,11 @@ export function createAiAnalysis({
     } else {
       s.staticBubbleKind = null;
     }
-    orb.draw(s, S, m, layout);
+    if (!offOverview && overviewLayerVisible) {
+      orb.draw(s, S, m, layout);
+    } else {
+      orb.hide();
+    }
   }
   function isSessionActive() {
     return Boolean(session && (session.launching || (session.job && !terminal(session.job.phase))));
@@ -2928,6 +3200,8 @@ export function createAiAnalysis({
     syncDrillScale,
     decorate,
     openBucket,
+    matchesPublishedCard,
+    openDrillList: () => openDrillList(session),
     selectDrillSegment,
     toggleDrillLegend,
     collapseExpandedLabel,
@@ -2969,6 +3243,7 @@ export function createAiAnalysis({
       bytes: session?.plan.bytes || 0,
       orb: orb.snapshot(),
       seq: session?.job?.seq,
+      staleEventsDropped,
       publicationId: session?.receipt?.publicationId,
       sources: session?.sources?.map(({ view, publicationId, bucket, objectId, batchIndex, sort }) =>
         ({ view, publicationId, bucket, objectId, batchIndex, sort })) || [],
@@ -2985,6 +3260,8 @@ export function createAiAnalysis({
             expandStartAt: session.drill.expandStartAt != null ? Number(session.drill.expandStartAt.toFixed(6)) : null,
             popDrill: Number((session.drill.popDrill || 0).toFixed(6)),
             projectionStatus: session.drill.projection?.status || null,
+            attributionStatus: session.drill.projection?.attributionStatus || session.drill.attributionStatus || null,
+            attributionReason: session.drill.projection?.attributionReason ?? session.drill.attributionReason ?? null,
             bucketBytes: session.drill.bucketBytes || 0,
             weightSum: session.drill.projection?.weightSum ?? 0,
             residualBytes: session.drill.projection?.residualBytes ?? 0,
@@ -3078,6 +3355,7 @@ export function createAiAnalysis({
             phase: lastDrillOverlay.phase,
             projectionStatus: lastDrillOverlay.projectionStatus,
             viewScale: lastDrillOverlay.viewScale,
+            labelBudget: lastDrillOverlay.labelBudget,
             safeBounds: lastDrillOverlay.safeBounds,
             bladeRect: lastDrillOverlay.bladeRect,
             barRect: lastDrillOverlay.barRect,
@@ -3097,9 +3375,20 @@ export function createAiAnalysis({
               collapsed: Boolean(lastDrillOverlay.legend.collapsed),
               narrowDefault: Boolean(lastDrillOverlay.legend.narrowDefault),
               headerText: lastDrillOverlay.legend.headerText,
+              otherHeaderText: lastDrillOverlay.legend.otherHeaderText,
               expandedBucketText: lastDrillOverlay.legend.expandedBucketText,
+              mappedText: lastDrillOverlay.legend.mappedText,
+              residualText: lastDrillOverlay.legend.residualText,
+              hasResidual: Boolean(lastDrillOverlay.legend.hasResidual),
+              residualSwatch: lastDrillOverlay.legend.residualSwatch || null,
+              mappedPctText: lastDrillOverlay.legend.mappedPctText,
+              residualPctText: lastDrillOverlay.legend.residualPctText,
               globalLine1: lastDrillOverlay.legend.globalLine1,
               globalLine2: lastDrillOverlay.legend.globalLine2,
+              overflowCount: lastDrillOverlay.legend.overflowCount || 0,
+              overflowText: lastDrillOverlay.legend.overflowText || '',
+              overflowItems: lastDrillOverlay.legend.overflowItems || [],
+              overflowActionRect: lastDrillOverlay.legend.overflowActionRect || null,
               currentBucket: lastDrillOverlay.legend.currentBucket,
               otherBuckets: lastDrillOverlay.legend.otherBuckets,
               otherTotalBytes: lastDrillOverlay.legend.otherTotalBytes,
@@ -3107,6 +3396,19 @@ export function createAiAnalysis({
               rect: lastDrillOverlay.legend.rect,
               toggleRect: lastDrillOverlay.legend.toggleRect,
             },
+            residualTexture: lastDrillOverlay.residualTexture
+              ? {
+                  drillKey: lastDrillOverlay.residualTexture.drillKey,
+                  a0: Number(lastDrillOverlay.residualTexture.a0.toFixed(4)),
+                  a1: Number(lastDrillOverlay.residualTexture.a1.toFixed(4)),
+                  bytes: lastDrillOverlay.residualTexture.bytes,
+                  baseColor: lastDrillOverlay.residualTexture.baseColor,
+                  stripeColor: lastDrillOverlay.residualTexture.stripeColor,
+                  angleDeg: lastDrillOverlay.residualTexture.angleDeg,
+                  spacingPx: lastDrillOverlay.residualTexture.spacingPx,
+                  alpha: Number(lastDrillOverlay.residualTexture.alpha.toFixed(5)),
+                }
+              : null,
             brackets: (lastDrillOverlay.brackets || []).map((br) => ({
               drillKey: br.drillKey,
               objectId: br.objectId,
@@ -3116,6 +3418,21 @@ export function createAiAnalysis({
               a0: Number(br.a0.toFixed(4)),
               a1: Number(br.a1.toFixed(4)),
               alpha: Number(br.alpha.toFixed(5)),
+            })),
+            microMarkers: (lastDrillOverlay.microMarkers || []).map((mk) => ({
+              drillKey: mk.drillKey,
+              objectId: mk.objectId,
+              groupId: mk.groupId,
+              segKind: mk.segKind,
+              midAng: Number(mk.midAng.toFixed(5)),
+              rawSpanDeg: Number(mk.rawSpanDeg.toFixed(5)),
+              verdict: mk.verdict,
+              color: mk.color,
+              dash: mk.dash,
+              pinRadiusPx: mk.pinRadiusPx,
+              x: Number(mk.x.toFixed(2)),
+              y: Number(mk.y.toFixed(2)),
+              alpha: Number(mk.alpha.toFixed(5)),
             })),
             labels: (lastDrillOverlay.labels || []).map((lb) => ({
               index: lb.index,
@@ -3130,22 +3447,30 @@ export function createAiAnalysis({
               gbStr: lb.gbStr,
               ownTag: lb.ownTag,
               phrase: lb.phrase,
+              labelText: lb.labelText,
+              fullLabelText: lb.fullLabelText,
               verdict: lb.verdict,
+              verdictSwatch: lb.verdictSwatch || null,
               color: lb.palette.rim,
               midAng: Number(lb.midAng.toFixed(4)),
+              rawSpanDeg: Number((lb.rawSpanDeg || 0).toFixed(5)),
               p0: [Number(lb.p0[0].toFixed(2)), Number(lb.p0[1].toFixed(2))],
               align: lb.align,
               anchorX: lb.anchorX,
               anchorY: lb.anchorY,
               hitRect: lb.hitRect,
               interactive: Boolean(lb.interactive),
+              isMicro: Boolean(lb.isMicro),
               isOuterContext: Boolean(lb.isOuterContext),
               focused: Boolean(lb.focused),
+              inGroupIndex: lb.inGroupIndex ?? null,
+              inGroupTotal: lb.inGroupTotal ?? null,
               expanded: Boolean(lb.expanded),
               suppressedByExpanded: Boolean(lb.suppressedByExpanded),
               startAtSec: lb.startAtSec,
               alpha: Number(lb.alpha.toFixed(5)),
             })),
+            overflowLabels: lastDrillOverlay.overflowLabels || [],
             expandedCard: lastDrillOverlay.expandedCard
               ? {
                   drillKey: lastDrillOverlay.expandedCard.drillKey,
@@ -3174,6 +3499,8 @@ export function createAiAnalysis({
                 nextCursor: v.nextCursor,
                 lastCursor: v.lastCursor,
                 sort: v.sort,
+                attributionStatus: v.attributionStatus || null,
+                attributionReason: v.attributionReason ?? null,
                 focusedKey: v.focusedKey,
                 focusedObjectId: v.focusedObjectId,
                 focusedGroupId: v.focusedGroupId,

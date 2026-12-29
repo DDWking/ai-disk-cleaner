@@ -207,6 +207,18 @@
           "markdownDescription": "Enables the ai_start command without any pre-configured scope."
         },
         {
+          "description": "Enables the browse_detail command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-browse-detail",
+          "markdownDescription": "Enables the browse_detail command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the browse_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-browse-directory",
+          "markdownDescription": "Enables the browse_directory command without any pre-configured scope."
+        },
+        {
           "description": "Enables the finalize_home_window command without any pre-configured scope.",
           "type": "string",
           "const": "allow-finalize-home-window",
@@ -235,6 +247,12 @@
           "type": "string",
           "const": "allow-list-drives",
           "markdownDescription": "Enables the list_drives command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the recycle_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-recycle-preview",
+          "markdownDescription": "Enables the recycle_preview command without any pre-configured scope."
         },
         {
           "description": "Enables the reveal_startup command without any pre-configured scope.",
@@ -351,6 +369,18 @@
           "markdownDescription": "Denies the ai_start command without any pre-configured scope."
         },
         {
+          "description": "Denies the browse_detail command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-browse-detail",
+          "markdownDescription": "Denies the browse_detail command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the browse_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-browse-directory",
+          "markdownDescription": "Denies the browse_directory command without any pre-configured scope."
+        },
+        {
           "description": "Denies the finalize_home_window command without any pre-configured scope.",
           "type": "string",
           "const": "deny-finalize-home-window",
@@ -379,6 +409,12 @@
           "type": "string",
           "const": "deny-list-drives",
           "markdownDescription": "Denies the list_drives command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the recycle_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-recycle-preview",
+          "markdownDescription": "Denies the recycle_preview command without any pre-configured scope."
         },
         {
           "description": "Denies the reveal_startup command without any pre-configured scope.",

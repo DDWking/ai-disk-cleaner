@@ -14,9 +14,9 @@ import {
   LOGO_COLORS, LOGO_GEOMETRY,
   computeSplashFrame, paintLogoSplash, smoothstep,
 } from './demo/logoSplash.js';
-import { D2R, E, clamp01, clearShadow, fillRR, lerp, mix, mixRgba, rgba, seg, setPixelRatio, setShadow, strokeRR, text } from './demo/kit.js';
+import { D2R, E, Icon, clamp01, clearShadow, fillRR, lerp, mix, mixRgba, rgba, seg, setPixelRatio, setShadow, strokeRR, text, textW } from './demo/kit.js';
 import { fillSector, makeProjector } from './demo/ring.js';
-import { buildLayout, PIP } from './demo/layout.js';
+import { buildLayout, PAGE, PIP } from './demo/layout.js';
 import { computeState } from './demo/state.js';
 import {
   paintBackdrop,
@@ -606,6 +606,27 @@ function paintSettingsButton(ctx, L, S) {
   ctx.arc(0, 0, 1.9, 0, Math.PI * 2);
   ctx.stroke();
 
+  ctx.restore();
+}
+
+/** 绘制顶部主导航页签的可见键盘焦点环（仅在 DOM tablist 聚焦且设置浮层未打开时绘制）。 */
+function paintNavFocusRing(ctx, L, S) {
+  if (!L || !L.nav || !S || !S.contentNav || S.settingsOpen) return;
+  if (!S.contentNav.focusVisible) return;
+  const idx = S.contentNav.focusedTabIndex;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= L.nav.length) return;
+  const brandA = S.brandA != null ? S.brandA : 1;
+  if (brandA <= 0.003) return;
+  const n = L.nav[idx];
+  const r = typeof L.navHitRect === 'function'
+    ? L.navHitRect(n)
+    : { x: n.x - 8, y: n.y - 15, w: n.w + 16, h: 28 };
+  const accent = S.accent || '#f25408';
+
+  ctx.save();
+  ctx.globalAlpha *= Math.min(1, brandA);
+  fillRR(ctx, r.x, r.y, r.w, r.h, 10, rgba(accent, 0.08));
+  strokeRR(ctx, r.x - 1, r.y - 1, r.w + 2, r.h + 2, 11, accent, 2);
   ctx.restore();
 }
 
@@ -1432,14 +1453,19 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
           ctx.restore();
         }
       }
-      if (S.filesA > 0.003) paintFilesPage(ctx, L, S);
-      if (S.recA > 0.003) paintRecyclePage(ctx, L, S);
+      if (S.contentNav) {
+        // F3 文件浏览页（#files-page）与 R2 回收记录页（#recycle-page）均由原生 DOM 覆盖层承载，F1 画布空态壳已退场
+      } else {
+        if (S.filesA > 0.003) paintFilesPage(ctx, L, S);
+        if (S.recA > 0.003) paintRecyclePage(ctx, L, S);
+      }
       if (pinHeader) {
         ctx.save();
         ctx.translate(headerLeftDx, headerTopDy);
         paintBrand(ctx, S);
         if (topbarLeft) {
           paintNav(ctx, L, S);
+          paintNavFocusRing(ctx, L, S);
           paintSettingsButton(ctx, L, S);
         }
         ctx.restore();
@@ -1447,31 +1473,50 @@ export function createStage({ canvas, box, viewport = null, values, bridgeState 
         paintBrand(ctx, S);
         if (topbarLeft) {
           paintNav(ctx, L, S);
+          paintNavFocusRing(ctx, L, S);
           paintSettingsButton(ctx, L, S);
         }
       }
-      if (pinHeader && headerTopDy !== 0) {
-        ctx.save();
-        ctx.translate(0, headerTopDy);
-        paintVoice(ctx, S);
-        if (S.drillOverlay) paintDrillTitle(ctx, S);
-        ctx.restore();
-      } else {
-        paintVoice(ctx, S);
-        if (S.drillOverlay) paintDrillTitle(ctx, S);
+      if (!S.contentNav || S.ovA > 0.003) {
+        const fadeOvExtras = Boolean(S.contentNav && S.ovA < 0.999);
+        if (fadeOvExtras) {
+          ctx.save();
+          ctx.globalAlpha *= S.ovA;
+        }
+        if (pinHeader && headerTopDy !== 0) {
+          ctx.save();
+          ctx.translate(0, headerTopDy);
+          paintVoice(ctx, S);
+          if (S.drillOverlay) paintDrillTitle(ctx, S);
+          ctx.restore();
+        } else {
+          paintVoice(ctx, S);
+          if (S.drillOverlay) paintDrillTitle(ctx, S);
+        }
+        if (fadeOvExtras) ctx.restore();
       }
       if (!topbarLeft) {
         if (pinHeader) {
           ctx.save();
           ctx.translate(headerRightDx, headerTopDy);
           paintNav(ctx, L, S);
+          paintNavFocusRing(ctx, L, S);
           ctx.restore();
         } else {
           paintNav(ctx, L, S);
+          paintNavFocusRing(ctx, L, S);
         }
       }
-      paintSpirit(ctx, S);
-      paintBubbles(ctx, L, S);
+      if (!S.contentNav || S.ovA > 0.003) {
+        const fadeOvExtras = Boolean(S.contentNav && S.ovA < 0.999);
+        if (fadeOvExtras) {
+          ctx.save();
+          ctx.globalAlpha *= S.ovA;
+        }
+        paintSpirit(ctx, S);
+        paintBubbles(ctx, L, S);
+        if (fadeOvExtras) ctx.restore();
+      }
       paintCursor(ctx, S);
       if (S.logoAlpha > 0.003) {
         paintLogoSplash(ctx, S.poseC.cx, S.poseC.cy, frame, S.rOut / 84, S.logoAlpha);

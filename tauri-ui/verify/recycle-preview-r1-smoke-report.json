@@ -1,0 +1,21 @@
+{
+  "mode": "mock-ipc-cdp",
+  "passed": true,
+  "recyclePreviewCalls": 13,
+  "nonRecycleCallsDuringSmoke": 0,
+  "truncatedRetainedCount": 80,
+  "truncatedCheckedCount": 2048,
+  "excludedUnknownCount": 37,
+  "unknownOriginCount": 1,
+  "zeroEntryNonzeroStatsEmptyFlag": false,
+  "statsFailEmptyFlag": false,
+  "entriesFailEmptyFlag": false,
+  "reliableEmptyFlag": true,
+  "staleResponsesDropped": 3,
+  "cancelledRequests": 3,
+  "recyclePageActive": "recycle",
+  "r2RecyclePageConnected": true,
+  "navChanged": true,
+  "exceptions": 0,
+  "consoleErrors": 0
+}

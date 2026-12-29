@@ -66,7 +66,8 @@ function install() {
   const receipt = { publicationId:'ledger-7', publishedAt:1798340390, scopeTotal:100,
     summary:{suggested:33, review:34, protected:32, insufficient:1, selected:0} };
   const rows = Array.from({length:99}, (_,i) => ({ objectId:`id${i}`, displayName:`样例目录 ${i}`,
-    displayPath:'X:\\'+ '多层路径\\'.repeat(30)+`样例目录 ${i}`, bytes:1234567 + i * 4567, bucket:buckets[i%5],
+    displayPath:'X:\\'+ '多层路径\\'.repeat(30)+`样例目录 ${i}`, bytes:1234567 + i * 4567,
+    shareBytes:1234567 + i * 4567, attributionStatus:'trusted', bucket:buckets[i%5],
     source:'ai', purpose:`离线工具资源 ${i}`, reason:'本层发现安装包与下载缓存。', impact:'移除后可能需要重新下载。',
     verdict:i<33?'suggested':i<67?'review':'protected', facts:['完整目录','本层 安装包：4','环境：应用目录'], selected:false,
     allowedActions:i<33?['locate','keep','add']:['locate','keep'] }));

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browse-detail"
+description = "Enables the browse_detail command without any pre-configured scope."
+commands.allow = ["browse_detail"]
+
+[[permission]]
+identifier = "deny-browse-detail"
+description = "Denies the browse_detail command without any pre-configured scope."
+commands.deny = ["browse_detail"]

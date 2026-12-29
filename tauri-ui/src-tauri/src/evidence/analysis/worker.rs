@@ -315,6 +315,7 @@ impl Coordinator<'_> {
             .as_ref()
             .ok()
             .map(|(_, time)| published::receipt(&self.draft, &self.p, *time));
+        let details = published::DetailCards::from_decisions(&self.draft, &self.p);
         self.validate_scope()?;
         if !self.draft.valid(&self.p, &b, &self.cfg) {
             return Err(STALE.into());
@@ -335,6 +336,8 @@ impl Coordinator<'_> {
             return Ok(Publish::RetryLocal);
         }
         let _ = fs::remove_file(draft_path(&self.dir, &self.draft.scope));
+        // Install only after the formal ledger commit, never on a retry or a draft.
+        *self.p.snapshot.detail_cards.write().unwrap_or_else(|e| e.into_inner()) = details;
         e.phase = Phase::Published;
         e.payload.percent = 100;
         e.payload.progress_capped = false;

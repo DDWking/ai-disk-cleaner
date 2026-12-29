@@ -1,9 +1,10 @@
 use super::*;
 use dashao_huo::{ai::bridge, keep::KeepList};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 // Local only. An identical path on a remounted volume is not the same directory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct Stamp {
     pub volume: u64,
     id: u64,
@@ -138,10 +139,13 @@ pub(super) struct LocalFacts {
 pub(crate) struct ScanSnapshot {
     pub scan_id: u64,
     pub generation: u64,
+    pub snapshot_version: u64,
     pub root: PathBuf,
     pub identity: Stamp,
     pub index: Option<Arc<Index>>,
     pub direct: HashMap<PathBuf, Entry>,
+    pub bucket_totals: [u64; 5],
+    pub detail_cards: std::sync::RwLock<crate::evidence::analysis::DetailCards>,
     pub incomplete: bool,
     pub skipped: u64,
     pub truncated: bool,

@@ -1,0 +1,29 @@
+{
+  "mode": "mock-ipc-cdp",
+  "passed": true,
+  "browseCalls": 13,
+  "nonBrowseCallsDuringSmoke": 0,
+  "rootPage1Count": 200,
+  "rootPage2Count": 120,
+  "rootUniqueIds": 320,
+  "level1Breadcrumbs": [
+    "C:\\",
+    "Projects"
+  ],
+  "level2Breadcrumbs": [
+    "C:\\",
+    "Projects",
+    "DeepSub"
+  ],
+  "queryTotalMatched": 40,
+  "filesPageActive": "files",
+  "filesPageTitle": "文件浏览",
+  "filesFirstPage": [
+    200,
+    320,
+    true
+  ],
+  "navChanged": true,
+  "exceptions": 0,
+  "consoleErrors": 0
+}

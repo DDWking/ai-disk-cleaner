@@ -23,9 +23,14 @@ import {
   wrapLines,
 } from './demo/kit.js';
 import { CX, RING } from './demo/layout.js';
-import { makeProjector, paintBlock, paintRim } from './demo/ring.js';
+import { makeProjector, paintBlock, paintRim, sectorPath } from './demo/ring.js';
 import { DESKTOP_CY, REAL_BUCKETS, formatScanTotal } from './flow.js';
-import { findRawBucketBounds } from './aiDrill.js';
+import {
+  ATTRIBUTION_STATUS,
+  DRILL_MICRO_ARC_PX,
+  DRILL_RESIDUAL_HATCH,
+  findRawBucketBounds,
+} from './aiDrill.js';
 
 const INK = '#181817';
 const INK2 = '#5b574f';
@@ -116,6 +121,78 @@ export const DRILL_LEGEND_OFFSET_SEC = 0.58; // expandStartAt(0.12) + 0.58 = +70
 export const DRILL_LEGEND_IN_SEC = 0.40;
 export const DRILL_TITLE_OFFSET_SEC = 0.70; // expandStartAt(0.12) + 0.70 = +820ms
 export const DRILL_TITLE_IN_SEC = 0.16;
+
+// 棒 E2 呈现阈值与标签预算常量（仅作用于投影后呈现，不改数据口径与领飞运动学）
+export const DRILL_LABEL_BUDGET = Object.freeze({
+  wide: 6,
+  medium: 4,
+  narrow: 2,
+  wideMinScale: 0.9,
+  mediumMinScale: 0.7,
+});
+export const DRILL_MICRO_PIN_RADIUS_PX = 4.6;
+export const DRILL_VERDICT_SWATCH_W = 18;
+export const DRILL_BRACKET_MIN_SPAN_DEG = 4.0;
+export const DRILL_MICRO_THRESHOLD_PX = DRILL_MICRO_ARC_PX;
+
+export function formatMappedResidualPercents(weightSum, residualBytes, bucketBytes) {
+  const T = Math.max(0, Number(bucketBytes) || 0);
+  const W = Math.max(0, Number(weightSum) || 0);
+  const R = Math.max(0, Number(residualBytes) || 0);
+  if (T <= 0) return { mappedPctText: '0%', residualPctText: '0%' };
+  if (R <= 0.5) return { mappedPctText: '100%', residualPctText: '0%' };
+  if (W <= 0.5) return { mappedPctText: '0%', residualPctText: '100%' };
+  const wPct = (W / T) * 100;
+  const rPct = (R / T) * 100;
+  if (wPct < 0.01) return { mappedPctText: '<0.01%', residualPctText: '>99.99%' };
+  if (wPct < 1) {
+    const wFixed = Number(wPct.toFixed(2));
+    const rFixed = Number((100 - wFixed).toFixed(2));
+    return { mappedPctText: `${wFixed.toFixed(2)}%`, residualPctText: `${rFixed.toFixed(2)}%` };
+  }
+  if (rPct < 0.01) return { mappedPctText: '>99.99%', residualPctText: '<0.01%' };
+  if (rPct < 1) {
+    const rFixed = Number(rPct.toFixed(2));
+    const wFixed = Number((100 - rFixed).toFixed(2));
+    return { mappedPctText: `${wFixed.toFixed(2)}%`, residualPctText: `${rFixed.toFixed(2)}%` };
+  }
+  const wFixed = Number(wPct.toFixed(1));
+  const rFixed = Number((100 - wFixed).toFixed(1));
+  return { mappedPctText: `${wFixed.toFixed(1)}%`, residualPctText: `${rFixed.toFixed(1)}%` };
+}
+
+/** 按桶内真实卡片与清单状态计算待定/待核对/已保护计数及副行/标题文案（不写死单项例）。 */
+export function computeBucketPendingCounts(cards, plan, bucket) {
+  const list = Array.isArray(cards) ? cards : [];
+  const selectedIds = new Set((plan?.items || []).map((x) => x.objectId));
+  const keptIds = new Set(plan?.kept || []);
+  const bucketSelected = (plan?.items || []).filter((x) => x.bucket === bucket).length;
+  const protectedInBucket = list.filter((c) => c.verdict === 'protected').length;
+  const pendingCards = list.filter(
+    (c) => c.verdict !== 'protected' && !selectedIds.has(c.objectId) && !keptIds.has(c.objectId),
+  );
+  const pendingCount = pendingCards.length;
+  const pendingReviewCount = pendingCards.filter((c) => c.verdict === 'review').length;
+  const pendingSuggestedCount = pendingCards.filter((c) => c.verdict === 'suggested').length;
+  const allPendingAreReview = pendingCount > 0 && pendingReviewCount === pendingCount;
+  const pendingSummaryText =
+    bucketSelected > 0
+      ? `${pendingCount} 项待定 · 已选 ${bucketSelected} 项`
+      : pendingCount === 0 && protectedInBucket > 0
+        ? `${protectedInBucket} 项已保护 · 默认 0 项预选`
+        : allPendingAreReview
+          ? `${pendingReviewCount} 项待核对 · 默认 0 项预选`
+          : `${pendingCount} 项待定 · 默认 0 项预选`;
+  return {
+    pendingCount,
+    pendingReviewCount,
+    pendingSuggestedCount,
+    protectedInBucket,
+    bucketSelected,
+    allPendingAreReview,
+    pendingSummaryText,
+  };
+}
 
 function verdictPhraseFor(verdict, bucketId) {
   if (verdict === 'suggested') return VERDICT_PALETTE.suggested.label;
@@ -273,7 +350,9 @@ export function computePublishMarkers({
 
   let dotMasterAlpha = E.outCubic(seg(age, 0, PUBLISH_DOT_IN_SEC));
   if (view === 'drill' && drill) {
-    if (drill.phase === 'leaving') {
+    if (drill.projection?.status === 'unattributed') {
+      // unattributed 回退保留原分类环，不清空概览发布标记
+    } else if (drill.phase === 'leaving') {
       dotMasterAlpha *= E.outCubic(seg(0.35 - (drill.m || 0), 0, 0.35));
     } else {
       dotMasterAlpha *= 1 - seg(drill.clickElapsed || 0, 0, PUBLISH_DOT_OUT_SEC);
@@ -314,9 +393,12 @@ export function computePublishMarkers({
       sourceDots = folded;
     }
 
-    const rawWeights = sourceDots.map((d) => Math.max(0, Number(d?.shareBytes) || 0));
+    const trustedOverview = ov.attributionStatus === ATTRIBUTION_STATUS.TRUSTED;
+    const rawWeights = trustedOverview
+      ? sourceDots.map((d) => Math.max(0, Number(d?.shareBytes) || 0))
+      : sourceDots.map(() => 0);
     const totalW = rawWeights.reduce((acc, w) => acc + w, 0);
-    const useUniform = totalW <= 0;
+    const useUniform = !trustedOverview || totalW <= 0;
     let curA = spanA0;
     const bucketDots = [];
     for (let i = 0; i < sourceDots.length; i++) {
@@ -432,7 +514,8 @@ export function computePublishMarkers({
       const rawBounds = findRawBucketBounds(rawCategories, rawTotalBytes, b.id);
       const bucketBytes = rawBounds?.bytes || arc.bytes || 0;
       const rawSpan = rawBounds ? rawBounds.span : arc.a1 - arc.a0;
-      const pBytes = Math.max(0, Number(ov.protectedBytes) || 0);
+      const trustedOverview = ov.attributionStatus === ATTRIBUTION_STATUS.TRUSTED;
+      const pBytes = trustedOverview ? Math.max(0, Number(ov.protectedBytes) || 0) : 0;
       const frac = bucketBytes > 0 && pBytes > 0 ? clamp01(pBytes / bucketBytes) : 0.22;
       const arcSpan = Math.max(0.5, arc.a1 - arc.a0);
       const segSpan = Math.min(arcSpan, Math.max(Math.min(arcSpan, 4), rawSpan * frac));
@@ -513,28 +596,23 @@ export function computeDrillOverlay({
   const bucketLabel = bucketMeta.label;
   const cards = Array.isArray(drill.cards) ? drill.cards : [];
   const cardsById = new Map(cards.map((c) => [c.objectId, c]));
-  const selectedIds = new Set((plan?.items || []).map((x) => x.objectId));
-  const keptIds = new Set(plan?.kept || []);
-  const bucketSelected = (plan?.items || []).filter((x) => x.bucket === drill.bucket).length;
-  const protectedInBucket = cards.filter((c) => c.verdict === 'protected').length;
-  const pendingCount = cards.filter(
-    (c) => c.verdict !== 'protected' && !selectedIds.has(c.objectId) && !keptIds.has(c.objectId),
-  ).length;
+  const bucketCounts = computeBucketPendingCounts(cards, plan, drill.bucket);
+  const pendingCount = bucketCounts.pendingCount;
 
   // ---- 1) 顶部标题（intro 0..+820ms，pending +820ms 起）
   const tPendingStart = expandStart + DRILL_TITLE_OFFSET_SEC; // 0.12 + 0.70 = 0.82s
   const introText = `下钻 · ${bucketLabel} ${formatBytesLegendHeader(drill.bucketBytes)}`;
-  const pendingText = !drill.dataReady
-    ? ''
-    : bucketSelected > 0
-      ? `${pendingCount} 项待定 · 已选 ${bucketSelected} 项`
-      : pendingCount === 0 && protectedInBucket > 0
-        ? `${protectedInBucket} 项已保护 · 默认 0 项预选`
-        : `${pendingCount} 项待定 · 默认 0 项预选`;
+  const pendingText = !drill.dataReady ? '' : bucketCounts.pendingSummaryText;
+
+  const proj = drill.projection;
+  const isUnattributed = Boolean(drill.dataReady && proj && proj.status === 'unattributed');
 
   let introAlpha = 0;
   let pendingAlpha = 0;
-  if (leaving) {
+  if (isUnattributed) {
+    introAlpha = 0;
+    pendingAlpha = 0;
+  } else if (leaving) {
     pendingAlpha = drill.dataReady ? leaveFade : 0;
   } else {
     introAlpha =
@@ -633,13 +711,182 @@ export function computeDrillOverlay({
 
   const ringAvoidR = (RING.ghostOut + 10) * sc;
 
-  // ---- 3) 右下动态图例（+700ms 起，窄窗自动折叠且可点击展开/收起）
+  // ---- 2.5) 预筛选展开态候选与 6/4/2 标签预算（先算超预算清单，供右下图例统一承载可达入口）
+  const hasDrillRing = Boolean(
+    drill.dataReady &&
+    proj &&
+    proj.status === 'ok' &&
+    proj.attributionStatus === ATTRIBUTION_STATUS.TRUSTED &&
+    (drill.m || 0) > 0.01,
+  );
+  const labelBudget =
+    effS >= DRILL_LABEL_BUDGET.wideMinScale
+      ? DRILL_LABEL_BUDGET.wide
+      : effS >= DRILL_LABEL_BUDGET.mediumMinScale
+        ? DRILL_LABEL_BUDGET.medium
+        : DRILL_LABEL_BUDGET.narrow;
+
+  let chosenCandidates = [];
+  let budgetOverflow = [];
+  const tourQueue = Array.isArray(drill.tour?.queue) ? drill.tour.queue : [];
+  const tourOrderById = new Map(tourQueue.map((item, idx) => [String(item.objectId), idx]));
+
+  if (hasDrillRing) {
+    const rawCandidates = proj.segments
+      .filter((segItem) => segItem.kind !== 'residual')
+      .map((segItem) => {
+        const arc = arcs.find((a) => a.drillSegment && a.drillKey === segItem.key);
+        if (!arc) return null;
+        const memberIds = Array.isArray(segItem.memberIds) ? segItem.memberIds : [];
+        const focusedObjId = drill.focusedObjectId ? String(drill.focusedObjectId) : null;
+        const isMultiAggregate = (segItem.kind === 'tail' || segItem.kind === 'group') && memberIds.length > 1;
+        const focused = Boolean(
+          (drill.focusedKey && drill.focusedKey === segItem.key) ||
+          (focusedObjId && (segItem.objectId === focusedObjId || memberIds.includes(focusedObjId))),
+        );
+        const card = segItem.objectId ? cardsById.get(segItem.objectId) : null;
+        const isMicro = Boolean(segItem.isMicro);
+        let fullName = segItem.label;
+        let displayBytes = segItem.bytes;
+        let origBytes = card ? Number(card.bytes) || segItem.bytes : segItem.bytes;
+        let isOwnShare = Boolean(
+          card && Number.isFinite(Number(card.bytes)) && Number(card.bytes) > segItem.bytes + 0.5,
+        );
+        let inGroupIndex = null;
+        let inGroupTotal = null;
+
+        if (isMultiAggregate && focused && focusedObjId && memberIds.includes(focusedObjId)) {
+          const orderedMembers = memberIds.slice().sort((a, b) => {
+            const ia = tourOrderById.has(a) ? tourOrderById.get(a) : Infinity;
+            const ib = tourOrderById.has(b) ? tourOrderById.get(b) : Infinity;
+            return ia - ib;
+          });
+          const pos = orderedMembers.indexOf(focusedObjId);
+          inGroupTotal = orderedMembers.length;
+          inGroupIndex = pos >= 0 ? pos + 1 : 1;
+          const focusedCard = cardsById.get(focusedObjId);
+          const focusedName = focusedCard?.displayName || focusedObjId;
+          fullName = `当前 ${focusedName} · 组内 ${inGroupIndex}/${inGroupTotal}`;
+          if (focusedCard && Number.isFinite(Number(focusedCard.shareBytes)) && Number(focusedCard.shareBytes) > 0) {
+            displayBytes = Number(focusedCard.shareBytes);
+            origBytes = Number(focusedCard.bytes) || displayBytes;
+            isOwnShare = Number.isFinite(Number(focusedCard.bytes)) && Number(focusedCard.bytes) > displayBytes + 0.5;
+          }
+        }
+
+        const pal =
+          segItem.verdict && VERDICT_PALETTE[segItem.verdict]
+            ? VERDICT_PALETTE[segItem.verdict]
+            : VERDICT_PALETTE.neutral;
+        const phrase = verdictPhraseFor(segItem.verdict, drill.bucket);
+        const verdictSwatch =
+          isMicro && segItem.verdict && VERDICT_PALETTE[segItem.verdict]
+            ? {
+                color: pal.rim,
+                dash: pal.dash ? [...pal.dash] : null,
+                style: pal.dash ? 'dashed' : 'solid',
+              }
+            : null;
+        const ownTagText = isOwnShare ? (isMicro ? '本项份额' : '自身占比') : '';
+        return {
+          drillKey: segItem.key,
+          objectId: segItem.objectId || null,
+          groupId: segItem.groupId || null,
+          memberIds,
+          segKind: segItem.kind,
+          segIndex: segItem.index,
+          fullName,
+          bytes: displayBytes,
+          segBytes: segItem.bytes,
+          origBytes,
+          isOwnShare,
+          ownTagText,
+          verdict: segItem.verdict || null,
+          verdictPhrase: phrase,
+          verdictSwatch,
+          palette: pal,
+          midAng: (arc.a0 + arc.a1) / 2,
+          rawSpanDeg: Number.isFinite(arc.rawSpanDeg) ? arc.rawSpanDeg : Math.max(0, arc.a1 - arc.a0),
+          rEdgeBase: (arc.baseR1 != null ? arc.baseR1 : RING.out) + 7,
+          interactive: Boolean(segItem.labelInteractive ?? segItem.interactive),
+          isMicro,
+          isOuterContext: false,
+          focused,
+          inGroupIndex,
+          inGroupTotal,
+        };
+      })
+      .filter(Boolean);
+
+    if (rawCandidates.length <= labelBudget) {
+      chosenCandidates = rawCandidates.slice();
+      budgetOverflow = [];
+    } else {
+      const scored = rawCandidates.map((c) => {
+        let tier = 3;
+        if (c.focused || (drill.expandedLabelKey && drill.expandedLabelKey === c.drillKey)) tier = 0;
+        else if (c.verdict === 'protected') tier = 1;
+        else if (c.isMicro || c.segKind === 'tail') tier = 2;
+        return { c, tier };
+      });
+      scored.sort(
+        (a, b) =>
+          a.tier - b.tier ||
+          b.c.segBytes - a.c.segBytes ||
+          (a.c.drillKey < b.c.drillKey ? -1 : a.c.drillKey > b.c.drillKey ? 1 : 0),
+      );
+      chosenCandidates = scored.slice(0, labelBudget).map((x) => x.c);
+      chosenCandidates.sort((a, b) => a.segIndex - b.segIndex);
+      budgetOverflow = scored.slice(labelBudget).map((x) => x.c);
+      budgetOverflow.sort((a, b) => a.segIndex - b.segIndex);
+    }
+
+    // 外桶真实保护上下文标识（仅当 s>=0.9 且尚有空余预算槽位时添加，不跨桶领飞、不可点选入本桶）
+    if (chosenCandidates.length < labelBudget && effS >= DRILL_LABEL_BUDGET.wideMinScale && publishMarkers?.protectedSegments?.length) {
+      const outerProt = publishMarkers.protectedSegments.find((ps) => ps.bucketId !== drill.bucket);
+      if (outerProt) {
+        const outerBm = REAL_BUCKETS.find((b) => b.id === outerProt.bucketId);
+        const outerLabel = outerProt.bucketId === 'data' ? '个人数据保护' : `${outerBm?.label || outerProt.bucketId}已保护`;
+        chosenCandidates.push({
+          drillKey: `drill:outer-protect:${outerProt.bucketId}`,
+          objectId: null,
+          groupId: null,
+          memberIds: [],
+          segKind: 'outerProtected',
+          segIndex: 999,
+          fullName: outerLabel,
+          bytes: outerProt.protectedBytes,
+          segBytes: outerProt.protectedBytes,
+          origBytes: outerProt.protectedBytes,
+          isOwnShare: false,
+          ownTagText: '',
+          verdict: 'protected',
+          verdictPhrase: `${outerProt.protectedCount} 项已保护`,
+          verdictSwatch: null,
+          palette: VERDICT_PALETTE.protected,
+          midAng: outerProt.midAng,
+          rawSpanDeg: Math.max(0, outerProt.a1 - outerProt.a0),
+          rEdgeBase: RING.ghostOut + 7,
+          interactive: false,
+          isMicro: false,
+          isOuterContext: true,
+          focused: false,
+          inGroupIndex: null,
+          inGroupTotal: null,
+        });
+      }
+    }
+  }
+
+  // ---- 3) 右下动态图例（+700ms 起，三段分开说明 + 同底纹小样 + 超预算列表可达；unattributed 保留原分类环时不叠加）
   const tLegendStart = expandStart + DRILL_LEGEND_OFFSET_SEC; // 0.12 + 0.58 = 0.70s
-  const legendAlpha = leaving
-    ? leaveFade
-    : drill.dataReady
-      ? E.outCubic(seg(elapsed, tLegendStart, tLegendStart + DRILL_LEGEND_IN_SEC))
-      : 0;
+  const legendAlpha = isUnattributed
+    ? 0
+    : leaving
+      ? leaveFade
+      : drill.dataReady
+        ? E.outCubic(seg(elapsed, tLegendStart, tLegendStart + DRILL_LEGEND_IN_SEC))
+        : 0;
 
   const nonZeroCats = Array.isArray(scanCategories) ? scanCategories.filter((c) => Number(c?.bytes) > 0) : [];
   const otherBuckets = nonZeroCats
@@ -666,21 +913,62 @@ export function computeDrillOverlay({
     insufficient: Number(sum.insufficient) || 0,
   };
 
+  const projTrusted = Boolean(proj && proj.status === 'ok' && proj.attributionStatus === ATTRIBUTION_STATUS.TRUSTED);
+  const legendW = projTrusted ? Math.max(0, Number(proj.weightSum) || 0) : 0;
+  const legendR = projTrusted && !drill.isBatchLocal ? Math.max(0, Number(proj.residualBytes) || 0) : 0;
+  const legendT = Math.max(0, Number(drill.bucketBytes) || 0);
+  const hasLegendResidual = Boolean(projTrusted && !drill.isBatchLocal && legendR > 0.5);
+  const { mappedPctText, residualPctText } = formatMappedResidualPercents(legendW, legendR, legendT);
+  const residualRoundsToTotal =
+    hasLegendResidual &&
+    (formatBytesShort(legendR) === formatBytesShort(legendT) ||
+      formatBytesLegendHeader(legendR) === formatBytesLegendHeader(legendT));
+  const residualValueLabel = residualRoundsToTotal
+    ? residualPctText
+    : `${formatBytesShort(legendR)}（${residualPctText}）`;
+
+  const expandedBucketText = `展开：${bucketLabel} ${formatBytesLegendHeader(legendT)}`;
+  const mappedText = drill.isBatchLocal && drill.tour
+    ? `第 ${drill.tour.batchIndex + 1}/${drill.tour.batchCount} 批 · 本批 ${formatBytesShort(legendW)}`
+    : `本类已映射 ${hasLegendResidual ? formatBytesShort(legendW) : formatBytesLegendHeader(legendW)}（${mappedPctText}）`;
+  const residualText = hasLegendResidual ? `本类其余 ${residualValueLabel} · 未归入建议卡` : '';
+  const residualSwatch = hasLegendResidual
+    ? {
+        baseColor: DRILL_RESIDUAL_HATCH.base,
+        stripeColor: DRILL_RESIDUAL_HATCH.swatchStripe,
+        angleDeg: DRILL_RESIDUAL_HATCH.angleDeg,
+      }
+    : null;
+  const otherHeaderText = `其他分类合计 ${formatBytesLegendHeader(otherTotalBytes)}`;
+  const headerText = otherHeaderText;
+  const globalLine1 = `建议整理 ${globalCounts.suggested} · 待核对 ${globalCounts.review}`;
+  const globalLine2 = `已保护 ${globalCounts.protected} · 依据不足 ${globalCounts.insufficient}`;
+  const overflowCount = budgetOverflow.length;
+  const overflowText = overflowCount > 0 ? `另有 ${overflowCount} 项折叠 · 查看列表` : '';
+  const overflowItems = budgetOverflow.map((c) => ({
+    drillKey: c.drillKey,
+    objectId: c.objectId,
+    groupId: c.groupId,
+    memberIds: c.memberIds,
+    fullName: c.fullName,
+    bytes: c.bytes,
+    verdict: c.verdict,
+    isMicro: c.isMicro,
+  }));
+
   const minHitLogical = Math.ceil(32 / viewScale);
   const narrowDefault = viewScale < 0.72 || safeRight - (pPose.cx + 256 * sc) < 248;
   const collapsed = drill.legendUserToggled ? Boolean(drill.legendCollapsed) : narrowDefault;
 
-  const headerText = `当前夹 · 其余 ${formatBytesLegendHeader(otherTotalBytes)}`;
-  const expandedBucketText = `展开：${bucketLabel} ${formatBytesLegendHeader(drill.bucketBytes)}`;
-  const globalLine1 = `建议整理 ${globalCounts.suggested} · 待核对 ${globalCounts.review}`;
-  const globalLine2 = `已保护 ${globalCounts.protected} · 依据不足 ${globalCounts.insufficient}`;
-
   let legendRect;
   let legendToggleRect;
+  let legendOverflowRect = null;
   let legendLayout;
 
   if (collapsed) {
-    const pillText = `图例 · 其余 ${formatBytesLegendHeader(otherTotalBytes)}`;
+    const pillText = hasLegendResidual
+      ? `图例 · 本类其余 ${residualPctText}`
+      : `图例 · 其他分类 ${formatBytesLegendHeader(otherTotalBytes)}`;
     const pillH = Math.max(32, minHitLogical);
     const pillTextW = mText(pillText, 12, 600);
     const pillW = Math.min(
@@ -696,9 +984,20 @@ export function computeDrillOverlay({
       narrowDefault,
       pillText,
       headerText,
+      otherHeaderText,
       expandedBucketText,
+      mappedText,
+      residualText,
+      hasResidual: hasLegendResidual,
+      residualSwatch,
+      mappedPctText,
+      residualPctText,
       globalLine1,
       globalLine2,
+      overflowCount,
+      overflowText,
+      overflowItems,
+      overflowActionRect: null,
       rect: legendRect,
       toggleRect: legendToggleRect,
       padX: 12,
@@ -709,39 +1008,57 @@ export function computeDrillOverlay({
     const toggleW = Math.max(minHitLogical, Math.ceil(mText(toggleLabel, 11.5, 600) + 18));
     const padX = 12;
     const padY = 10;
-    const rowStep = 18;
+    const rowStep = 17;
+    const overflowBtnH = overflowCount > 0 ? Math.max(28, minHitLogical) : 0;
     const maxNameW = otherBuckets.reduce((acc, r) => Math.max(acc, mText(r.label, 11.5, 500)), 48);
     const maxValW = otherBuckets.reduce((acc, r) => Math.max(acc, mText(r.fmt, 11.5, 600)), 52);
     const contentW = Math.max(
-      mText(headerText, 11.5, 600) + toggleW + 14,
-      mText(expandedBucketText, 11, 500),
+      mText(expandedBucketText, 11.5, 700) + toggleW + 12,
+      16 + mText(mappedText, 11, 600),
+      hasLegendResidual ? 18 + mText(residualText, 10.5, 600) : 0,
+      mText(otherHeaderText, 11, 700),
       14 + maxNameW + 16 + maxValW,
       mText(globalLine1, 11, 600),
       mText(globalLine2, 11, 600),
+      overflowCount > 0 ? mText(overflowText, 11, 600) + 18 : 0,
     );
-    const maxAllowedW = Math.max(196, Math.floor(safeRight - (barRect.x + barRect.w + 10)));
-    const cardW = Math.min(maxAllowedW, Math.max(216, Math.ceil(contentW + padX * 2)));
-    const headRowH = Math.max(20, toggleH);
+    const sideAvailW = Math.floor(safeRight - (barRect.x + barRect.w + 10));
+    const maxAllowedW = Math.max(216, sideAvailW >= 216 ? sideAvailW : Math.min(280, Math.floor(safeRight - safeLeft)));
+    const cardW = Math.min(maxAllowedW, Math.max(224, Math.ceil(contentW + padX * 2)));
+    const headRowH = Math.max(22, toggleH);
+    const bucketRowsH = 18 + (hasLegendResidual ? 18 : 0);
     const cardH =
       padY +
       headRowH +
+      bucketRowsH +
+      8 +
       16 +
       otherBuckets.length * rowStep +
-      10 +
-      16 +
-      16 +
+      8 +
+      15 +
+      15 +
+      (overflowCount > 0 ? 6 + overflowBtnH : 0) +
       padY;
     let lx = safeRight - cardW;
     let ly = Math.min(safeBottom - cardH, 774 - cardH);
     if (ly < safeTop) ly = safeTop;
-    // 确保不与圆环/外细环或底条相交：向右贴边或微调 y
+    if (rectsOverlap({ x: lx, y: ly, w: cardW, h: cardH }, barRect, 2)) {
+      ly = Math.max(safeTop, Math.min(ly, barRect.y - cardH - 6));
+    }
+    // 确保不与圆环/外细环相交：向右贴边或微调 y
     if (rectIntersectsCircle({ x: lx, y: ly, w: cardW, h: cardH }, pPose.cx, pPose.cy, ringAvoidR)) {
       const dy = Math.max(0, ly - pPose.cy);
       const minClearX = pPose.cx + Math.sqrt(Math.max(0, ringAvoidR * ringAvoidR - dy * dy)) + 8;
       if (minClearX + cardW <= safeRight + 1) {
         lx = Math.max(lx, minClearX);
       } else {
-        ly = Math.min(safeBottom - cardH, Math.max(ly, pPose.cy + Math.sqrt(Math.max(0, ringAvoidR * ringAvoidR - Math.pow(Math.max(0, lx - pPose.cx), 2))) + 6));
+        ly = Math.min(
+          safeBottom - cardH,
+          Math.max(
+            ly,
+            pPose.cy + Math.sqrt(Math.max(0, ringAvoidR * ringAvoidR - Math.pow(Math.max(0, lx - pPose.cx), 2))) + 6,
+          ),
+        );
       }
     }
     legendRect = { x: lx, y: ly, w: cardW, h: cardH };
@@ -751,20 +1068,40 @@ export function computeDrillOverlay({
       w: toggleW,
       h: toggleH,
     };
+    if (overflowCount > 0) {
+      legendOverflowRect = {
+        x: lx + padX,
+        y: ly + cardH - padY - overflowBtnH,
+        w: cardW - padX * 2,
+        h: overflowBtnH,
+      };
+    }
     legendLayout = {
       collapsed: false,
       narrowDefault,
       toggleLabel,
       headerText,
+      otherHeaderText,
       expandedBucketText,
+      mappedText,
+      residualText,
+      hasResidual: hasLegendResidual,
+      residualSwatch,
+      mappedPctText,
+      residualPctText,
       globalLine1,
       globalLine2,
+      overflowCount,
+      overflowText,
+      overflowItems,
+      overflowActionRect: legendOverflowRect,
       rect: legendRect,
       toggleRect: legendToggleRect,
       padX,
       padY,
       headRowH,
       rowStep,
+      overflowBtnH,
     };
   }
 
@@ -792,24 +1129,70 @@ export function computeDrillOverlay({
     });
   }
 
-  // ---- 4) 等级描边（brackets）与外圈引线标签（labels）
+  // ---- 4) 余量底纹、等级描边（brackets）、微项固定像素标点（microMarkers）与外圈引线标签（labels）
   const brackets = [];
+  const microMarkers = [];
   const labels = [];
+  let residualTexture = null;
   let expandedCard = null;
   let expandedCloseRect = null;
 
-  const proj = drill.projection;
-  const hasDrillRing = Boolean(drill.dataReady && proj && proj.status === 'ok' && (drill.m || 0) > 0.01);
-
   if (hasDrillRing) {
-    // 4a) 为每个带明确 verdict 的展开段构建等级描边（按 drillKey 匹配，不依赖数组下标）
     const bracketAlpha = leaving ? leaveFade : E.outCubic(seg(drill.m || 0, 0.2, 0.85));
+
+    // 4a-0) 单段中性暗底细纹余量弧（满覆盖 R=0 时为 null，绝不留空白底纹段）
+    const resSeg = proj.segments.find((s) => s.kind === 'residual');
+    if (resSeg) {
+      const resArc = arcs.find((a) => a.drillSegment && a.segKind === 'residual');
+      if (resArc && resArc.a1 - resArc.a0 > 0.05) {
+        residualTexture = {
+          drillKey: resSeg.key,
+          a0: resArc.a0,
+          a1: resArc.a1,
+          r0: resArc.r0,
+          r1: resArc.r1,
+          bytes: resSeg.bytes,
+          baseColor: DRILL_RESIDUAL_HATCH.base,
+          stripeColor: DRILL_RESIDUAL_HATCH.stripe,
+          angleDeg: DRILL_RESIDUAL_HATCH.angleDeg,
+          spacingPx: DRILL_RESIDUAL_HATCH.spacingPx,
+          alpha: clamp01(drill.m || 0),
+        };
+      }
+    }
+
+    // 4a) 为每个带明确 verdict 的标准展开段构建等级描边；微项不在极细弧上强拉描边，改用固定像素标点 + 标签样例
     for (const segItem of proj.segments) {
-      if (!segItem.verdict || !VERDICT_PALETTE[segItem.verdict]) continue;
+      if (segItem.kind === 'residual') continue;
       const arc = arcs.find((a) => a.drillSegment && a.drillKey === segItem.key);
       if (!arc) continue;
-      const pal = VERDICT_PALETTE[segItem.verdict];
       const span = Math.max(0, arc.a1 - arc.a0);
+      if (segItem.isMicro) {
+        const pal =
+          segItem.verdict && VERDICT_PALETTE[segItem.verdict]
+            ? VERDICT_PALETTE[segItem.verdict]
+            : VERDICT_PALETTE.neutral;
+        const midAng = (arc.a0 + arc.a1) / 2;
+        const pinR = (arc.baseR1 != null ? arc.baseR1 : RING.out) + 6;
+        microMarkers.push({
+          drillKey: segItem.key,
+          objectId: segItem.objectId || null,
+          groupId: segItem.groupId || null,
+          segKind: segItem.kind,
+          midAng,
+          rawSpanDeg: Number.isFinite(arc.rawSpanDeg) ? arc.rawSpanDeg : span,
+          verdict: segItem.verdict || null,
+          color: pal.rim,
+          dash: pal.dash ? [...pal.dash] : null,
+          pinRadiusPx: DRILL_MICRO_PIN_RADIUS_PX,
+          x: pPose.cx + pinR * sc * Math.cos(midAng * D2R),
+          y: pPose.cy + pinR * sc * Math.sin(midAng * D2R),
+          alpha: bracketAlpha,
+        });
+        continue;
+      }
+      if (!segItem.verdict || !VERDICT_PALETTE[segItem.verdict] || span < DRILL_BRACKET_MIN_SPAN_DEG) continue;
+      const pal = VERDICT_PALETTE[segItem.verdict];
       const inset = Math.min(1.4, span * 0.2);
       brackets.push({
         drillKey: segItem.key,
@@ -824,94 +1207,7 @@ export function computeDrillOverlay({
       });
     }
 
-    // 4b) 外圈标签筛选（§3：s>=0.9 -> 6, 0.7<=s<0.9 -> 4, else 2；100 项降级只标首批段 + 聚合段，绝不标 residual）
-    const maxLabels = effS >= 0.9 ? 6 : effS >= 0.7 ? 4 : 2;
-    const rawCandidates = proj.segments
-      .filter((segItem) => segItem.kind !== 'residual')
-      .map((segItem) => {
-        const arc = arcs.find((a) => a.drillSegment && a.drillKey === segItem.key);
-        if (!arc) return null;
-        const card = segItem.objectId ? cardsById.get(segItem.objectId) : null;
-        const isOwnShare = Boolean(
-          card && Number.isFinite(Number(card.bytes)) && Number(card.bytes) > segItem.bytes + 0.5,
-        );
-        const pal = segItem.verdict && VERDICT_PALETTE[segItem.verdict]
-          ? VERDICT_PALETTE[segItem.verdict]
-          : VERDICT_PALETTE.neutral;
-        const phrase = verdictPhraseFor(segItem.verdict, drill.bucket);
-        return {
-          drillKey: segItem.key,
-          objectId: segItem.objectId || null,
-          groupId: segItem.groupId || null,
-          memberIds: Array.isArray(segItem.memberIds) ? segItem.memberIds : [],
-          segKind: segItem.kind,
-          segIndex: segItem.index,
-          fullName: segItem.label,
-          bytes: segItem.bytes,
-          origBytes: card ? Number(card.bytes) || segItem.bytes : segItem.bytes,
-          isOwnShare,
-          verdict: segItem.verdict || null,
-          verdictPhrase: phrase,
-          palette: pal,
-          midAng: (arc.a0 + arc.a1) / 2,
-          rEdgeBase: (arc.baseR1 != null ? arc.baseR1 : RING.out) + 7,
-          interactive: Boolean(segItem.interactive),
-          isOuterContext: false,
-          focused: Boolean(drill.focusedKey && drill.focusedKey === segItem.key),
-        };
-      })
-      .filter(Boolean);
-
-    // 按 §3 优先级选出 <= maxLabels 个本桶候选
-    let chosen;
-    if (rawCandidates.length <= maxLabels) {
-      chosen = rawCandidates.slice();
-    } else {
-      const scored = rawCandidates.map((c) => {
-        let tier = 3;
-        if (c.focused || (drill.expandedLabelKey && drill.expandedLabelKey === c.drillKey)) tier = 0;
-        else if (c.verdict === 'protected') tier = 1;
-        else if (c.segKind === 'tail') tier = 2; // 保证长尾聚合段在降级缩窗时也能被优先标出
-        return { c, tier };
-      });
-      scored.sort(
-        (a, b) =>
-          a.tier - b.tier ||
-          b.c.bytes - a.c.bytes ||
-          (a.c.drillKey < b.c.drillKey ? -1 : a.c.drillKey > b.c.drillKey ? 1 : 0),
-      );
-      chosen = scored.slice(0, maxLabels).map((x) => x.c);
-      chosen.sort((a, b) => a.segIndex - b.segIndex);
-    }
-
-    // 外桶真实保护上下文标识（仅当 s>=0.9 且尚有空余标签槽位时添加，不跨桶领飞、不可点选入本桶）
-    if (chosen.length < maxLabels && effS >= 0.9 && publishMarkers?.protectedSegments?.length) {
-      const outerProt = publishMarkers.protectedSegments.find((ps) => ps.bucketId !== drill.bucket);
-      if (outerProt) {
-        const outerBm = REAL_BUCKETS.find((b) => b.id === outerProt.bucketId);
-        const outerLabel = outerProt.bucketId === 'data' ? '个人数据保护' : `${outerBm?.label || outerProt.bucketId}已保护`;
-        chosen.push({
-          drillKey: `drill:outer-protect:${outerProt.bucketId}`,
-          objectId: null,
-          groupId: null,
-          memberIds: [],
-          segKind: 'outerProtected',
-          segIndex: 999,
-          fullName: outerLabel,
-          bytes: outerProt.protectedBytes,
-          origBytes: outerProt.protectedBytes,
-          isOwnShare: false,
-          verdict: 'protected',
-          verdictPhrase: `${outerProt.protectedCount} 项已保护`,
-          palette: VERDICT_PALETTE.protected,
-          midAng: outerProt.midAng,
-          rEdgeBase: RING.ghostOut + 7,
-          interactive: false,
-          isOuterContext: true,
-          focused: false,
-        });
-      }
-    }
+    const chosen = chosenCandidates;
 
     // 4c) 几何布局：按中角分右列 / 左列 / 底部槽，基准锚点对齐 Demo 相对坐标（误差 ≤ 4px），严格避障与 ≥32×32 CSS px
     const rowH = Math.max(32, minHitLogical);
@@ -944,33 +1240,38 @@ export function computeDrillOverlay({
 
     const tFirstLabel = expandStart + DRILL_LABEL_FIRST_OFFSET_SEC; // 0.12 + 0.36 = 0.48s
 
+    const sepText = ' · ';
+    const sepW = mText(sepText, 11.5, 500);
     const measureAndBuildText = (item, maxW) => {
       const gbStr = item.bytes > 0 ? formatBytesShort(item.bytes) : '';
-      const suffixParts = [];
-      if (gbStr) suffixParts.push(gbStr);
-      if (item.isOwnShare) suffixParts.push('自身占比');
-      if (item.verdictPhrase && !item.isOuterContext) suffixParts.push(item.verdictPhrase);
+      const ownTag = item.ownTagText || '';
+      const phrase = item.isOuterContext ? '' : item.verdictPhrase;
       const gbW = gbStr ? mText(gbStr, 12, 700) : 0;
-      const ownW = item.isOwnShare ? mText('自身占比', 10.5, 600) : 0;
-      const phraseW = item.verdictPhrase && !item.isOuterContext ? mText(item.verdictPhrase, 11, 600) : 0;
-      const dotLead = 15; // 左侧圆点 + 间距
+      const ownW = ownTag ? mText(ownTag, 10.5, 600) : 0;
+      const phraseW = phrase ? mText(phrase, 11, 600) : 0;
+      const dotLead = item.verdictSwatch ? DRILL_VERDICT_SWATCH_W + 10 : 15;
       const padH = 16; // 左右内边距
       const fixedW =
         dotLead +
         padH +
-        (gbW > 0 ? 7 + gbW : 0) +
-        (ownW > 0 ? 6 + ownW : 0) +
-        (phraseW > 0 ? 7 + phraseW : 0);
+        (gbW > 0 ? sepW + gbW : 0) +
+        (ownW > 0 ? sepW + ownW : 0) +
+        (phraseW > 0 ? sepW + phraseW : 0);
       const availNameW = Math.max(36, maxW - fixedW);
       const nameFit = truncateText(item.fullName, availNameW, mText, 13, 700);
       const nameW = mText(nameFit.text, 13, 700);
       const totalW = Math.min(maxW, Math.max(minHitW, Math.ceil(fixedW + nameW)));
+      const labelText = [nameFit.text, gbStr, ownTag, phrase].filter(Boolean).join(' · ');
+      const fullLabelText = [item.fullName, gbStr, ownTag, phrase].filter(Boolean).join(' · ');
       return {
         displayName: nameFit.text,
         truncated: nameFit.truncated,
         gbStr,
-        ownTag: item.isOwnShare ? '自身占比' : '',
-        phrase: item.isOuterContext ? '' : item.verdictPhrase,
+        ownTag,
+        phrase,
+        labelText,
+        fullLabelText,
+        sepW,
         nameW,
         gbW,
         ownW,
@@ -1113,13 +1414,18 @@ export function computeDrillOverlay({
         gbStr: finalMeasured.gbStr,
         ownTag: finalMeasured.ownTag,
         phrase: finalMeasured.phrase,
+        labelText: finalMeasured.labelText,
+        fullLabelText: finalMeasured.fullLabelText,
+        sepW: finalMeasured.sepW,
         nameW: finalMeasured.nameW,
         gbW: finalMeasured.gbW,
         ownW: finalMeasured.ownW,
         phraseW: finalMeasured.phraseW,
         verdict: item.verdict,
+        verdictSwatch: item.verdictSwatch,
         palette: item.palette,
         midAng: item.midAng,
+        rawSpanDeg: item.rawSpanDeg,
         rEdgeBase: item.rEdgeBase,
         p0: [p0x, p0y],
         align: finalAlign,
@@ -1127,8 +1433,11 @@ export function computeDrillOverlay({
         anchorY: placed.anchorY,
         hitRect: { x: placed.x, y: placed.y, w: placed.w, h: placed.h },
         interactive: item.interactive,
+        isMicro: item.isMicro,
         isOuterContext: item.isOuterContext,
         focused: item.focused,
+        inGroupIndex: item.inGroupIndex,
+        inGroupTotal: item.inGroupTotal,
         expanded: Boolean(drill.expandedLabelKey && drill.expandedLabelKey === item.drillKey && finalMeasured.truncated),
         startAtSec: startAt,
         alpha: labelAlpha,
@@ -1234,14 +1543,18 @@ export function computeDrillOverlay({
     phase: drill.phase,
     projectionStatus: proj?.status || null,
     viewScale,
+    labelBudget,
     safeBounds: { left: safeLeft, top: safeTop, right: safeRight, bottom: safeBottom },
     bladeRect,
     barRect,
     ringAvoidR,
     title,
     legend,
+    residualTexture,
     brackets,
+    microMarkers,
     labels,
+    overflowLabels: overflowItems,
     expandedCard,
     expandedCloseRect,
   };
@@ -1316,7 +1629,29 @@ export function paintPublishMarkers(ctx, S) {
   }
 }
 
-/** 绘制展开态等级描边、外圈引线标签、长名展开卡与右下动态图例。 */
+function paintResidualSwatch(ctx, x, y, w, h) {
+  ctx.save();
+  fillRR(ctx, x, y, w, h, 3, DRILL_RESIDUAL_HATCH.base);
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, w, h, 3);
+  else ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.translate(x + w / 2, y + h / 2);
+  ctx.rotate(DRILL_RESIDUAL_HATCH.angleDeg * D2R);
+  ctx.beginPath();
+  const span = Math.max(w, h) * 1.6;
+  for (let sx = -span; sx <= span; sx += 3.6) {
+    ctx.moveTo(sx, -span);
+    ctx.lineTo(sx, span);
+  }
+  ctx.strokeStyle = DRILL_RESIDUAL_HATCH.swatchStripe;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.restore();
+  strokeRR(ctx, x + 0.25, y + 0.25, w - 0.5, h - 0.5, 3, DRILL_RESIDUAL_HATCH.border, 0.8);
+}
+
+/** 绘制展开态余量底纹、等级描边、微项固定像素标点、外圈引线标签、长名展开卡与右下三段图例。 */
 export function paintDrillOverlay(ctx, L, S) {
   const ov = S?.drillOverlay;
   if (!ov || !S?.poseC || !S?.specC?.arcs) return;
@@ -1325,6 +1660,54 @@ export function paintDrillOverlay(ctx, L, S) {
   const P = makeProjector(S.poseC);
   const accent = S.accent || '#f25408';
   const hoverSectors = S.hoverFx?.sectors || {};
+  const mText = (L && L.measureText) || ((str, sz = 11) => String(str || '').length * sz * 0.72);
+
+  // 0) 余量段细纹底纹（单段中性暗底 + 45° 细纹；严格裁切到余量扇区并避让拨片楔形，满覆盖 R=0 时不绘制）
+  const rt = ov.residualTexture;
+  if (rt && rt.alpha > 0.003) {
+    const resArc = S.specC.arcs.find((a) => a.drillSegment && a.segKind === 'residual');
+    if (resArc && resArc.a1 - resArc.a0 > 0.05) {
+      ctx.save();
+      sectorPath(ctx, P, resArc.a0, resArc.a1, resArc.r0, resArc.r1, 0, Math.min(resArc.rc || 0, 1.5));
+      ctx.clip();
+      const bl = S.specC.blade;
+      if (bl && (bl.alpha ?? 1) > 0.003) {
+        const bHalf = (bl.half || 15.5) + 0.5;
+        const bAng = bl.ang;
+        const bLean = bl.lean ?? 0;
+        const bZ = bl.z ?? 6;
+        const bn = Math.max(3, Math.ceil((bHalf * 2) / 1.5));
+        ctx.beginPath();
+        ctx.rect(-4000, -4000, 8000, 8000);
+        const pm = P((bl.rIn - 2) * Math.cos(bAng * D2R), (bl.rIn - 2) * Math.sin(bAng * D2R), bZ);
+        ctx.moveTo(pm[0], pm[1]);
+        for (let i = 0; i <= bn; i++) {
+          const ang = (bAng + bLean - bHalf + (bHalf * 2 * i) / bn) * D2R;
+          const pt = P((bl.rOut + 2) * Math.cos(ang), (bl.rOut + 2) * Math.sin(ang), bZ);
+          ctx.lineTo(pt[0], pt[1]);
+        }
+        ctx.closePath();
+        ctx.clip('evenodd');
+      }
+      const cx = S.poseC.cx;
+      const cy = S.poseC.cy;
+      const sc = S.poseC.s || 1;
+      const rad = (resArc.r1 + 8) * sc;
+      const step = DRILL_RESIDUAL_HATCH.spacingPx * sc;
+      ctx.globalAlpha *= clamp01(rt.alpha * det);
+      ctx.translate(cx, cy);
+      ctx.rotate(DRILL_RESIDUAL_HATCH.angleDeg * D2R);
+      ctx.beginPath();
+      for (let hx = -rad * 1.5; hx <= rad * 1.5; hx += step) {
+        ctx.moveTo(hx, -rad * 1.5);
+        ctx.lineTo(hx, rad * 1.5);
+      }
+      ctx.strokeStyle = DRILL_RESIDUAL_HATCH.stripe;
+      ctx.lineWidth = DRILL_RESIDUAL_HATCH.lineWidthPx * sc;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
 
   // 1) 展开段外沿等级描边（按 drillKey 查找活弧，自动跟随 hover 外浮）
   for (const br of ov.brackets || []) {
@@ -1339,6 +1722,54 @@ export function paintDrillOverlay(ctx, L, S) {
       dash: br.dash,
       glow,
     });
+  }
+
+  // 1.5) 微项固定像素标点（原中角指示，不扩角、不参与字节/面积统计、不抢邻段命中）
+  for (const mk of ov.microMarkers || []) {
+    if (mk.alpha <= 0.003) continue;
+    const arc = S.specC.arcs.find((a) => a.drillSegment && a.drillKey === mk.drillKey);
+    if (!arc) continue;
+    const hp = hoverSectors[mk.drillKey]?.p || 0;
+    const fe = arc.focusExpand || 0;
+    const emph = clamp01(Math.max(fe, hp));
+    const rad = mk.midAng * D2R;
+    const pIn = P((arc.r0 + 2) * Math.cos(rad), (arc.r0 + 2) * Math.sin(rad), 0);
+    const pOut = P((arc.r1 + 5.5) * Math.cos(rad), (arc.r1 + 5.5) * Math.sin(rad), 0);
+    const pPin = P((arc.r1 + 6) * Math.cos(rad), (arc.r1 + 6) * Math.sin(rad), 0);
+    const sc = P.scale || 1;
+    ctx.save();
+    ctx.globalAlpha *= clamp01(mk.alpha * det);
+    // 细径向定位刻度（白描边托底 + 等级色）
+    ctx.beginPath();
+    ctx.moveTo(pIn[0], pIn[1]);
+    ctx.lineTo(pOut[0], pOut[1]);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,254,249,0.88)';
+    ctx.lineWidth = (3.4 + 0.6 * emph) * sc;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(pIn[0], pIn[1]);
+    ctx.lineTo(pOut[0], pOut[1]);
+    ctx.strokeStyle = mk.color;
+    ctx.lineWidth = (2.0 + 0.5 * emph) * sc;
+    if (mk.dash) ctx.setLineDash([4 * sc, 3 * sc]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 外缘固定像素标点（白环 + 等级芯，核对态虚线样式与 Demo 一致）
+    const outerR = (mk.pinRadiusPx + 1.0 + 0.8 * emph) * sc;
+    const innerR = (mk.pinRadiusPx - 1.1 + 0.5 * emph) * sc;
+    if (emph > 0.05) setShadow(ctx, rgba(mk.color, 0.55 * emph), 10 * sc, 0);
+    circle(ctx, pPin[0], pPin[1], outerR, '#fffdf9');
+    clearShadow(ctx);
+    if (mk.dash) {
+      circle(ctx, pPin[0], pPin[1], innerR, VERDICT_PALETTE.review.bg);
+      ring(ctx, pPin[0], pPin[1], innerR, mk.color, 1.8 * sc);
+    } else {
+      circle(ctx, pPin[0], pPin[1], innerR, mk.color);
+    }
+    ctx.restore();
   }
 
   // 2) 外圈引线 + 标签（非展开态覆盖层下的全部可见标签）
@@ -1402,10 +1833,24 @@ export function paintDrillOverlay(ctx, L, S) {
       );
     }
 
-    // 内部排版：等级圆点 + 项目/组名 + 容量 + [自身占比] + [等级短语]
+    // 内部排版：等级样例（微项用金色虚线等 Demo 描边样例，其余用色点） + 项目/组名 · 份额 · [本项份额/自身占比] · [等级短语]
     let curX = r.x + 11;
-    circle(ctx, curX, yMid, 3.6, lb.palette.rim);
-    curX += 10;
+    if (lb.verdictSwatch) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(curX - 2, yMid);
+      ctx.lineTo(curX - 2 + DRILL_VERDICT_SWATCH_W, yMid);
+      ctx.strokeStyle = lb.verdictSwatch.color;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      if (lb.verdictSwatch.dash) ctx.setLineDash([4.5, 3.5]);
+      ctx.stroke();
+      ctx.restore();
+      curX += DRILL_VERDICT_SWATCH_W + 6;
+    } else {
+      circle(ctx, curX, yMid, 3.6, lb.palette.rim);
+      curX += 10;
+    }
     text(ctx, lb.displayName, curX, yMid, {
       size: 13,
       weight: 700,
@@ -1413,8 +1858,18 @@ export function paintDrillOverlay(ctx, L, S) {
       baseline: 'middle',
     });
     curX += lb.nameW;
+    const sepW = lb.sepW || 10;
+    const drawSep = () => {
+      text(ctx, ' · ', curX, yMid, {
+        size: 11.5,
+        weight: 500,
+        color: INK3,
+        baseline: 'middle',
+      });
+      curX += sepW;
+    };
     if (lb.gbStr) {
-      curX += 7;
+      drawSep();
       text(ctx, lb.gbStr, curX, yMid, {
         size: 12,
         weight: 700,
@@ -1424,7 +1879,7 @@ export function paintDrillOverlay(ctx, L, S) {
       curX += lb.gbW;
     }
     if (lb.ownTag) {
-      curX += 6;
+      drawSep();
       text(ctx, lb.ownTag, curX, yMid, {
         size: 10.5,
         weight: 600,
@@ -1434,7 +1889,7 @@ export function paintDrillOverlay(ctx, L, S) {
       curX += lb.ownW;
     }
     if (lb.phrase) {
-      curX += 7;
+      drawSep();
       text(ctx, lb.phrase, curX, yMid, {
         size: 11,
         weight: 600,
@@ -1518,7 +1973,8 @@ export function paintDrillOverlay(ctx, L, S) {
       fillRR(ctx, r.x, r.y, r.w, r.h, r.h / 2, SURFACE);
       clearShadow(ctx);
       strokeRR(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, r.h / 2, HAIR, 1);
-      text(ctx, lg.pillText, r.x + lg.padX, r.y + r.h / 2, {
+      const pillFit = truncateText(lg.pillText, Math.max(40, r.w - lg.padX - 24), mText, 12, 600);
+      text(ctx, pillFit.text, r.x + lg.padX, r.y + r.h / 2, {
         size: 12,
         weight: 600,
         color: INK2,
@@ -1539,8 +1995,10 @@ export function paintDrillOverlay(ctx, L, S) {
 
       const x0 = r.x + lg.padX;
       const x1 = r.x + r.w - lg.padX;
+      const innerW = Math.max(80, x1 - x0);
       const headCy = r.y + lg.padY + lg.headRowH / 2;
-      text(ctx, lg.headerText, x0, headCy, { size: 11.5, weight: 700, color: INK2, baseline: 'middle' });
+      const headFit = truncateText(lg.expandedBucketText, Math.max(60, tr.x - x0 - 8), mText, 11.5, 700);
+      text(ctx, headFit.text, x0, headCy, { size: 11.5, weight: 700, color: INK, baseline: 'middle' });
 
       // 折叠按钮
       fillRR(ctx, tr.x, tr.y, tr.w, tr.h, Math.min(10, tr.h / 2), 'rgba(24,24,23,0.06)');
@@ -1552,8 +2010,32 @@ export function paintDrillOverlay(ctx, L, S) {
         baseline: 'middle',
       });
 
-      let y = r.y + lg.padY + lg.headRowH + 8;
-      text(ctx, lg.expandedBucketText, x0, y, { size: 11, weight: 600, color: INK3, baseline: 'middle' });
+      // 第一段：本类已映射 W（pct）
+      let y = r.y + lg.padY + lg.headRowH + 9;
+      fillRR(ctx, x0, y - 4, 8, 8, 2.2, '#262523');
+      const mappedFit = truncateText(lg.mappedText, innerW - 14, mText, 11, 600);
+      text(ctx, mappedFit.text, x0 + 13, y, { size: 11, weight: 600, color: INK2, baseline: 'middle' });
+      y += 18;
+
+      // 第二段（仅当存在余量 R > 0）：本类其余 R/pct · 未归入建议卡（同底纹纹样小样）
+      if (lg.hasResidual && lg.residualText) {
+        paintResidualSwatch(ctx, x0 - 1, y - 5, 10, 10);
+        const resFit = truncateText(lg.residualText, innerW - 16, mText, 10.5, 600);
+        text(ctx, resFit.text, x0 + 13, y, { size: 10.5, weight: 600, color: INK2, baseline: 'middle' });
+        y += 18;
+      }
+
+      // 分隔线 + 第三段：其他分类合计
+      ctx.beginPath();
+      ctx.moveTo(x0, y - 5);
+      ctx.lineTo(x1, y - 5);
+      ctx.strokeStyle = 'rgba(24,24,23,0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      y += 4;
+      const otherHeadFit = truncateText(lg.otherHeaderText || lg.headerText, innerW, mText, 11, 700);
+      text(ctx, otherHeadFit.text, x0, y, { size: 11, weight: 700, color: INK2, baseline: 'middle' });
       y += 16;
 
       for (const row of lg.otherBuckets) {
@@ -1571,10 +2053,26 @@ export function paintDrillOverlay(ctx, L, S) {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      y += 5;
+      y += 4;
       text(ctx, lg.globalLine1, x0, y, { size: 11, weight: 600, color: INK2, baseline: 'middle' });
-      y += 16;
+      y += 15;
       text(ctx, lg.globalLine2, x0, y, { size: 11, weight: 600, color: INK3, baseline: 'middle' });
+
+      // 超预算外圈标签收进图例/列表可达入口
+      if (lg.overflowCount > 0 && lg.overflowActionRect) {
+        const or = lg.overflowActionRect;
+        const ovRadius = Math.min(10, or.h / 2);
+        fillRR(ctx, or.x, or.y, or.w, or.h, ovRadius, 'rgba(242,84,8,0.08)');
+        strokeRR(ctx, or.x + 0.5, or.y + 0.5, or.w - 1, or.h - 1, ovRadius, 'rgba(242,84,8,0.22)', 1);
+        const ovFit = truncateText(lg.overflowText, or.w - 14, mText, 11, 600);
+        text(ctx, ovFit.text, or.x + or.w / 2, or.y + or.h / 2, {
+          size: 11,
+          weight: 600,
+          color: VERDICT_PALETTE.suggested.color,
+          align: 'center',
+          baseline: 'middle',
+        });
+      }
     }
     ctx.restore();
   }

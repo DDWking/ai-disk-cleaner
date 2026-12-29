@@ -38,7 +38,7 @@
       "appR0": 132.6875,
       "appR1": 210.0625,
       "centerB": "723",
-      "centerC": "5 项 · 默认 0 项预选",
+      "centerC": "5 项待定 · 默认 0 项预选",
       "maxEdgeErrPx": 0,
       "maxAngleErrDeg": 0
     },
@@ -52,7 +52,7 @@
       "appR0": 179.5,
       "appR1": 224.5,
       "centerB": "454",
-      "centerC": "5 项 · 默认 0 项预选",
+      "centerC": "5 项待定 · 默认 0 项预选",
       "maxEdgeErrPx": 0,
       "maxAngleErrDeg": 0
     },
@@ -66,7 +66,7 @@
       "appR0": 226.3125,
       "appR1": 238.9375,
       "centerB": "184",
-      "centerC": "5 项 · 默认 0 项预选",
+      "centerC": "5 项待定 · 默认 0 项预选",
       "maxEdgeErrPx": 0,
       "maxAngleErrDeg": 0
     },
@@ -80,7 +80,7 @@
       "appR0": 233,
       "appR1": 241,
       "centerB": "145",
-      "centerC": "5 项 · 默认 0 项预选",
+      "centerC": "5 项待定 · 默认 0 项预选",
       "maxEdgeErrPx": 0,
       "maxAngleErrDeg": 0
     },
@@ -94,7 +94,7 @@
       "appR0": 233,
       "appR1": 241,
       "centerB": "145",
-      "centerC": "5 项 · 默认 0 项预选",
+      "centerC": "5 项待定 · 默认 0 项预选",
       "maxEdgeErrPx": 0,
       "maxAngleErrDeg": 0
     }
@@ -271,6 +271,8 @@
       "expandStartAt": 0.12,
       "popDrill": 7.291667,
       "projectionStatus": "ok",
+      "attributionStatus": "trusted",
+      "attributionReason": null,
       "bucketBytes": 155692564480,
       "weightSum": 155692564480,
       "residualBytes": 0,
@@ -324,6 +326,8 @@
       "expandStartAt": 0.12,
       "popDrill": 7.291667,
       "projectionStatus": "ok",
+      "attributionStatus": "trusted",
+      "attributionReason": null,
       "bucketBytes": 155692564480,
       "weightSum": 155692564480,
       "residualBytes": 0,

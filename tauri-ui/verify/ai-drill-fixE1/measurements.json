@@ -1,0 +1,107 @@
+{
+  "ok": true,
+  "checks": [
+    "E1-1-pure-gate-matrix",
+    "E1-2-legacy-raw-lt-T-overview-and-list",
+    "E1-3-cross-40-page-invalid-blocks-all",
+    "E1-4-zero-share-fallback",
+    "E1-5-bucket-switch-roundtrip-consistency",
+    "E1-6-trusted-parent-child-overlap-W-plus-R-eq-T"
+  ],
+  "samples": {
+    "E1-1-pure-gate-matrix": {
+      "legacyRaw": [
+        "unattributed",
+        "missing_share",
+        0
+      ],
+      "legacyShareOnly": [
+        "unattributed",
+        "missing_share",
+        0
+      ],
+      "explicitUnattr": [
+        "unattributed",
+        "invalid_share",
+        0
+      ],
+      "zeroShare": [
+        "unattributed",
+        "zero_share",
+        0
+      ],
+      "overflow": [
+        "unattributed",
+        "overflow",
+        0
+      ],
+      "noCards": [
+        "empty",
+        "no_cards",
+        0
+      ],
+      "trusted": [
+        "ok",
+        30,
+        70
+      ],
+      "postBatchBlocked": [
+        "unattributed",
+        0,
+        "unattributed",
+        0
+      ]
+    },
+    "E1-2-legacy-raw-lt-T-overview-and-list": {
+      "reason": "missing_share",
+      "segs": 0,
+      "overviewArcs": 5,
+      "ovLabelC": 1,
+      "listOpened": true
+    },
+    "E1-3-cross-40-page-invalid-blocks-all": {
+      "pagesLoaded": 2,
+      "reason": "invalid_share",
+      "segs": 0
+    },
+    "E1-4-zero-share-fallback": {
+      "reason": "zero_share",
+      "segs": 0,
+      "barText": "缓存与残留 · 份额全为 0，暂不能拆占比"
+    },
+    "E1-5-bucket-switch-roundtrip-consistency": {
+      "cacheReenterReason": "zero_share",
+      "cacheReenterSegs": 0,
+      "appReenterStatus": "trusted",
+      "reenterExtraIpc": 0
+    },
+    "E1-6-trusted-parent-child-overlap-W-plus-R-eq-T": {
+      "T": 100000000,
+      "W": 80000000,
+      "R": 20000000,
+      "renderedSum": 100000000,
+      "segmentKinds": [
+        [
+          "item",
+          "ov_parent",
+          20000000
+        ],
+        [
+          "item",
+          "ov_child1",
+          45000000
+        ],
+        [
+          "item",
+          "ov_child2",
+          15000000
+        ],
+        [
+          "residual",
+          "residual",
+          20000000
+        ]
+      ]
+    }
+  }
+}

@@ -523,6 +523,32 @@ fn deeper_card_is_charged_only_for_new_evidence_and_deep_cache_is_revalidated() 
     assert_eq!(item["evidenceRefs"], json!(["types"]));
 }
 #[test]
+fn detail_cards_require_committed_scan_and_exact_relative_path() {
+    let f = Fixture::new(2);
+    let scan = f.manager.active_snapshot().unwrap();
+    let relative = Path::new("松塔000");
+    let path = scan.root.join(relative);
+    let identity = stamp(&path).unwrap();
+    let modified = fs::symlink_metadata(&path).unwrap().modified().unwrap();
+    let lookup = |s, g, p: &Path| scan.detail_cards.read().unwrap().find(s, g, p, identity, modified);
+    let (s, g) = (scan.scan_id, scan.generation);
+    assert!(lookup(s, g, relative).is_none());
+    let mut job = f.launch(Mode::New, complete());
+    job.until(Phase::Published);
+    let matched = lookup(s, g, relative).unwrap();
+    assert_eq!(matched.publication_id, job.id);
+    let page = f.page(&job.id).unwrap();
+    let item = page["items"].as_array().unwrap().iter().find(|v| v["displayName"] == "松塔000").unwrap();
+    assert_eq!(matched.object_id, item["objectId"]);
+    assert_eq!(json!(matched)["verdict"], item["verdict"]);
+    assert!(lookup(s+1, g, relative).is_none());
+    assert!(lookup(s, g+1, relative).is_none());
+    assert!(lookup(s, g, &Path::new("other").join(relative)).is_none());
+    assert!(lookup(s, g, &relative.join(relative)).is_none());
+    assert!(lookup(s, g, &relative.join("child")).is_none());
+}
+
+#[test]
 fn paged_results_reject_cross_bucket_and_cross_version_cursors() {
     let f = Fixture::new(41);
     let mut j = f.launch(Mode::New, complete());
@@ -899,9 +925,65 @@ fn abandon_failed_marks_network_failures_and_unstarted_items_as_insufficient() {
 }
 
 mod share_projection {
+    use super::super::published::{AttributionReason, AttributionStatus};
     use super::super::wire::{Abstention, Level};
     use super::*;
     use dashao_huo::model::Advice;
+
+    fn decision_status(id: u32, advice: Level) -> Status {
+        Status::Done {
+            cached: false,
+            answer: Answer::Decision {
+                id,
+                purpose: "测试用途".into(),
+                advice,
+                reason: "测试依据".into(),
+                impact: "测试影响".into(),
+                evidence_refs: vec!["name".into()],
+                kind: None,
+            },
+        }
+    }
+
+    fn insufficient_status(id: u32) -> Status {
+        Status::Done {
+            cached: false,
+            answer: Answer::Insufficient {
+                id,
+                status: Abstention::Insufficient,
+            },
+        }
+    }
+
+    fn assert_unattributed_contract(
+        rec_val: &Value,
+        page_val: &Value,
+        bucket_id: &str,
+        expected_reason: &str,
+    ) {
+        let ov = &rec_val["bucketOverview"][bucket_id];
+        assert_eq!(ov["attributionStatus"], "unattributed");
+        assert_eq!(ov["attributionReason"], expected_reason);
+        assert!(ov.get("shareSumBytes").is_none());
+        assert!(ov.get("residualBytes").is_none());
+        assert_eq!(ov["protectedBytes"], 0);
+        if let Some(dots) = ov.get("dots").and_then(|v| v.as_array()) {
+            assert!(dots.iter().all(|d| d["shareBytes"] == 0));
+        }
+
+        assert_eq!(page_val["attributionStatus"], "unattributed");
+        assert_eq!(page_val["attributionReason"], expected_reason);
+        assert!(page_val.get("shareSumBytes").is_none());
+        assert!(page_val.get("residualBytes").is_none());
+        for row in page_val["items"].as_array().unwrap() {
+            assert!(
+                row.get("shareBytes").is_none(),
+                "unattributed SuggestionView must omit shareBytes: {row}"
+            );
+            assert_eq!(row["attributionStatus"], "unattributed");
+            assert_eq!(row["attributionReason"], expected_reason);
+        }
+    }
 
     #[test]
     fn share_bytes_deducts_nearest_card_descendants_respects_path_components_and_bounds_by_bucket_total() {
@@ -939,31 +1021,10 @@ mod share_projection {
             v.p.items[i].entry.size = size;
             v.p.items[i].entry.advice = Advice::Suggested;
             v.p.items[i].bucket = bucket;
-            match verdict {
-                Some(advice) => {
-                    v.d.rows[i].status = Status::Done {
-                        cached: false,
-                        answer: Answer::Decision {
-                            id: i as u32 + 1,
-                            purpose: "测试用途".into(),
-                            advice,
-                            reason: "测试依据".into(),
-                            impact: "测试影响".into(),
-                            evidence_refs: vec!["name".into()],
-                            kind: None,
-                        },
-                    };
-                }
-                None => {
-                    v.d.rows[i].status = Status::Done {
-                        cached: false,
-                        answer: Answer::Insufficient {
-                            id: i as u32 + 1,
-                            status: Abstention::Insufficient,
-                        },
-                    };
-                }
-            }
+            v.d.rows[i].status = match verdict {
+                Some(advice) => decision_status(i as u32 + 1, advice),
+                None => insufficient_status(i as u32 + 1),
+            };
         }
 
         // Raw bytes sum of the 5 card rows = 100 + 40 + 25 + 30 + 10 = 205 > 130 (true outermost total)!
@@ -987,24 +1048,24 @@ mod share_projection {
                 Some(Level::Review),
             ]
         );
-        let shares = published::share_bytes(&v.d, &v.p, &verdicts);
+        let proj = published::project_attribution(&v.d, &v.p, &verdicts);
         assert_eq!(
-            shares,
+            proj.item_shares,
             vec![Some(35), None, Some(40), Some(25), Some(20), Some(10)]
         );
-        let sum_shares: u64 = shares.iter().flatten().sum();
-        let bucket_total: u64 = v
-            .p
-            .snapshot
-            .direct
-            .values()
-            .filter(|e| bucket_from_entry(e) == bucket)
-            .map(|e| e.size)
-            .sum();
-        assert_eq!(sum_shares, 130);
-        assert!(sum_shares <= bucket_total);
+        let b_attr = proj.buckets[bucket.index()];
+        assert_eq!(b_attr.status, AttributionStatus::Trusted);
+        assert_eq!(b_attr.reason, None);
+        let bucket_total = v.p.snapshot.bucket_totals[bucket.index()];
+        assert_eq!(b_attr.bucket_bytes, bucket_total);
+        assert_eq!(b_attr.share_sum_bytes, Some(130));
+        assert_eq!(b_attr.residual_bytes, Some(bucket_total - 130));
+        assert_eq!(
+            b_attr.share_sum_bytes.unwrap() + b_attr.residual_bytes.unwrap(),
+            b_attr.bucket_bytes
+        );
 
-        // Receipt bucket_overview carries per-bucket counts, protectedBytes, bounded dots, and zero names/paths.
+        // Receipt bucket_overview carries per-bucket counts, attributionStatus, W/R=T, protectedBytes, bounded dots, and zero names/paths.
         let rec = published::receipt(&v.d, &v.p, 1_798_340_390);
         let rec_json = serde_json::to_string(&rec).unwrap();
         assert!(
@@ -1012,12 +1073,18 @@ mod share_projection {
                 && !rec_json.contains("Leaf")
                 && !rec_json.contains("MockCredential")
         );
-        let ov = &json!(rec)["bucketOverview"][bucket.id()];
+        let rec_val = json!(rec);
+        let ov = &rec_val["bucketOverview"][bucket.id()];
         assert_eq!(ov["suggested"], 2);
         assert_eq!(ov["review"], 2);
         assert_eq!(ov["protected"], 1);
         assert_eq!(ov["insufficient"], 1);
         assert_eq!(ov["protectedBytes"], 35);
+        assert_eq!(ov["attributionStatus"], "trusted");
+        assert!(ov.get("attributionReason").is_none());
+        assert_eq!(ov["bucketBytes"], bucket_total);
+        assert_eq!(ov["shareSumBytes"], 130);
+        assert_eq!(ov["residualBytes"], bucket_total - 130);
         let dots = ov["dots"].as_array().unwrap();
         assert_eq!(dots.len(), 4);
         assert_eq!(dots[0]["verdict"], "review");
@@ -1029,10 +1096,32 @@ mod share_projection {
         assert_eq!(dots[3]["verdict"], "review");
         assert_eq!(dots[3]["shareBytes"], 10);
 
-        // Inconsistent child > parent triggers safe None fallback for that bucket.
+        // Inconsistent child > parent (even when raw sum 100+40+90+30+10 = 270 << bucket_total!)
+        // MUST degrade entire bucket to unattributed(invalid_share) with shareBytes omitted.
         v.p.items[3].entry.size = 90; // 40 + 90 = 130 > parent 100
-        let bad_shares = published::share_bytes(&v.d, &v.p, &verdicts);
-        assert_eq!(bad_shares, vec![None, None, None, None, None, None]);
+        let bad_proj = published::project_attribution(&v.d, &v.p, &verdicts);
+        assert_eq!(bad_proj.item_shares, vec![None, None, None, None, None, None]);
+        assert_eq!(
+            bad_proj.buckets[bucket.index()].status,
+            AttributionStatus::Unattributed
+        );
+        assert_eq!(
+            bad_proj.buckets[bucket.index()].reason,
+            Some(AttributionReason::InvalidShare)
+        );
+        assert_eq!(bad_proj.buckets[bucket.index()].share_sum_bytes, None);
+        assert_eq!(bad_proj.buckets[bucket.index()].residual_bytes, None);
+        let bad_rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+        let ctx = Context::new(&v.p.snapshot, &v.cfg.api_key).unwrap();
+        let bad_page = json!(published::page_from_publication(
+            &v,
+            &ctx,
+            &job.id,
+            bucket.id(),
+            None
+        )
+        .unwrap());
+        assert_unattributed_contract(&bad_rec, &bad_page, bucket.id(), "invalid_share");
     }
 
     #[test]
@@ -1046,15 +1135,403 @@ mod share_projection {
         assert_eq!(rows.len(), 7);
         for row in rows {
             assert_eq!(row["shareBytes"], row["bytes"]);
+            assert_eq!(row["attributionStatus"], "trusted");
+            assert!(row.get("attributionReason").is_none());
         }
         let rec_val = json!(receipt);
         let ov_map = rec_val["bucketOverview"].as_object().unwrap();
         assert!(!ov_map.is_empty());
         for (_, ov) in ov_map {
+            assert_eq!(ov["attributionStatus"], "trusted");
+            assert!(ov.get("attributionReason").is_none());
+            assert_eq!(
+                ov["shareSumBytes"].as_u64().unwrap() + ov["residualBytes"].as_u64().unwrap(),
+                ov["bucketBytes"].as_u64().unwrap()
+            );
             let dots = ov["dots"].as_array().unwrap();
             assert!(dots.len() <= 5, "per-bucket overview dots must stay <= 5");
             let total_dot_count: u64 = dots.iter().map(|d| d["count"].as_u64().unwrap()).sum();
             assert_eq!(total_dot_count, 7);
         }
+    }
+
+    #[test]
+    fn attribution_handles_deep_nesting_missing_ancestor_fallback_same_name_diff_id_and_direct_file_residual() {
+        let mut f = Fixture::new(6);
+        // Add a top-level file so real bucket total T > sum(direct_dirs) and verify exact W + R == T.
+        fs::File::create_new(f.root.join("loose.bin"))
+            .unwrap()
+            .set_len(5_000_000)
+            .unwrap();
+        f.rescan();
+        let mut job = f.launch(Mode::New, super::super::tests::complete());
+        job.until(Phase::Published);
+        let mut v =
+            published::load(&f.config, f.manager.active_snapshot().unwrap(), &job.id).unwrap();
+        let bucket = v.p.items[0].bucket;
+        let t = v.p.snapshot.bucket_totals[bucket.index()];
+        assert!(t >= 6 * 11 * 1024 * 1024 + 5_000_000);
+
+        // 1) 3-level deep nesting: Grand(200) -> Mid(120) -> Leaf(35) => shares 80, 85, 35 (sum = 200)
+        // 2) Ancestor-not-a-card fallback: Outer(500, Insufficient) -> ChildA(110), ChildB(90) => shares 110, 90 (neither deducted from each other)
+        // 3) Same displayName ("Logs") at different paths with different IDs:
+        //    ChildA = root\Outer\Logs (name="Logs", id=3), ChildB = root\OtherBranch\Logs (name="Logs", id=4)
+        //    => BOTH trusted, NO name-based ancestry guessing!
+        let specs = [
+            (f.root.join("Grand"), "Grand", 200u64, Some(Level::Suggested)),
+            (f.root.join("Grand").join("Mid"), "Mid", 120u64, Some(Level::Review)),
+            (
+                f.root.join("Grand").join("Mid").join("Leaf"),
+                "Leaf",
+                35u64,
+                Some(Level::Suggested),
+            ),
+            (f.root.join("Outer"), "Outer", 500u64, None),
+            (
+                f.root.join("Outer").join("Logs"),
+                "Logs",
+                110u64,
+                Some(Level::Suggested),
+            ),
+            (
+                f.root.join("OtherBranch").join("Logs"),
+                "Logs",
+                90u64,
+                Some(Level::Review),
+            ),
+        ];
+        for (i, (path, name, size, verdict)) in specs.into_iter().enumerate() {
+            v.d.rows[i].object_id = format!("obj-{i}");
+            v.d.rows[i].path = path.clone();
+            v.p.items[i].entry.path = path;
+            v.p.items[i].entry.name = name.into();
+            v.p.items[i].entry.size = size;
+            v.p.items[i].entry.advice = Advice::Suggested;
+            v.p.items[i].bucket = bucket;
+            v.d.rows[i].status = match verdict {
+                Some(advice) => decision_status(i as u32 + 1, advice),
+                None => insufficient_status(i as u32 + 1),
+            };
+        }
+
+        let verdicts = published::levels(&v.d, &v.p);
+        let proj = published::project_attribution(&v.d, &v.p, &verdicts);
+        assert_eq!(
+            proj.item_shares,
+            vec![Some(80), Some(85), Some(35), None, Some(110), Some(90)]
+        );
+        let attr = proj.buckets[bucket.index()];
+        assert_eq!(attr.status, AttributionStatus::Trusted);
+        assert_eq!(attr.reason, None);
+        assert_eq!(attr.share_sum_bytes, Some(400));
+        assert_eq!(attr.residual_bytes, Some(t - 400));
+        assert_eq!(
+            attr.share_sum_bytes.unwrap() + attr.residual_bytes.unwrap(),
+            attr.bucket_bytes
+        );
+
+        let ctx = Context::new(&v.p.snapshot, &v.cfg.api_key).unwrap();
+        let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+        assert_eq!(page["attributionStatus"], "trusted");
+        assert!(page.get("attributionReason").is_none());
+        assert_eq!(page["bucketBytes"], t);
+        assert_eq!(page["shareSumBytes"], 400);
+        assert_eq!(page["residualBytes"], t - 400);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5);
+        let mut positive_ids = std::collections::HashSet::new();
+        let mut sum = 0u64;
+        for row in items {
+            assert_eq!(row["attributionStatus"], "trusted");
+            assert!(row.get("attributionReason").is_none());
+            let w = row["shareBytes"].as_u64().unwrap();
+            if w > 0 {
+                assert!(positive_ids.insert(row["objectId"].as_str().unwrap().to_string()));
+            }
+            sum += w;
+        }
+        assert_eq!(positive_ids.len(), 5);
+        assert_eq!(sum, 400);
+        assert_eq!(sum + page["residualBytes"].as_u64().unwrap(), t);
+    }
+
+    #[test]
+    fn attribution_rejects_duplicate_id_same_path_conflict_overflow_zero_share_missing_share_and_no_cards() {
+        let f = Fixture::new(3);
+        let mut job = f.launch(Mode::New, super::super::tests::complete());
+        job.until(Phase::Published);
+        let base = published::load(&f.config, f.manager.active_snapshot().unwrap(), &job.id).unwrap();
+        let bucket = base.p.items[0].bucket;
+        let bucket_total = base.p.snapshot.bucket_totals[bucket.index()];
+        let ctx = Context::new(&base.p.snapshot, &base.cfg.api_key).unwrap();
+
+        let clone_pub = || published::Publication {
+            p: Prepared {
+                ticket: String::new(),
+                issued: base.p.issued,
+                snapshot: base.p.snapshot.clone(),
+                policy: base.p.policy,
+                config_digest: base.p.config_digest,
+                items: base
+                    .p
+                    .items
+                    .iter()
+                    .map(|c| Candidate {
+                        object_id: c.object_id,
+                        parent_id: c.parent_id,
+                        bucket: c.bucket,
+                        entry: c.entry.clone(),
+                        identity: c.identity,
+                        modified: c.modified,
+                        evidence_hash: c.evidence_hash,
+                        card: c.card.clone(),
+                        local_hint: c.local_hint,
+                    })
+                    .collect(),
+            },
+            d: base.d.clone(),
+            cfg: base.cfg.clone(),
+            latest: base.latest,
+        };
+
+        // 1) Duplicate object_id (even when raw sum << T) -> unattributed(invalid_share)
+        {
+            let mut v = clone_pub();
+            for i in 0..3 {
+                v.p.items[i].entry.size = 100;
+            }
+            v.d.rows[1].object_id = v.d.rows[0].object_id.clone();
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_unattributed_contract(&rec, &page, bucket.id(), "invalid_share");
+        }
+
+        // 2) Same path with different IDs (case-insensitive conflict on Windows, raw sum << T) -> unattributed(invalid_share)
+        {
+            let mut v = clone_pub();
+            let conflict_a = f.root.join("SameDir");
+            let conflict_b = f.root.join("samedir");
+            v.d.rows[0].object_id = "id-a".into();
+            v.d.rows[1].object_id = "id-b".into();
+            v.d.rows[0].path = conflict_a.clone();
+            v.p.items[0].entry.path = conflict_a;
+            v.p.items[0].entry.size = 50;
+            v.d.rows[1].path = conflict_b.clone();
+            v.p.items[1].entry.path = conflict_b;
+            v.p.items[1].entry.size = 60;
+            v.p.items[2].entry.size = 70;
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_unattributed_contract(&rec, &page, bucket.id(), "invalid_share");
+        }
+
+        // 3) W > T (overflow) -> unattributed(overflow)
+        {
+            let mut v = clone_pub();
+            v.p.items[0].entry.size = bucket_total + 1;
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_unattributed_contract(&rec, &page, bucket.id(), "overflow");
+        }
+
+        // 4) All-zero shares (cards exist, every share == 0) -> unattributed(zero_share)
+        {
+            let mut v = clone_pub();
+            for i in 0..3 {
+                v.p.items[i].entry.size = 0;
+            }
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_unattributed_contract(&rec, &page, bucket.id(), "zero_share");
+        }
+
+        // 5) Missing share (empty object_id or structural row/item length mismatch) -> unattributed(missing_share)
+        {
+            let mut v = clone_pub();
+            v.d.rows[0].object_id.clear();
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_unattributed_contract(&rec, &page, bucket.id(), "missing_share");
+
+            let verdicts = published::levels(&v.d, &v.p);
+            let truncated = published::project_attribution(&v.d, &v.p, &verdicts[..1]);
+            assert_eq!(truncated.buckets[bucket.index()].status, AttributionStatus::Unattributed);
+            assert_eq!(truncated.buckets[bucket.index()].reason, Some(AttributionReason::MissingShare));
+            assert!(truncated.item_shares.iter().all(Option::is_none));
+        }
+
+        // 6) No cards in bucket (all rows Insufficient -> 0 cards, AND non-candidate empty bucket with T > 0) -> unattributed(no_cards)
+        {
+            let mut v = clone_pub();
+            for i in 0..3 {
+                v.d.rows[i].status = insufficient_status(i as u32 + 1);
+            }
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_eq!(page["items"], json!([]));
+            assert_unattributed_contract(&rec, &page, bucket.id(), "no_cards");
+
+            // Query a completely empty bucket ("cache") that has 0 cards:
+            let empty_page = json!(published::page_from_publication(&v, &ctx, &job.id, "cache", None).unwrap());
+            assert_eq!(empty_page["items"], json!([]));
+            assert_eq!(empty_page["attributionStatus"], "unattributed");
+            assert_eq!(empty_page["attributionReason"], "no_cards");
+            assert!(empty_page.get("shareSumBytes").is_none());
+            assert!(empty_page.get("residualBytes").is_none());
+        }
+
+        // 7) Partial zero-share mixed with positive share (parent=100, child=100 -> parent share=0, child share=100) stays trusted with W+R=T
+        {
+            let mut v = clone_pub();
+            let p_parent = f.root.join("FullChildParent");
+            let p_child = p_parent.join("OnlyChild");
+            v.d.rows[0].path = p_parent.clone();
+            v.p.items[0].entry.path = p_parent;
+            v.p.items[0].entry.size = 100;
+            v.d.rows[1].path = p_child.clone();
+            v.p.items[1].entry.path = p_child;
+            v.p.items[1].entry.size = 100;
+            v.d.rows[2].status = insufficient_status(3);
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let page = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+            assert_eq!(rec["bucketOverview"][bucket.id()]["attributionStatus"], "trusted");
+            assert_eq!(page["attributionStatus"], "trusted");
+            assert_eq!(page["shareSumBytes"], 100);
+            assert_eq!(page["residualBytes"], bucket_total - 100);
+            assert_eq!(page["items"][0]["shareBytes"], 0);
+            assert_eq!(page["items"][1]["shareBytes"], 100);
+            let positive_ids: Vec<_> = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["shareBytes"].as_u64().unwrap() > 0)
+                .map(|r| r["objectId"].as_str().unwrap())
+                .collect();
+            assert_eq!(positive_ids.len(), 1);
+            assert_eq!(positive_ids[0], v.d.rows[1].object_id);
+        }
+
+        // 8) Cross-bucket duplicate object_id degrades BOTH buckets to unattributed(invalid_share)
+        {
+            let mut v = clone_pub();
+            v.p.items[0].bucket = Bucket::Cache;
+            v.p.items[0].entry.size = 50;
+            v.p.items[1].bucket = Bucket::Other;
+            v.p.items[1].entry.size = 50;
+            v.d.rows[1].object_id = v.d.rows[0].object_id.clone();
+            v.p.items[2].bucket = Bucket::Other;
+            v.p.items[2].entry.size = 50;
+            let rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+            let p_cache = json!(published::page_from_publication(&v, &ctx, &job.id, "cache", None).unwrap());
+            let p_other = json!(published::page_from_publication(&v, &ctx, &job.id, "other", None).unwrap());
+            assert_unattributed_contract(&rec, &p_cache, "cache", "invalid_share");
+            assert_unattributed_contract(&rec, &p_other, "other", "invalid_share");
+        }
+    }
+
+    #[test]
+    fn empty_non_zero_bucket_with_zero_candidates_emits_no_cards_in_bucket_overview() {
+        let mut f = Fixture::new(2);
+        // Create a real top-level cache dir named "Temp" (known identity -> skipped by policy, but contributes to cache bucket total T > 0)
+        let temp_dir = f.root.join("Temp");
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::File::create_new(temp_dir.join("junk.tmp"))
+            .unwrap()
+            .set_len(2 * 1024 * 1024)
+            .unwrap();
+        f.rescan();
+        let mut job = f.launch(Mode::New, super::super::tests::complete());
+        let pub_ev = job.until(Phase::Published);
+        let rec = json!(pub_ev.payload.published.as_ref().unwrap());
+        let cache_ov = &rec["bucketOverview"]["cache"];
+        assert_eq!(cache_ov["attributionStatus"], "unattributed");
+        assert_eq!(cache_ov["attributionReason"], "no_cards");
+        assert!(cache_ov["bucketBytes"].as_u64().unwrap() >= 2 * 1024 * 1024);
+        assert!(cache_ov.get("shareSumBytes").is_none());
+        assert!(cache_ov.get("residualBytes").is_none());
+        let snap = f.manager.active_snapshot().unwrap();
+        let cache_page = json!(published::items(&f.config, snap, &job.id, Some("cache".into()), None).unwrap());
+        assert_eq!(cache_page["items"], json!([]));
+        assert_eq!(cache_page["attributionStatus"], "unattributed");
+        assert_eq!(cache_page["attributionReason"], "no_cards");
+        assert_eq!(cache_page["bucketBytes"], cache_ov["bucketBytes"]);
+    }
+
+    #[test]
+    fn attribution_is_consistent_across_40_item_page_boundary_for_trusted_and_unattributed() {
+        let f = Fixture::new(45);
+        let mut job = f.launch(Mode::New, super::super::tests::complete());
+        job.until(Phase::Published);
+
+        // A) End-to-end real published::items across 40-item page boundary (45 items -> 40 + 5)
+        let snap = f.manager.active_snapshot().unwrap();
+        let p1 = json!(published::items(&f.config, snap.clone(), &job.id, Some("other".into()), None).unwrap());
+        let cursor = p1["nextCursor"].as_str().unwrap().to_string();
+        let p2 = json!(published::items(&f.config, snap.clone(), &job.id, Some("other".into()), Some(cursor)).unwrap());
+        assert_eq!(p1["items"].as_array().unwrap().len(), 40);
+        assert_eq!(p2["items"].as_array().unwrap().len(), 5);
+        assert!(p2["nextCursor"].is_null());
+        assert_eq!(p1["attributionStatus"], "trusted");
+        assert_eq!(p2["attributionStatus"], "trusted");
+        assert_eq!(p1["bucketBytes"], p2["bucketBytes"]);
+        assert_eq!(p1["shareSumBytes"], p2["shareSumBytes"]);
+        assert_eq!(p1["residualBytes"], p2["residualBytes"]);
+        assert_eq!(
+            p1["shareSumBytes"].as_u64().unwrap() + p1["residualBytes"].as_u64().unwrap(),
+            p1["bucketBytes"].as_u64().unwrap()
+        );
+
+        // B) Parent on Page 1 (index 0) and child on Page 2 (index 42):
+        //    First trusted (parent 100, child 40 -> shares 60 & 40 across pages),
+        //    then invalid on Page 2 (child 120 > parent 100 -> BOTH page 1 and page 2 become unattributed, later page cannot resurrect!).
+        let mut v = published::load(&f.config, snap.clone(), &job.id).unwrap();
+        let bucket = v.p.items[0].bucket;
+        let t = v.p.snapshot.bucket_totals[bucket.index()];
+        for i in 0..45 {
+            let p = f.root.join(format!("item_{i:03}"));
+            v.d.rows[i].path = p.clone();
+            v.p.items[i].entry.path = p;
+            v.p.items[i].entry.size = 100;
+            v.p.items[i].bucket = bucket;
+        }
+        let child_path = v.p.items[0].entry.path.join("DeepChild");
+        v.d.rows[42].path = child_path.clone();
+        v.p.items[42].entry.path = child_path;
+        v.p.items[42].entry.size = 40;
+
+        let ctx = Context::new(&v.p.snapshot, &v.cfg.api_key).unwrap();
+        let tp1 = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+        let tcursor = tp1["nextCursor"].as_str().unwrap().to_string();
+        let tp2 = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), Some(tcursor)).unwrap());
+        let expected_w = 43 * 100 + 60 + 40; // parent(60) + child(40) + 43 independent(100)
+        assert_eq!(tp1["attributionStatus"], "trusted");
+        assert_eq!(tp2["attributionStatus"], "trusted");
+        assert_eq!(tp1["shareSumBytes"], expected_w);
+        assert_eq!(tp2["shareSumBytes"], expected_w);
+        assert_eq!(tp1["residualBytes"], t - expected_w);
+        assert_eq!(tp2["residualBytes"], t - expected_w);
+        assert_eq!(tp1["items"][0]["shareBytes"], 60);
+        assert_eq!(tp2["items"][2]["shareBytes"], 40);
+        let page_share_sum: u64 = tp1["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(tp2["items"].as_array().unwrap().iter())
+            .map(|r| r["shareBytes"].as_u64().unwrap())
+            .sum();
+        assert_eq!(page_share_sum, expected_w);
+        assert_eq!(page_share_sum + tp1["residualBytes"].as_u64().unwrap(), t);
+
+        // Now corrupt child on Page 2 (child 120 > parent 100; raw sum still << T):
+        // BOTH Page 1 and Page 2 and Receipt MUST report unattributed(invalid_share) with shareBytes omitted!
+        v.p.items[42].entry.size = 120;
+        let bad_rec = json!(published::receipt(&v.d, &v.p, 1_798_340_390));
+        let bp1 = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), None).unwrap());
+        let bcursor = bp1["nextCursor"].as_str().unwrap().to_string();
+        let bp2 = json!(published::page_from_publication(&v, &ctx, &job.id, bucket.id(), Some(bcursor)).unwrap());
+        assert_unattributed_contract(&bad_rec, &bp1, bucket.id(), "invalid_share");
+        assert_unattributed_contract(&bad_rec, &bp2, bucket.id(), "invalid_share");
+        assert_eq!(bp1["items"].as_array().unwrap().len(), 40);
+        assert_eq!(bp2["items"].as_array().unwrap().len(), 5);
     }
 }

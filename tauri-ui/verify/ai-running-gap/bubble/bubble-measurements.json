@@ -246,7 +246,7 @@
   },
   "hoverFix": {
     "matchesHover": true,
-    "bg": "rgb(244, 93, 19)",
+    "bg": "rgb(244, 92, 18)",
     "color": "rgb(255, 253, 249)"
   }
 }

@@ -58,14 +58,14 @@
           }
         ],
         "readyCatchupSec": 0.3,
-        "snapshotMorphAge": 1.465
+        "snapshotMorphAge": 1.46
       }
     },
     {
       "name": "③ indeterminate 扫描、整理与 ready 期全程零假 %，弧线严格遵守 0–90–99–100",
       "ok": true,
       "detail": {
-        "scanMaxArcPct": 86.6,
+        "scanMaxArcPct": 86.63,
         "prepArcsPct": [
           90.17,
           95.19

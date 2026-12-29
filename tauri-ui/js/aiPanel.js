@@ -1,11 +1,16 @@
 import { REAL_BUCKETS } from './flow.js';
-import { DRILL_BATCH_SIZE } from './aiDrill.js';
+import {
+  ATTRIBUTION_STATUS,
+  DRILL_BATCH_SIZE,
+  unattributedNoticeText,
+  unattributedShortStatus,
+} from './aiDrill.js';
 import { buildDrillItemBrief } from './aiDrillTour.js';
 
 const buckets = Object.fromEntries(REAL_BUCKETS.map(b => [b.id, b.label]));
 const phases = { preparing: '正在准备', running: '正在核对', refining: '正在补证', pausing: '正在暂停', paused: '已暂停',
   incomplete: '未完成', saving: '正在保存建议', saveFailed: '本机保存失败', cancelling: '正在取消' };
-const verdicts = { suggested: '建议整理', review: '待核对', protected: '已保护', insufficient: '依据不足' };
+export const verdicts = { suggested: '建议整理', review: '待核对', protected: '已保护', insufficient: '依据不足' };
 const sources = { ai: '实时 AI', local: '本地识别', cache: '缓存命中' };
 const clues = { name: '目录名', context: '环境', dirs: '子目录', markers: '标记', mix: '本层类型', types: '采样类型', below: '子层特征' };
 export const questions = { why: '为什么这样判断', impact: '处理后会怎样' };
@@ -174,10 +179,11 @@ function renderDrillBar(bar, s) {
     return true;
   }
 
+  const isUnattributed = d.projection?.status === 'unattributed';
   let statusText;
   if (!d.dataReady && d.phase === 'loading') statusText = `${bucketLabel} · 读取中…`;
   else if (leaving) statusText = `${bucketLabel} · 收回中`;
-  else if (d.projection?.status === 'unattributed') statusText = `${bucketLabel} · 目录重叠，保留原环`;
+  else if (isUnattributed) statusText = `${bucketLabel} · ${unattributedShortStatus(d.attributionReason)}`;
   else if (d.focusedLabel) statusText = `${bucketLabel} · ${d.focusedLabel}`;
   else statusText = `${bucketLabel} · ${d.cards?.length || 0} 项`;
 
@@ -193,6 +199,8 @@ function renderDrillBar(bar, s) {
       button('上一项', 'tour-prev', '', 'ai-bar-detail-btn', true),
       button('下一项', 'tour-next', '', 'ai-bar-detail-btn', false),
     );
+  } else if (isUnattributed && d.cards?.length > 0) {
+    bar.append(button('查看列表', 'drill-list', '', 'ai-bar-detail-btn ai-bar-primary-btn', leaving));
   }
   bar.append(button('返回', 'close', '', 'ai-bar-detail-btn', leaving));
 
@@ -202,17 +210,10 @@ function renderDrillBar(bar, s) {
   }
   return true;
 }
-function renderProgressBar(bar, s, pausable, autoRetryActive) {
-  if (renderDrillBar(bar, s)) return;
-  const j = s?.job;
-  const show = Boolean(
-    s?.view === 'progress' &&
-    !s.question &&
-    j &&
-    j.progress &&
-    (pausable || j.phase === 'pausing' || (j.phase === 'incomplete' && autoRetryActive)),
-  );
-  if (!show) {
+function renderProgressBar(bar, s, pausable, autoRetryActive, options = null) {
+  const offOverview = Boolean(options?.offOverview);
+  if (!offOverview && renderDrillBar(bar, s)) return;
+  if (offOverview && s?.view === 'drill') {
     if (bar.childElementCount || bar.dataset.barMode || bar.dataset.drillTour) {
       bar.replaceChildren();
       delete bar.dataset.barMode;
@@ -220,7 +221,71 @@ function renderProgressBar(bar, s, pausable, autoRetryActive) {
     }
     return;
   }
-  const locked = Boolean(j.command) || j.phase === 'pausing';
+  const j = s?.job;
+  const activeBtnAction =
+    bar.contains(document.activeElement) && document.activeElement?.dataset?.action
+      ? document.activeElement.dataset.action
+      : null;
+  const isRunningLike = Boolean(
+    s?.view === 'progress' &&
+    !s.question &&
+    j &&
+    (j.progress || offOverview) &&
+    (pausable || j.phase === 'pausing' || (j.phase === 'incomplete' && autoRetryActive)),
+  );
+  const isOffOverviewStatic = Boolean(
+    offOverview &&
+    s?.view === 'progress' &&
+    !s.question &&
+    j &&
+    (j.phase === 'paused' || (j.phase === 'incomplete' && !autoRetryActive) || j.phase === 'saveFailed'),
+  );
+  if (!isRunningLike && !isOffOverviewStatic) {
+    if (bar.childElementCount || bar.dataset.barMode || bar.dataset.drillTour) {
+      bar.replaceChildren();
+      delete bar.dataset.barMode;
+      delete bar.dataset.drillTour;
+    }
+    return;
+  }
+  if (isOffOverviewStatic) {
+    const locked = Boolean(j.command);
+    const p = j.progress || {};
+    const pct = Math.min(95, Math.max(0, Math.round(Number(j.percent) || 0)));
+    const statusText = j.phase === 'paused'
+      ? `已暂停 · ${pct}%`
+      : j.phase === 'saveFailed'
+        ? '本机保存失败'
+        : `未完成 · ${pct}%`;
+    const expanded = Boolean(s.detailsOpen);
+    bar.replaceChildren();
+    bar.dataset.barMode = 'paused';
+    delete bar.dataset.drillTour;
+    const dot = node('span', '', 'scan-stop-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    const status = node('span', statusText, 'scan-stop-status');
+    const detailBtn = button('详情', 'details', '', 'ai-bar-detail-btn', false);
+    detailBtn.setAttribute('aria-expanded', String(expanded));
+    bar.append(dot, status, detailBtn);
+    if (j.phase === 'paused') {
+      bar.append(button('继续', 'resume', '', 'ai-bar-detail-btn ai-bar-primary-btn', locked));
+      if (p.failed) bar.append(button('重试失败项', 'retry', '', 'ai-bar-detail-btn', locked));
+    } else if (j.phase === 'saveFailed') {
+      bar.append(button('重试保存', 'resume', '', 'ai-bar-detail-btn ai-bar-primary-btn', locked));
+    } else {
+      const remaining = (Number(p.notStarted) || 0) + (Number(p.checking) || 0);
+      if (remaining > 0) bar.append(button('继续', 'resume', '', 'ai-bar-detail-btn ai-bar-primary-btn', locked));
+      if (p.failed) bar.append(button('重试失败项', 'retry', '', remaining > 0 ? 'ai-bar-detail-btn' : 'ai-bar-detail-btn ai-bar-primary-btn', locked));
+    }
+    if (j.syncError) bar.append(button('同步进度', 'sync', '', 'ai-bar-detail-btn', locked));
+    bar.append(button('取消', 'ask', 'cancel', 'ai-bar-detail-btn', locked));
+    if (activeBtnAction) {
+      const nextFocus = bar.querySelector(`button[data-action="${activeBtnAction}"]:not(:disabled)`);
+      nextFocus?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const locked = Boolean(j.command) || j.phase === 'pausing' || (!j.progress && j.phase === 'preparing');
   const statusText = j.phase === 'pausing' ? '暂停中' : '分析中';
   const expanded = Boolean(s.detailsOpen);
   if (bar.dataset.barMode === 'running') {
@@ -384,6 +449,9 @@ function cards(body, foot, s) {
     if (!d.error && d.bucket !== 'all') foot.append(button('查看全部', 'all'));
     return;
   }
+  if (d.bucket !== 'all' && d.attributionStatus === ATTRIBUTION_STATUS.UNATTRIBUTED) {
+    line(body, `${unattributedNoticeText(d.attributionReason)}，可在此按列表逐项核对。`, 'ai-muted');
+  }
   const item = d.cards[i];
   line(body, item.displayName, 'ai-name');
   line(body, `${buckets[item.bucket]} · ${item.bytes.toLocaleString()} 字节 · ${verdicts[item.verdict]}`, 'ai-strong');
@@ -423,7 +491,7 @@ function cards(body, foot, s) {
 export function renderAnalysis(panel, bar, s, pausable, options = null) {
   const showPanel = options?.showPanel !== undefined ? Boolean(options.showPanel) : true;
   const autoRetryActive = Boolean(options?.autoRetryActive);
-  renderProgressBar(bar, s, pausable, autoRetryActive);
+  renderProgressBar(bar, s, pausable, autoRetryActive, options);
   if (!s.view || !showPanel) {
     panel.replaceChildren();
     delete panel.dataset.view;

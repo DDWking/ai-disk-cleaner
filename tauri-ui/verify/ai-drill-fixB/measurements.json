@@ -191,7 +191,7 @@
       {
         "drillKey": "drill:item:wcache",
         "objectId": "wcache",
-        "cssW": 276,
+        "cssW": 280,
         "cssH": 32,
         "lblObjId": "wcache",
         "arcObjId": "wcache",
@@ -205,7 +205,7 @@
       {
         "drillKey": "drill:item:temp",
         "objectId": "temp",
-        "cssW": 222,
+        "cssW": 226,
         "cssH": 32,
         "lblObjId": "temp",
         "arcObjId": "temp",
@@ -219,7 +219,7 @@
       {
         "drillKey": "drill:item:bin",
         "objectId": "bin",
-        "cssW": 172,
+        "cssW": 176,
         "cssH": 32,
         "lblObjId": "bin",
         "arcObjId": "bin",
@@ -233,7 +233,7 @@
       {
         "drillKey": "drill:item:setup",
         "objectId": "setup",
-        "cssW": 187,
+        "cssW": 191,
         "cssH": 32,
         "lblObjId": "setup",
         "arcObjId": "setup",
@@ -247,7 +247,7 @@
       {
         "drillKey": "drill:item:wsl",
         "objectId": "wsl",
-        "cssW": 248,
+        "cssW": 252,
         "cssH": 32,
         "lblObjId": "wsl",
         "arcObjId": "wsl",
@@ -272,7 +272,7 @@
     "globalLine1": "建议整理 11 · 待核对 7",
     "globalLine2": "已保护 4 · 依据不足 2",
     "expandedBucketText": "展开：缓存与残留 145 GB",
-    "headerText": "当前夹 · 其余 617 GB"
+    "headerText": "其他分类合计 617 GB"
   },
   "b6DegradationAndShare": {
     "degB6": {
@@ -321,7 +321,7 @@
       "viewport": "1280x800@1",
       "labelCount": 6,
       "legendCollapsed": false,
-      "minLabelCssW": 160,
+      "minLabelCssW": 162,
       "minLabelCssH": 32,
       "legendToggleCss": [
         41,
@@ -333,7 +333,7 @@
       "viewport": "960x600@1",
       "labelCount": 4,
       "legendCollapsed": false,
-      "minLabelCssW": 140.25,
+      "minLabelCssW": 143.25,
       "minLabelCssH": 32.25,
       "legendToggleCss": [
         32.25,
@@ -345,10 +345,10 @@
       "viewport": "720x450@1",
       "labelCount": 2,
       "legendCollapsed": true,
-      "minLabelCssW": 137.64,
+      "minLabelCssW": 139.86,
       "minLabelCssH": 32.19,
       "legendToggleCss": [
-        75.48,
+        88.8,
         32.19
       ],
       "issues": []
@@ -357,10 +357,10 @@
       "viewport": "720x900@1",
       "labelCount": 2,
       "legendCollapsed": true,
-      "minLabelCssW": 139.5,
+      "minLabelCssW": 141.75,
       "minLabelCssH": 32.06,
       "legendToggleCss": [
-        76.5,
+        90,
         32.06
       ],
       "issues": []
@@ -369,7 +369,7 @@
       "viewport": "1360x620@1",
       "labelCount": 4,
       "legendCollapsed": false,
-      "minLabelCssW": 144.93,
+      "minLabelCssW": 148.03,
       "minLabelCssH": 32.55,
       "legendToggleCss": [
         32.55,
@@ -381,10 +381,10 @@
       "viewport": "854x533@1.5",
       "labelCount": 2,
       "legendCollapsed": true,
-      "minLabelCssW": 164.61,
+      "minLabelCssW": 167.26,
       "minLabelCssH": 32.52,
       "legendToggleCss": [
-        90.27,
+        106.2,
         32.52
       ],
       "issues": []

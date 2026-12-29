@@ -18,10 +18,14 @@ import {
   createFlow,
   createRealScanController,
   ANCHORS,
+  CONTENT_PAGES,
+  CONTENT_PAGE_INDEX,
   EVIDENCE_WAIT,
+  PAGE_TRANSITION,
   evaluateDriveSwitchGate,
   isEvidenceFailedForScan,
   isEvidencePollEligible,
+  isEvidenceReadyForScan,
   isScanPreparingEvidence,
   normRoot,
   resolveDriveVolumeIdentity,
@@ -30,6 +34,8 @@ import { createDriveSwitchController } from './driveSwitch.js';
 import { createAiAnalysis } from './aiAnalysis.js';
 import { createAiConfigStore } from './aiConfigStore.js';
 import { createSettingsPageController } from './settingsPage.js';
+import { createFilesPageController } from './filesPage.js';
+import { createRecyclePageController } from './recyclePage.js';
 import {
   computeWarnDetailRect,
   computeWarnRowRect,
@@ -66,6 +72,12 @@ const settingsClipEl = document.getElementById('settings-input-clip');
 const settingsModelInput = document.getElementById('settings-model-input');
 const settingsKeyInput = document.getElementById('settings-key-input');
 const settingsUrlInput = document.getElementById('settings-url-input');
+const navTablistEl = document.getElementById('nav-tablist');
+const navTabButtons = [
+  document.getElementById('nav-tab-overview'),
+  document.getElementById('nav-tab-files'),
+  document.getElementById('nav-tab-recycle'),
+];
 
 const tauriDesktop = isFullTauriDesktop();
 const lockScaleParam = params.get('scale') === '1';
@@ -109,6 +121,68 @@ const analysis = createAiAnalysis({
 });
 
 const stage = createStage({ canvas, box, viewport, values: flow.getValues(), bridgeState });
+
+const aiControl = document.getElementById('ai-control');
+const filesHost = document.getElementById('files-page');
+filesHost.addEventListener('pointerdown', () => {
+  // 原生列表接管指针后，上一笔画布命中（如 nav:1）不再代表当前点击。
+  flow.state.lastClickTarget = null;
+});
+const filesPage = createFilesPageController({
+  hostEl: filesHost,
+  getScanContext() {
+    const scan = realScan.state;
+    // F2 读取的是已登记的当前槽。索引不全仍可列目录，未覆盖的大小由后端返回 null。
+    const registered = isEvidenceReadyForScan(scan) ||
+      (isEvidenceFailedForScan(scan) && ['truncated', 'missing_index'].includes(scan.evidence.reason));
+    return {
+      ready: tauriDesktop && scan.active && scan.status === 'complete' && scan.scanId > 0 &&
+        scan.complete?.scanId === scan.scanId && registered,
+      preparing: isScanPreparingEvidence(scan),
+      reason: scan.status,
+      scanId: scan.scanId,
+      generation: scan.evidence?.generation || null,
+      root: scan.root,
+      volumeIdentity: scan.volumeIdentity,
+    };
+  },
+  onNavigateOverview: (source) => navigateToContentPage('overview', { source }),
+  matchesCard: target => analysis.matchesPublishedCard(target),
+  onOpenCard(target) {
+    if (!analysis.matchesPublishedCard(target)) return;
+    navigateToContentPage('overview', { source: 'files' });
+    if (flow.state.activePage === 'overview') analysis.openBucket('all', target);
+  },
+});
+
+const recycleHost = document.getElementById('recycle-page');
+recycleHost.addEventListener('pointerdown', () => {
+  // 原生列表接管指针后，上一笔画布命中（如 nav:2）不再代表当前点击。
+  flow.state.lastClickTarget = null;
+});
+const recyclePage = createRecyclePageController({
+  hostEl: recycleHost,
+  getDriveContext() {
+    const primary = bridgeState.mapping && bridgeState.mapping.primary ? bridgeState.mapping.primary : null;
+    const driveKey = primary ? primary.key : '';
+    const driveLetter = primary ? primary.letter : '';
+    const driveLabel = primary ? (primary.label || primary.kind || '本地磁盘') : '';
+    const kind = primary ? primary.kind : '';
+    const root = primary ? primary.root : '';
+    const volumeIdentity = primary ? resolveDriveVolumeIdentity(primary) : 'unknown';
+    return {
+      tauriDesktop,
+      loadingDrives: bridgeState.mode === 'loading',
+      driveKey,
+      driveLetter,
+      driveLabel,
+      kind,
+      root,
+      volumeIdentity,
+    };
+  },
+  onNavigateOverview: (source) => navigateToContentPage('overview', { source }),
+});
 
 const settingsPage = createSettingsPageController({
   configStore,
@@ -395,6 +469,7 @@ function syncConfigOverlay(frame) {
   if (!configOverlayEl || !configClipEl || !modelInput || !keyInput) return;
   const allowNative =
     flow.state.mode === 'interactive' &&
+    flow.state.activePage === 'overview' &&
     !flow.state.startup &&
     !settingsPage.isVisible() &&
     frame &&
@@ -679,6 +754,7 @@ async function triggerRealScan(path = null) {
   stopEvidencePolling();
   flow.closeWarnDetail?.();
   if (!flow.state.startup) flow.clearHomeSettle?.();
+  filesPage.invalidateDetail('正在重新扫描，详情已关闭');
   analysis.invalidate('重新扫描');
   driveSwitch.cancelSettle();
   const rootPath = targetPath || `${DISK.letter}\\`;
@@ -794,6 +870,7 @@ function refreshDrivesDuringSwitch(switchSeq, expectedKey) {
           realScan.state.volumeIdentity !== 'unknown' &&
           realScan.state.volumeIdentity !== freshVol
         ) {
+          recyclePage.onVolumeChange();
           realScan.invalidateCache(primary.root);
           driveSwitch.markAwaitingDriveSettle(primary.root);
           startDriveSwitchScan(switchSeq, primary, primary.root);
@@ -826,6 +903,8 @@ async function switchRealDrive(targetIndex = -1) {
     chromeOffset: currentChromeOffset(),
   });
   if (!sw) return false;
+  filesPage.invalidateDetail('已切换磁盘，详情已关闭');
+  recyclePage.onDriveSwitch();
   analysis.invalidate('切换磁盘');
 
   bridgeState.mapping = applyRealDrives(drives, sw.toIndex);
@@ -986,6 +1065,238 @@ function syncEvidencePolling() {
   }
 }
 
+  // ---- 主导航语义 tablist 焦点代理与返回栈恢复（不截获鼠标事件，仅承载键盘聚焦/左右键/Esc 返回恢复）
+let pendingFocusRestore = null;
+let lastOffOverviewEvidenceFailedKey = null;
+
+function isNavTabElement(el) {
+  return Boolean(el && navTabButtons.includes(el));
+}
+
+function captureFocusDescriptor(el) {
+  if (!el || el === document.body || el === document.documentElement) return null;
+  const container = typeof el.closest === 'function' ? el.closest('#ai-result, #ai-control, #nav-tablist') : null;
+  return {
+    element: el,
+    id: el.id || null,
+    containerId: container ? container.id : null,
+    action: el.dataset?.action || null,
+    value: el.dataset?.value ?? null,
+    page: el.dataset?.page || null,
+    wasNavTab: isNavTabElement(el),
+  };
+}
+
+function isElementFocusableNow(el) {
+  if (!el || !el.isConnected || el.disabled || el.hidden) return false;
+  if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+  return el.tabIndex >= 0;
+}
+
+function tryFocusDescriptor(desc) {
+  if (!desc) return false;
+  if (isElementFocusableNow(desc.element)) {
+    try {
+      desc.element.focus({ preventScroll: true });
+      return document.activeElement === desc.element;
+    } catch {
+      return false;
+    }
+  }
+  if (desc.id) {
+    const byId = document.getElementById(desc.id);
+    if (isElementFocusableNow(byId)) {
+      try {
+        byId.focus({ preventScroll: true });
+        return document.activeElement === byId;
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (desc.containerId && desc.action) {
+    const host = document.getElementById(desc.containerId);
+    if (host && !host.hidden) {
+      const candidates = [...host.querySelectorAll('button[data-action]')];
+      const exact = candidates.find(
+        (b) => b.dataset.action === desc.action && (desc.value == null || b.dataset.value === desc.value) && isElementFocusableNow(b),
+      );
+      const fallback = exact || candidates.find((b) => b.dataset.action === desc.action && isElementFocusableNow(b));
+      if (fallback) {
+        try {
+          fallback.focus({ preventScroll: true });
+          return document.activeElement === fallback;
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function blurNavTabs() {
+  for (const btn of navTabButtons) {
+    if (btn && document.activeElement === btn) btn.blur();
+  }
+  flow.setNavTabFocus(-1, false);
+}
+
+function focusNavTab(index) {
+  const btn = navTabButtons[index];
+  if (!btn || !navTablistEl || navTablistEl.hidden) return false;
+  for (let i = 0; i < navTabButtons.length; i++) {
+    const b = navTabButtons[i];
+    if (!b) continue;
+    b.setAttribute('aria-selected', String(i === index));
+    b.tabIndex = i === index ? 0 : -1;
+  }
+  try {
+    btn.focus({ preventScroll: true });
+    flow.setNavTabFocus(index, document.activeElement === btn);
+    return document.activeElement === btn;
+  } catch {
+    return false;
+  }
+}
+
+function syncNavTablist(frame) {
+  if (!navTablistEl) return;
+  const allow =
+    flow.state.mode === 'interactive' &&
+    !flow.state.startup &&
+    !settingsPage.isOpen() &&
+    Boolean(frame && frame.L && Array.isArray(frame.L.nav) && frame.L.nav.length >= 3);
+  if (!allow) {
+    blurNavTabs();
+    navTablistEl.hidden = true;
+    return;
+  }
+  const activeIdx = CONTENT_PAGE_INDEX[flow.state.activePage] ?? 0;
+  const metrics = stage.getMetrics();
+  const sc = metrics.viewScale || 1;
+  const isLeft = Boolean(frame.L.topbarLeft);
+  const nDx = metrics.fullViewportMode ? (isLeft ? metrics.headerLeftDx || 0 : metrics.headerRightDx || 0) : 0;
+  const tDy = metrics.fullViewportMode ? metrics.headerTopDy || 0 : 0;
+  navTablistEl.hidden = false;
+  for (let i = 0; i < 3; i++) {
+    const btn = navTabButtons[i];
+    const n = frame.L.nav[i];
+    if (!btn || !n) continue;
+    const hit = typeof frame.L.navHitRect === 'function' ? frame.L.navHitRect(n) : { x: n.x - 8, y: n.y - 15, w: n.w + 16, h: 28 };
+    btn.style.left = `${(hit.x + nDx) * sc}px`;
+    btn.style.top = `${(hit.y + tDy) * sc}px`;
+    btn.style.width = `${hit.w * sc}px`;
+    btn.style.height = `${hit.h * sc}px`;
+    btn.setAttribute('aria-selected', String(i === activeIdx));
+    btn.tabIndex = i === activeIdx ? 0 : -1;
+  }
+  const focusedIdx = navTabButtons.indexOf(document.activeElement);
+  flow.setNavTabFocus(focusedIdx, focusedIdx >= 0);
+}
+
+function flushPendingFocusRestore(layers) {
+  if (!pendingFocusRestore) return;
+  if (flow.state.activePage !== 'overview' || settingsPage.isVisible() || flow.state.startup) {
+    pendingFocusRestore = null;
+    return;
+  }
+  if (!layers || layers.overview <= 0.003) return;
+  const desc = pendingFocusRestore;
+  pendingFocusRestore = null;
+  if (!tryFocusDescriptor(desc)) {
+    focusNavTab(0);
+  }
+  const focusedIdx = navTabButtons.indexOf(document.activeElement);
+  flow.setNavTabFocus(focusedIdx, focusedIdx >= 0);
+}
+
+function navigateToContentPage(targetPage, { source = 'click', preFocusEl = null } = {}) {
+  const preEl = preFocusEl || document.activeElement;
+  const returnFocus =
+    flow.state.activePage === 'overview' && targetPage !== 'overview'
+      ? captureFocusDescriptor(preEl)
+      : null;
+  const res = flow.navigateToPage(targetPage, {
+    source,
+    settingsOpen: settingsPage.isOpen(),
+    isDriveSwitching: driveSwitch.isFlying(),
+    returnFocus,
+  });
+  if (!res.changed) {
+    if (source === 'keyboard' && !flow.state.startup && !settingsPage.isOpen()) {
+      focusNavTab(CONTENT_PAGE_INDEX[flow.state.activePage] ?? 0);
+      renderNow();
+    }
+    return res;
+  }
+  pendingFocusRestore = null;
+  renderNow();
+  const targetIdx = CONTENT_PAGE_INDEX[res.toPage] ?? 0;
+  if (res.toPage === 'overview' && source === 'escape') {
+    if (res.restoredFocus && tryFocusDescriptor(res.restoredFocus)) {
+      const focusedIdx = navTabButtons.indexOf(document.activeElement);
+      flow.setNavTabFocus(focusedIdx, focusedIdx >= 0);
+    } else if (res.restoredFocus && !res.restoredFocus.wasNavTab && res.restoredFocus.containerId) {
+      pendingFocusRestore = res.restoredFocus;
+      focusNavTab(0);
+    } else {
+      focusNavTab(0);
+    }
+  } else {
+    focusNavTab(targetIdx);
+  }
+  renderNow();
+  return res;
+}
+
+navTabButtons.forEach((btn, idx) => {
+  if (!btn) return;
+  btn.addEventListener('focus', () => {
+    flow.setNavTabFocus(idx, true);
+    renderNow();
+  });
+  btn.addEventListener('blur', (ev) => {
+    if (!navTabButtons.includes(ev.relatedTarget)) {
+      flow.setNavTabFocus(-1, false);
+      renderNow();
+    }
+  });
+  btn.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (settingsPage.isOpen() || flow.state.startup || driveSwitch.isFlying()) return;
+    if (ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      navigateToContentPage(CONTENT_PAGES[(idx + 1) % CONTENT_PAGES.length], { source: 'keyboard', preFocusEl: btn });
+      return;
+    }
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      navigateToContentPage(CONTENT_PAGES[(idx + CONTENT_PAGES.length - 1) % CONTENT_PAGES.length], { source: 'keyboard', preFocusEl: btn });
+      return;
+    }
+    if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      navigateToContentPage('overview', { source: 'keyboard', preFocusEl: btn });
+      return;
+    }
+    if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      navigateToContentPage('recycle', { source: 'keyboard', preFocusEl: btn });
+      return;
+    }
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      navigateToContentPage(CONTENT_PAGES[idx], { source: 'keyboard', preFocusEl: btn });
+    }
+  });
+});
+
 function checkNonStartupEvidenceTimeout() {
   if (!tauriDesktop || flow.state.startup) return;
   if (isEvidencePollEligible(realScan.state)) {
@@ -1010,13 +1321,22 @@ function checkNonStartupEvidenceTimeout() {
       if (reason !== 'scan_invalidated' && reason !== 'cancelled_or_invalidated') {
         realScan.commitCurrentCache('evidence_failed');
       }
+      if (flow.state.activePage !== 'overview') {
+        const failKey = `${realScan.state.scanId}:${reason}`;
+        if (failKey !== lastOffOverviewEvidenceFailedKey) {
+          lastOffOverviewEvidenceFailedKey = failKey;
+          analysis.notifyEvidenceLocked(reason);
+        }
+      }
       driveSwitch.onEvidenceResolved(lastFrame, bridgeState);
     }
   }
 }
 
 function renderNow() {
-  if (tauriDesktop) analysis.sync(settingsPage.isVisible());
+  const layers = flow.getPageLayerAlphas();
+  if (tauriDesktop) analysis.sync(settingsPage.isVisible(), flow.state.activePage, layers.overview);
+  flushPendingFocusRestore(layers);
   flow.syncStartup(realScan.state);
   checkNonStartupEvidenceTimeout();
   syncEvidencePolling();
@@ -1024,9 +1344,24 @@ function renderNow() {
   stage.syncViewportSizeIfNeeded();
   const overlayPainter = settingsPage.isVisible() && !flow.state.startup ? (ctx, info) => settingsPage.paint(ctx, info) : null;
   lastFrame = stage.prepareFrame(flow.state.t, flow.getValues(), viewHookForCurrentMode(), overlayPainter);
+  syncNavTablist(lastFrame);
   syncConfigOverlay(lastFrame);
   settingsPage.syncOverlay(stage.getMetrics());
   syncStopOverlay();
+  filesPage.sync({
+    activePage: flow.state.activePage,
+    alpha: layers.files,
+    visible: flow.state.mode === 'interactive' && !flow.state.startup && !settingsPage.isVisible() && !driveSwitch.isFlying(),
+    metrics: stage.getMetrics(),
+    bottomBarVisible: !stopBar.hidden || !aiControl.hidden,
+  });
+  recyclePage.sync({
+    activePage: flow.state.activePage,
+    alpha: layers.recycle,
+    visible: flow.state.mode === 'interactive' && !flow.state.startup && !settingsPage.isVisible() && !driveSwitch.isFlying(),
+    metrics: stage.getMetrics(),
+    bottomBarVisible: !stopBar.hidden || !aiControl.hidden,
+  });
   syncCanvasCursor();
   return lastFrame;
 }
@@ -1156,13 +1491,14 @@ if (document.fonts && document.fonts.ready) {
 function openSettingsView(tab = 'ai') {
   if (flow.state.startup) return false;
   blurConfigInputs();
+  blurNavTabs();
   if (flow.state.stage === 'config') {
     flow.enterHomeInteractive();
   }
   return settingsPage.open(tab);
 }
 
-function interactionHooks() {
+function interactionHooks(preFocusEl = null) {
   const gate = getDriveSwitchGate();
   const isPreparingEvidence = realScan.state.active ? isScanPreparingEvidence(realScan.state) : false;
   return {
@@ -1174,9 +1510,11 @@ function interactionHooks() {
     isDriveSwitching: driveSwitch.isFlying(),
     settingsOpen: settingsPage.isOpen(),
     chromeOffset: currentChromeOffset(),
+    onNavigatePage: (page, opts = {}) => navigateToContentPage(page, { ...opts, preFocusEl }),
     onSector: analysis.openBucket,
     onDrillSegment: analysis.selectDrillSegment,
     onDrillToggleLegend: analysis.toggleDrillLegend,
+    onDrillOpenList: analysis.openDrillList,
     onDrillCloseExpanded: analysis.collapseExpandedLabel,
     onDrillBack: analysis.close,
     onOpenSettings: () => {
@@ -1234,16 +1572,23 @@ canvas.addEventListener('pointerdown', (ev) => {
     renderNow();
     return;
   }
-  flow.handleClick(p.x, p.y, lastFrame.L, lastFrame.S, interactionHooks());
+  const preFocusEl = document.activeElement;
+  flow.handleClick(p.x, p.y, lastFrame.L, lastFrame.S, interactionHooks(preFocusEl));
+  if (flow.state.lastClickTarget && flow.state.lastClickTarget.startsWith('nav:')) {
+    ev.preventDefault();
+  }
   renderNow();
 });
 window.addEventListener('keydown', (ev) => {
-  if (tauriDesktop && !settingsPage.isVisible() && analysis.keydown(ev)) return;
   if (settingsPage.isOpen()) {
     if (settingsPage.handleKeyDown(ev)) renderNow();
     return;
   }
-  flow.handleKeyDown(ev, interactionHooks());
+  if (filesPage.handleDetailKey(ev)) return;
+  if (tauriDesktop && !settingsPage.isVisible() && analysis.keydown(ev)) return;
+  if (filesPage.handleKeyDown(ev)) return;
+  if (recyclePage.handleKeyDown(ev)) return;
+  flow.handleKeyDown(ev, interactionHooks(document.activeElement));
   renderNow();
 });
 
@@ -1272,10 +1617,57 @@ function snapshot() {
   const metrics = stage.getMetrics();
   const stStage = currentStartupStage();
   const startupView = flow.state.startup ? flow.getValues().startup : null;
+  const layerAlphas = flow.getPageLayerAlphas();
+  const navW = S && Array.isArray(S.navW) ? S.navW.map((v) => Number(v.toFixed(4))) : [1, 0, 0];
+  const liveLayers = CONTENT_PAGES.filter((p) => layerAlphas[p] > 0.003);
   return {
     tauriDesktop,
     mode: flow.state.mode,
     stage: flow.state.stage,
+    activePage: flow.state.activePage,
+    nav: {
+      activePage: flow.state.activePage,
+      activeIndex: CONTENT_PAGE_INDEX[flow.state.activePage] ?? 0,
+      navW,
+      activeUnderlineCount: navW.filter((v) => v > 0.5).length,
+      activeUnderlineIndex: navW.findIndex((v) => v > 0.5),
+      navPos: Number((flow.state.pageNav.navPos || 0).toFixed(4)),
+      transition: flow.state.pageNav.transition
+        ? {
+            active: true,
+            from: flow.state.pageNav.transition.from,
+            to: flow.state.pageNav.transition.to,
+            elapsedMs: Number((flow.state.pageNav.transition.elapsed * 1000).toFixed(2)),
+            durationMs: Number((flow.state.pageNav.transition.duration * 1000).toFixed(2)),
+            maxDurationMs: PAGE_TRANSITION.durationMs,
+          }
+        : {
+            active: false,
+            from: null,
+            to: null,
+            elapsedMs: 0,
+            durationMs: 0,
+            maxDurationMs: PAGE_TRANSITION.durationMs,
+          },
+      layerAlphas: {
+        overview: Number(layerAlphas.overview.toFixed(4)),
+        files: Number(layerAlphas.files.toFixed(4)),
+        recycle: Number(layerAlphas.recycle.toFixed(4)),
+      },
+      liveLayerCount: liveLayers.length,
+      liveLayers,
+      switchSeq: flow.state.pageNav.switchSeq,
+      cancelledTransitions: flow.state.pageNav.cancelledTransitions,
+      focusedTabIndex: flow.state.pageNav.focusedTabIndex,
+      focusVisible: Boolean(flow.state.pageNav.focusVisible),
+      returnStackDepth: flow.state.pageNav.returnStack.length,
+      activeElementId: document.activeElement?.id || null,
+      activeElementRole: document.activeElement?.getAttribute?.('role') || null,
+      activeElementAction: document.activeElement?.dataset?.action || null,
+      shellCopy: null,
+    },
+    files: filesPage.getSnapshot(),
+    recycle: recyclePage.getSnapshot(),
     startupStage: stStage,
     windowSurface: document.body.dataset.surface || 'solid',
     backdropAlpha: metrics.backdropAlpha,
@@ -1430,6 +1822,9 @@ function snapshot() {
           groupId: a.groupId || null,
           memberIds: a.drillSegment ? a.memberIds?.slice() : undefined,
           interactive: a.drillSegment ? Boolean(a.interactive) : !a.ghost,
+          labelInteractive: a.drillSegment ? Boolean(a.labelInteractive ?? a.interactive) : !a.ghost,
+          isMicro: a.drillSegment ? Boolean(a.isMicro) : false,
+          rawSpanDeg: a.drillSegment && Number.isFinite(a.rawSpanDeg) ? Number(a.rawSpanDeg.toFixed(6)) : undefined,
           focusExpand: a.drillSegment ? (a.focusExpand || 0) : 0,
         }))
       : [],
@@ -1609,8 +2004,12 @@ window.__dashao = {
       settingsPage.handleClick(x, y);
       return snapshotAfterRender();
     }
-    flow.handleClick(x, y, lastFrame.L, lastFrame.S, interactionHooks());
+    flow.handleClick(x, y, lastFrame.L, lastFrame.S, interactionHooks(document.activeElement));
     return snapshotAfterRender();
+  },
+  navigatePage: (page) => {
+    const res = navigateToContentPage(page, { source: 'api', preFocusEl: document.activeElement });
+    return { ...res, state: snapshotAfterRender() };
   },
   tickManual: (dtSeconds) => {
     flow.update(dtSeconds);

@@ -99,6 +99,20 @@ export const REAL_BUCKETS = Object.freeze([
   { id: 'other', label: '其他', color: '#b4aea2' },
 ]);
 
+// 三页导航唯一路由常量（F1：空间概览 / 文件浏览 / 回收记录；切页短淡入淡出 ≤200ms 且中途可取消）
+export const CONTENT_PAGES = Object.freeze(['overview', 'files', 'recycle']);
+export const CONTENT_PAGE_INDEX = Object.freeze({ overview: 0, files: 1, recycle: 2 });
+export const PAGE_TRANSITION = Object.freeze({
+  durationMs: 180,
+  durationSec: 0.18,
+  outPortion: 0.45,
+  minLayerAlpha: 0.01,
+  ease: 'outCubic',
+});
+
+// F1 未接数据页面的诚实空态壳文案（F3 已接通 files、R2 已接通 recycle，空态壳文案已全部退场）
+export const CONTENT_PAGE_SHELLS = Object.freeze({});
+
 // 覆盖左置另一盘芯片（与 layout.js TOPBAR_LEFT_PIP.card 对齐，含完整小圆环与文字）
 export const PIP_HIT_RECT = Object.freeze({
   x: TOPBAR_LEFT_PIP.card.x,
@@ -1484,8 +1498,9 @@ export function createRealScanController() {
         }
       }
     }
+    const onOverviewPage = !S.activePage || S.activePage === 'overview';
     S.pipHover = Boolean(
-      hasOtherReal && mouse && mouse.inside && inChromeRect(mouse.x, mouse.y, pipHitRectOf(L), 0, chromeOffset, navSideOf(L)),
+      onOverviewPage && hasOtherReal && mouse && mouse.inside && inChromeRect(mouse.x, mouse.y, pipHitRectOf(L), 0, chromeOffset, navSideOf(L)),
     );
 
     const rootTitle = rootDisplayLabel(scan.root || (bridgeState?.mapping?.primary?.root ?? ''), bridgeState);
@@ -1722,7 +1737,7 @@ export function createRealScanController() {
       const [ax, ay] = tailAttach(bx, by, bw, bh, tipx, tipy);
       const tailBase = tailBasePts(bx, by, bw, bh, ax, ay);
       const btnR = { x: bx + 14, y: by + 42, w: bw - 28, h: 32 };
-      const btnHov = Boolean(mouse && mouse.inside && inRect(mouse.x, mouse.y, btnR, 3));
+      const btnHov = Boolean(onOverviewPage && mouse && mouse.inside && inRect(mouse.x, mouse.y, btnR, 3));
 
       S.aiBubble = {
         kind: 'rescanStopped',
@@ -1833,7 +1848,7 @@ export function createRealScanController() {
       const [ax, ay] = tailAttach(bx, by, bw, bh, tipx, tipy);
       const tailBase = tailBasePts(bx, by, bw, bh, ax, ay);
       const btnR = { x: bx + 14, y: by + 58, w: bw - 28, h: 32 };
-      const btnHov = Boolean(mouse && mouse.inside && inRect(mouse.x, mouse.y, btnR, 3));
+      const btnHov = Boolean(onOverviewPage && mouse && mouse.inside && inRect(mouse.x, mouse.y, btnR, 3));
 
       S.aiBubble = {
         kind: 'scanError',
@@ -2087,7 +2102,7 @@ export function createRealScanController() {
         const btnW = Math.floor((bw - 28 - gap) / 2);
         const rescanR = { x: bx + 14, y: btnY, w: btnW, h: 32 };
         const lockedAiR = { x: bx + 14 + btnW + gap, y: btnY, w: bw - 28 - btnW - gap, h: 32 };
-        const rescanHov = Boolean(mouse && mouse.inside && inRect(mouse.x, mouse.y, rescanR, 3));
+        const rescanHov = Boolean(onOverviewPage && mouse && mouse.inside && inRect(mouse.x, mouse.y, rescanR, 3));
 
         S.aiBubble = {
           kind: 'evidenceFailed',
@@ -2164,10 +2179,10 @@ export function createRealScanController() {
         const btnW = Math.floor((bw - 28 - gap) / 2);
         const rescanR = { x: bx + 14, y: btnY, w: btnW, h: 32 };
         const rightR = { x: bx + 14 + btnW + gap, y: btnY, w: bw - 28 - btnW - gap, h: 32 };
-        const rescanHov = Boolean(mouse && mouse.inside && inRect(mouse.x, mouse.y, rescanR, 3));
+        const rescanHov = Boolean(onOverviewPage && mouse && mouse.inside && inRect(mouse.x, mouse.y, rescanR, 3));
         const rightKey = hasBadge ? 'start' : 'go';
         const rightLabel = hasBadge ? '开始 AI 分析' : '去配置 AI';
-        const rightHov = Boolean(mouse && mouse.inside && inRect(mouse.x, mouse.y, rightR, 3));
+        const rightHov = Boolean(onOverviewPage && mouse && mouse.inside && inRect(mouse.x, mouse.y, rightR, 3));
 
         const lines = [
           { s: doneLine1, x: bx + 36, y: by + 22, size: 13, weight: 600, colorRole: 'ink' },
@@ -2758,6 +2773,16 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
   const state = {
     mode: 'replay', // 'replay' | 'hold' | 'interactive'
     stage: 'replay',
+    activePage: 'overview', // 'overview' | 'files' | 'recycle'（唯一页面路由状态源）
+    pageNav: {
+      transition: null,
+      navPos: 0,
+      switchSeq: 0,
+      cancelledTransitions: 0,
+      focusedTabIndex: -1,
+      focusVisible: false,
+      returnStack: [],
+    },
     startup: null,
     t: 0,
     speed: 1,
@@ -2784,6 +2809,173 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     bubbleFocusAge: 1,
     homeSettleAge: null,
   };
+
+  function resetPageNav() {
+    state.activePage = 'overview';
+    state.pageNav.transition = null;
+    state.pageNav.navPos = 0;
+    state.pageNav.focusedTabIndex = -1;
+    state.pageNav.focusVisible = false;
+    state.pageNav.returnStack = [];
+  }
+
+  function navWeightsFromPos(pos, activeIdx) {
+    const p = Math.max(0, Math.min(2, Number(pos) || 0));
+    const w = [0, 0, 0];
+    if (p <= 1) {
+      let frac = p;
+      if (Math.abs(frac - 0.5) < 0.002) frac = activeIdx >= 1 ? 0.502 : 0.498;
+      w[0] = 1 - frac;
+      w[1] = frac;
+    } else {
+      let frac = p - 1;
+      if (Math.abs(frac - 0.5) < 0.002) frac = activeIdx >= 2 ? 0.502 : 0.498;
+      w[1] = 1 - frac;
+      w[2] = frac;
+    }
+    return w;
+  }
+
+  function getPageLayerAlphas() {
+    const alphas = { overview: 0, files: 0, recycle: 0 };
+    const tr = state.pageNav.transition;
+    if (!tr) {
+      alphas[state.activePage] = 1;
+      return { ...alphas, visiblePage: state.activePage, visibleAlpha: 1 };
+    }
+    if (tr.outDur > 0 && tr.elapsed < tr.outDur) {
+      const uOut = clamp01(tr.elapsed / tr.outDur);
+      const aFrom = Math.max(PAGE_TRANSITION.minLayerAlpha, tr.fromStartAlpha * (1 - E.outCubic(uOut)));
+      alphas[tr.from] = aFrom;
+      return { ...alphas, visiblePage: tr.from, visibleAlpha: aFrom };
+    }
+    const uIn = tr.inDur > 0 ? clamp01((tr.elapsed - tr.outDur) / tr.inDur) : 1;
+    const startA = Math.max(PAGE_TRANSITION.minLayerAlpha, tr.toStartAlpha);
+    const aTo = lerp(startA, 1, E.outCubic(uIn));
+    alphas[tr.to] = aTo;
+    return { ...alphas, visiblePage: tr.to, visibleAlpha: aTo };
+  }
+
+  function setNavTabFocus(index, visible = true) {
+    const valid = Number.isInteger(index) && index >= 0 && index < CONTENT_PAGES.length;
+    state.pageNav.focusedTabIndex = valid && visible ? index : -1;
+    state.pageNav.focusVisible = Boolean(valid && visible);
+  }
+
+  function navigateToPage(targetPage, { source = 'click', settingsOpen = false, isDriveSwitching = false, returnFocus = null } = {}) {
+    if (!Object.prototype.hasOwnProperty.call(CONTENT_PAGE_INDEX, targetPage)) {
+      return { changed: false, reason: 'invalid_page', activePage: state.activePage };
+    }
+    if (state.startup) {
+      return { changed: false, reason: 'startup', activePage: state.activePage };
+    }
+    if (settingsOpen) {
+      return { changed: false, reason: 'settings', activePage: state.activePage };
+    }
+    if (isDriveSwitching) {
+      return { changed: false, reason: 'drive_switching', activePage: state.activePage };
+    }
+    if (state.mode !== 'interactive') {
+      return { changed: false, reason: 'non_interactive', activePage: state.activePage };
+    }
+
+    const prevPage = state.activePage;
+    const targetIdx = CONTENT_PAGE_INDEX[targetPage];
+    if (targetPage === prevPage) {
+      if (targetPage === 'overview' && state.stage === 'config' && !state.advance && (source === 'click' || source === 'keyboard')) {
+        handleAction('navOverview');
+      }
+      return { changed: false, reason: 'same_page', activePage: state.activePage };
+    }
+
+    const curLayers = getPageLayerAlphas();
+    const hadActiveTransition = Boolean(state.pageNav.transition);
+    if (hadActiveTransition) {
+      state.pageNav.cancelledTransitions += 1;
+    }
+
+    // 离开概览页时关闭概览瞬态浮层（警告详情与快速配置栏），并压入进入前焦点供 Esc 恢复
+    if (prevPage === 'overview') {
+      state.warnDetailOpen = false;
+      if (state.stage === 'config' || state.advance) {
+        configListeners.onBlurFields?.();
+        state.configFocus = 'none';
+        state.advance = null;
+        state.runUntilRel = null;
+        const settledStage = state.localConfig.saved ? 'ready' : 'home';
+        state.stage = settledStage;
+        state.t = abs(settledStage === 'ready' ? ANCHORS.ready : ANCHORS.home);
+      }
+      state.pageNav.returnStack = [
+        {
+          fromPage: 'overview',
+          focus: returnFocus || null,
+        },
+      ];
+    }
+
+    let restoredFocus = null;
+    if (targetPage === 'overview') {
+      const entry = state.pageNav.returnStack.pop();
+      restoredFocus = entry ? entry.focus : null;
+    }
+
+    state.activePage = targetPage;
+    state.pageNav.switchSeq += 1;
+
+    const visPage = curLayers.visiblePage;
+    const visAlpha = curLayers.visibleAlpha;
+    const baseOut = PAGE_TRANSITION.durationSec * PAGE_TRANSITION.outPortion;
+    const baseIn = PAGE_TRANSITION.durationSec * (1 - PAGE_TRANSITION.outPortion);
+    const navFromPos = state.pageNav.navPos;
+
+    if (visPage === targetPage) {
+      const remFrac = clamp01(1 - visAlpha);
+      const inDur = baseIn * remFrac;
+      if (inDur <= 1e-4 && Math.abs(navFromPos - targetIdx) <= 1e-4) {
+        state.pageNav.transition = null;
+        state.pageNav.navPos = targetIdx;
+      } else {
+        const effInDur = Math.max(0.016, inDur);
+        state.pageNav.transition = {
+          from: null,
+          fromStartAlpha: 0,
+          to: targetPage,
+          toStartAlpha: visAlpha,
+          outDur: 0,
+          inDur: effInDur,
+          duration: effInDur,
+          elapsed: 0,
+          navFromPos,
+          navToPos: targetIdx,
+        };
+      }
+    } else {
+      const outDur = baseOut * clamp01(visAlpha);
+      const inDur = baseIn;
+      state.pageNav.transition = {
+        from: visPage,
+        fromStartAlpha: visAlpha,
+        to: targetPage,
+        toStartAlpha: 0,
+        outDur,
+        inDur,
+        duration: outDur + inDur,
+        elapsed: 0,
+        navFromPos,
+        navToPos: targetIdx,
+      };
+    }
+
+    return {
+      changed: true,
+      fromPage: prevPage,
+      toPage: targetPage,
+      cancelledPrevious: hadActiveTransition,
+      restoredFocus,
+      activePage: state.activePage,
+    };
+  }
 
   const BUBBLE_FOCUS_DUR = 0.48;
 
@@ -2891,6 +3083,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
   }
 
   function startReplay() {
+    resetPageNav();
     state.startup = null;
     state.mode = 'replay';
     state.stage = 'replay';
@@ -2953,6 +3146,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
   }
 
   function startTauriIntro() {
+    resetPageNav();
     state.mode = 'interactive';
     state.stage = 'splash';
     state.t = 0;
@@ -3352,6 +3546,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
   }
 
   function seekAbs(tAbs, { showCursor = true } = {}) {
+    resetPageNav();
     state.startup = null;
     state.mode = 'hold';
     state.stage = 'hold';
@@ -3773,6 +3968,16 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     if (state.homeSettleAge != null && state.homeSettleAge < STARTUP_HOME_SETTLE.durationSec) {
       state.homeSettleAge = Math.min(STARTUP_HOME_SETTLE.durationSec, state.homeSettleAge + dt);
     }
+    if (state.pageNav.transition) {
+      const tr = state.pageNav.transition;
+      tr.elapsed += dt;
+      const uNav = tr.duration > 0 ? clamp01(tr.elapsed / tr.duration) : 1;
+      state.pageNav.navPos = lerp(tr.navFromPos, tr.navToPos, E.outCubic(uNav));
+      if (tr.elapsed >= tr.duration - 1e-6) {
+        state.pageNav.navPos = CONTENT_PAGE_INDEX[state.activePage];
+        state.pageNav.transition = null;
+      }
+    }
     hover.update(dt);
 
     if (state.advance) {
@@ -3822,20 +4027,43 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
           }
         }
       }
-      S.pipHover = !settingsOpen && inside && L.pipRect ? inChromeRect(x, y, L.pipRect, 0, chromeOffset, navSideOf(L)) : false;
+      if (!state.startup) {
+        const layers = getPageLayerAlphas();
+        const activeIdx = CONTENT_PAGE_INDEX[state.activePage];
+        S.activePage = state.activePage;
+        S.navW = navWeightsFromPos(state.pageNav.navPos, activeIdx);
+        S.ovA = layers.overview;
+        S.ovShift = { dx: 0, dy: 0, s: 1 };
+        S.filesA = 0;
+        S.recA = 0;
+        S.contentNav = {
+          activePage: state.activePage,
+          activeIndex: activeIdx,
+          transitioning: Boolean(state.pageNav.transition),
+          alphas: {
+            overview: layers.overview,
+            files: layers.files,
+            recycle: layers.recycle,
+          },
+          focusedTabIndex: state.pageNav.focusedTabIndex,
+          focusVisible: Boolean(state.pageNav.focusVisible),
+        };
+      }
+      const onOverview = state.startup || state.activePage === 'overview';
+      S.pipHover = onOverview && !settingsOpen && inside && L.pipRect ? inChromeRect(x, y, L.pipRect, 0, chromeOffset, navSideOf(L)) : false;
       if (S.aiBubble && modelBadge) {
         applyModelBadgeToBubble(S, L, modelBadge);
       }
       if (S.aiBubble) {
         let hk = null;
         for (const b of S.aiBubble.buttons) {
-          b.hov = !settingsOpen && !b.disabled && inside && inRect(x, y, b.r, 3);
+          b.hov = onOverview && !settingsOpen && !b.disabled && inside && inRect(x, y, b.r, 3);
           if (b.hov) hk = b.key;
         }
         S.aiBubble.hoverKey = hk;
       }
       if (S.fixedAction) {
-        S.fixedAction.hov = !settingsOpen && inside && inRect(x, y, S.fixedAction.btn, 2);
+        S.fixedAction.hov = onOverview && !settingsOpen && inside && inRect(x, y, S.fixedAction.btn, 2);
       }
       if (
         S.ai &&
@@ -3863,13 +4091,14 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
 
   function handleClick(x, y, L, S, hooks = null) {
     if (state.startup) return false;
+    if (hooks && hooks.settingsOpen) return false;
     state.mouse = { x, y, inside: true };
     state.lastClickTarget = null;
     const chromeOffset = hooks ? hooks.chromeOffset || null : null;
     const scanStatus = hooks ? hooks.scanStatus || null : null;
 
-    // 0) 统计不完整详情展开卡：点关闭钮收起，点卡内拦截穿透
-    const wdAvailable = Boolean(S && S.warnDetail && S.warnDetail.available);
+    // 0) 统计不完整详情展开卡：仅概览页有效，点关闭钮收起，点卡内拦截穿透
+    const wdAvailable = Boolean(state.activePage === 'overview' && S && S.warnDetail && S.warnDetail.available);
     if (wdAvailable && (state.warnDetailOpen || (S.warnDetail.p || 0) > 0.2)) {
       const dr = computeWarnDetailRect(L);
       if (inWarnChromeRect(x, y, dr.close, 4, L, chromeOffset)) {
@@ -3883,7 +4112,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       }
     }
 
-    // 第一行左上角设置齿轮按钮（非启动期任意阶段均可打开设置页）
+    // 第一行左上角设置齿轮按钮（非启动期任意页面均可打开独立设置浮层）
     if (
       L &&
       L.settingsBtn &&
@@ -3896,6 +4125,36 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       state.lastClickTarget = 'settingsBtn';
       hooks.onOpenSettings();
       return true;
+    }
+
+    // 顶部三页签真实路由（非启动期、非设置打开、非切盘飞行期任意页面/态均可切页，不打断 AI 或扫描会话）
+    if (
+      state.mode === 'interactive' &&
+      L &&
+      L.nav &&
+      !(hooks && hooks.isDriveSwitching)
+    ) {
+      for (const n of L.nav) {
+        if (inNavHit(x, y, L, n, chromeOffset)) {
+          state.lastClickTarget = `nav:${n.i}`;
+          const targetPage = CONTENT_PAGES[n.i] || 'overview';
+          if (hooks && typeof hooks.onNavigatePage === 'function') {
+            hooks.onNavigatePage(targetPage, { source: 'click' });
+          } else {
+            navigateToPage(targetPage, {
+              source: 'click',
+              settingsOpen: Boolean(hooks && hooks.settingsOpen),
+              isDriveSwitching: Boolean(hooks && hooks.isDriveSwitching),
+            });
+          }
+          return true;
+        }
+      }
+    }
+
+    // 命中隔离门禁：非概览页（files / recycle）严禁命中任何概览画布浮层/圆环/盘芯片/展开/气泡/拨片
+    if (state.mode === 'interactive' && state.activePage !== 'overview') {
+      return false;
     }
 
     // 真实 Tauri 模式下：点击另一盘芯片 → 仅当统一切盘门禁放行时触发切换；锁定时零反应（handled: false，零副作用）
@@ -3974,6 +4233,10 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
         if (uiAct === 'toggleLegend') {
           state.lastClickTarget = 'drill:toggleLegend';
           return hooks?.onDrillToggleLegend ? hooks.onDrillToggleLegend() : true;
+        }
+        if (uiAct === 'openDrillList') {
+          state.lastClickTarget = 'drill:openDrillList';
+          return hooks?.onDrillOpenList ? hooks.onDrillOpenList() : true;
         }
         if (uiAct === 'legendBody') {
           state.lastClickTarget = 'drill:legend';
@@ -4158,6 +4421,24 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (state.startup) return;
+    if (hooks && hooks.settingsOpen) return;
+    // 非概览页按 Esc 返回空间概览并恢复进入前焦点；概览页专属快捷键（如 S 重扫）在非概览页不触发
+    if (state.mode === 'interactive' && state.activePage !== 'overview') {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        state.lastClickTarget = 'nav:esc';
+        if (hooks && typeof hooks.onNavigatePage === 'function') {
+          hooks.onNavigatePage('overview', { source: 'escape' });
+        } else {
+          navigateToPage('overview', {
+            source: 'escape',
+            settingsOpen: Boolean(hooks && hooks.settingsOpen),
+            isDriveSwitching: Boolean(hooks && hooks.isDriveSwitching),
+          });
+        }
+      }
+      return;
+    }
     if (ev.key === 'Escape' && state.warnDetailOpen) {
       ev.preventDefault();
       state.warnDetailOpen = false;
@@ -4194,7 +4475,8 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       hover.clearTargets(Boolean(state.startup));
       return S;
     }
-    if (!S.warnDetail || !S.warnDetail.available || state.stage === 'config' || state.advance || scanStatus === 'scanning' || settingsOpen) {
+    const activePage = state.activePage;
+    if (activePage !== 'overview' || !S.warnDetail || !S.warnDetail.available || state.stage === 'config' || state.advance || scanStatus === 'scanning' || settingsOpen) {
       state.warnDetailOpen = false;
     } else {
       S.warnDetail.open = Boolean(state.warnDetailOpen);
@@ -4203,15 +4485,16 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       mouse: state.mouse,
       chromeOffset,
       interactive: true,
+      activePage,
       stage: state.stage,
       advancing: Boolean(state.advance),
       startup: false,
       scanStatus,
-      pipAvailable,
+      pipAvailable: activePage === 'overview' && pipAvailable,
       warnDetailOpen: state.warnDetailOpen,
       settingsOpen: Boolean(settingsOpen),
     });
-    if (state.bubbleFocusAge < BUBBLE_FOCUS_DUR && S.aiBubble) {
+    if (activePage === 'overview' && state.bubbleFocusAge < BUBBLE_FOCUS_DUR && S.aiBubble) {
       const u = clamp01(state.bubbleFocusAge / BUBBLE_FOCUS_DUR);
       const popBounce = 1 - 0.14 * Math.exp(-7.5 * u) * Math.cos(Math.PI * 2.1 * u);
       const pulseBoost = Math.sin(Math.PI * u) * 0.85;
@@ -4227,15 +4510,17 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
       hover.clearTargets(Boolean(state.startup));
       return;
     }
+    const activePage = state.activePage;
     hover.evaluateTargets(S, L, {
       mouse: state.mouse,
       chromeOffset: hooks ? hooks.chromeOffset || null : null,
       interactive: true,
+      activePage,
       stage: state.stage,
       advancing: Boolean(state.advance),
       startup: false,
       scanStatus: hooks ? hooks.scanStatus || null : null,
-      pipAvailable: hooks && hooks.tauriLive ? Boolean(hooks.canSwitchDrive) : true,
+      pipAvailable: activePage === 'overview' && (hooks && hooks.tauriLive ? Boolean(hooks.canSwitchDrive) : true),
       warnDetailOpen: state.warnDetailOpen,
       settingsOpen: Boolean(hooks && hooks.settingsOpen),
     });
@@ -4243,22 +4528,29 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
 
   function cursorStyleAt(x, y, L, S, hooks = null) {
     if (state.startup) return 'default';
+    if (hooks && hooks.settingsOpen) return 'default';
+    const chromeOffset = hooks ? hooks.chromeOffset || null : null;
+    const scanStatus = hooks ? hooks.scanStatus || null : null;
+    if (L && L.settingsBtn && !(hooks && hooks.isDriveSwitching) && inChromeRect(x, y, L.settingsBtn, 2, chromeOffset, navSideOf(L))) {
+      return 'pointer';
+    }
+    if (state.mode === 'interactive' && !(hooks && hooks.isDriveSwitching) && L && L.nav && L.nav.some((n) => inNavHit(x, y, L, n, chromeOffset))) {
+      return 'pointer';
+    }
+    if (state.mode === 'interactive' && state.activePage !== 'overview') {
+      return 'default';
+    }
     if (S?.analysisDrillMode && S.analysisDrillPhase === 'active') {
       const uiAct = hover.drillUiAction();
-      if (uiAct === 'toggleLegend' || uiAct === 'closeExpanded' || hover.drillTarget()) return 'pointer';
+      if (uiAct === 'toggleLegend' || uiAct === 'openDrillList' || uiAct === 'closeExpanded' || hover.drillTarget()) return 'pointer';
       if (uiAct === 'legendBody' || uiAct === 'expandedCardBody') return 'default';
     }
     if (!S?.analysisDrillMode && S?.analysisDrill && hover.sectorTarget()) return 'pointer';
-    const chromeOffset = hooks ? hooks.chromeOffset || null : null;
-    const scanStatus = hooks ? hooks.scanStatus || null : null;
     const wdAvailable = Boolean(S && S.warnDetail && S.warnDetail.available);
     if (wdAvailable && (state.warnDetailOpen || (S.warnDetail.p || 0) > 0.2)) {
       const dr = computeWarnDetailRect(L);
       if (inWarnChromeRect(x, y, dr.close, 4, L, chromeOffset)) return 'pointer';
       if (inWarnChromeRect(x, y, dr, 0, L, chromeOffset)) return 'default';
-    }
-    if (L && L.settingsBtn && !(hooks && hooks.isDriveSwitching) && inChromeRect(x, y, L.settingsBtn, 2, chromeOffset, navSideOf(L))) {
-      return 'pointer';
     }
     if (hooks && hooks.canSwitchDrive && inChromeRect(x, y, pipHitRectOf(L), 0, chromeOffset, navSideOf(L))) return 'pointer';
     if (hooks && hooks.isDriveSwitching) return 'default';
@@ -4354,5 +4646,8 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAc
     handleAction,
     closeWarnDetail,
     clearHomeSettle,
+    navigateToPage,
+    getPageLayerAlphas,
+    setNavTabFocus,
   };
 }

@@ -1,0 +1,229 @@
+{
+  "31": {
+    "167": {
+      "darkPct": 94.08,
+      "residualExactPct": 0.0,
+      "common": {
+        "#171716": 1822,
+        "#181817": 791,
+        "#181816": 165,
+        "#181716": 151,
+        "#1a1814": 53
+      }
+    },
+    "237": {
+      "darkPct": 6.06,
+      "residualExactPct": 0.0,
+      "common": {
+        "#9f9c96": 2015,
+        "#fefdfb": 143,
+        "#f25408": 141,
+        "#fdfcfa": 139,
+        "#9e9b95": 123
+      }
+    }
+  },
+  "full-1200": {
+    "167": {
+      "darkPct": 94.14,
+      "residualExactPct": 0.0,
+      "common": {
+        "#32302d": 800,
+        "#262421": 360,
+        "#252421": 349,
+        "#2a2826": 321,
+        "#2d2b28": 227
+      }
+    },
+    "237": {
+      "darkPct": 6.14,
+      "residualExactPct": 0.0,
+      "common": {
+        "#9f9c96": 979,
+        "#9b9892": 226,
+        "#9e9b95": 149,
+        "#f25408": 138,
+        "#48262c": 136
+      }
+    }
+  },
+  "sparse-1200": {
+    "167": {
+      "darkPct": 0.08,
+      "residualExactPct": 27.72,
+      "common": {
+        "#e1dcd0": 1159,
+        "#e2ddd1": 1041,
+        "#e3ded2": 998,
+        "#e0dbcf": 228,
+        "#d1ccbf": 25
+      }
+    },
+    "237": {
+      "darkPct": 1.67,
+      "residualExactPct": 0.0,
+      "common": {
+        "#9f9c96": 1446,
+        "#9b9892": 484,
+        "#9d9a94": 171,
+        "#9e9b95": 158,
+        "#9c9993": 157
+      }
+    }
+  },
+  "sparse-3200": {
+    "167": {
+      "darkPct": 0.08,
+      "residualExactPct": 27.72,
+      "common": {
+        "#e1dcd0": 1159,
+        "#e2ddd1": 1041,
+        "#e3ded2": 998,
+        "#e0dbcf": 228,
+        "#d1ccbf": 25
+      }
+    },
+    "237": {
+      "darkPct": 1.67,
+      "residualExactPct": 0.0,
+      "common": {
+        "#9f9c96": 1492,
+        "#9b9892": 485,
+        "#9d9a94": 169,
+        "#9e9b95": 163,
+        "#f2f1ee": 147
+      }
+    }
+  },
+  "control-3200": {
+    "167": {
+      "darkPct": 0.08,
+      "residualExactPct": 27.72,
+      "common": {
+        "#e1dcd0": 1159,
+        "#e2ddd1": 1041,
+        "#e3ded2": 998,
+        "#e0dbcf": 228,
+        "#d1ccbf": 25
+      }
+    },
+    "237": {
+      "darkPct": 0.0,
+      "residualExactPct": 0.0,
+      "common": {
+        "#9f9c96": 1505,
+        "#9b9892": 487,
+        "#9e9b95": 193,
+        "#9d9a94": 169,
+        "#f2f1ee": 147
+      }
+    }
+  },
+  "bottom-3200": {
+    "167": {
+      "darkPct": 0.08,
+      "residualExactPct": 27.72,
+      "common": {
+        "#e1dcd0": 1159,
+        "#e2ddd1": 1041,
+        "#e3ded2": 998,
+        "#e0dbcf": 228,
+        "#d1ccbf": 25
+      }
+    },
+    "237": {
+      "darkPct": 1.61,
+      "residualExactPct": 0.0,
+      "common": {
+        "#9f9c96": 1414,
+        "#9b9892": 227,
+        "#9e9b95": 152,
+        "#f25408": 132,
+        "#f6f5f2": 130
+      }
+    }
+  },
+  "before": {
+    "167": {
+      "darkPct": 68.36,
+      "residualExactPct": 0.0,
+      "common": {
+        "#1e1d1c": 848,
+        "#5c5851": 590,
+        "#8d867a": 355,
+        "#5b5751": 215,
+        "#3b3936": 184
+      }
+    },
+    "237": {
+      "darkPct": 0.22,
+      "residualExactPct": 0.0,
+      "common": {
+        "#fcfbf8": 730,
+        "#fdfcf9": 513,
+        "#fcfbf9": 383,
+        "#f4f3f0": 253,
+        "#fbfaf7": 241
+      }
+    }
+  },
+  "files": {
+    "167": {
+      "darkPct": 68.36,
+      "residualExactPct": 0.0,
+      "common": {
+        "#1e1d1c": 848,
+        "#5c5851": 590,
+        "#8d867a": 355,
+        "#5b5751": 215,
+        "#3b3936": 184
+      }
+    },
+    "237": {
+      "darkPct": 0.22,
+      "residualExactPct": 0.0,
+      "common": {
+        "#fcfbf8": 730,
+        "#fdfcf9": 513,
+        "#fcfbf9": 383,
+        "#f4f3f0": 253,
+        "#fbfaf7": 241
+      }
+    },
+    "changedBelow100": 0
+  },
+  "recycle": {
+    "167": {
+      "darkPct": 68.36,
+      "residualExactPct": 0.0,
+      "common": {
+        "#1e1d1c": 848,
+        "#5c5851": 590,
+        "#8d867a": 355,
+        "#5b5751": 215,
+        "#3b3936": 184
+      }
+    },
+    "237": {
+      "darkPct": 0.22,
+      "residualExactPct": 0.0,
+      "common": {
+        "#fcfbf8": 730,
+        "#fdfcf9": 513,
+        "#fcfbf9": 383,
+        "#f4f3f0": 253,
+        "#fbfaf7": 241
+      }
+    },
+    "changedBelow100": 0
+  },
+  "geometry": {
+    "weightPct": 0.040023053278782535,
+    "residualPct": 99.95997694672121,
+    "rawDeg": 0.1440829918036171,
+    "netDeg": 0.10806224385271283,
+    "midlineCss": 0.3149690060379145,
+    "minDeg": 12.078832002506791,
+    "outsideGhostDeg": 307.799387129869
+  }
+}

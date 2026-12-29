@@ -1,0 +1,876 @@
+{
+  "env": {
+    "os": "win32 10.0.26300 x64",
+    "cpu": "AMD Ryzen 7 H 260 w/ Radeon 780M Graphics",
+    "logicalCpus": 16,
+    "node": "v24.16.0",
+    "browser": "Chrome/159.0.8154.113"
+  },
+  "fixture": "synthetic Tauri IPC (R1 contract), dist, Chrome headless, DPR 1",
+  "checks": [
+    {
+      "name": "01-no-prefetch-and-overview-baseline",
+      "value": {
+        "preRecycleCalls": 0,
+        "totalBytes": 818191269889,
+        "publicationId": "pub-r2-1"
+      }
+    },
+    {
+      "name": "02-four-rows-readonly-and-null-semantics",
+      "value": {
+        "statsTotal": "103.2 GB · 4 项",
+        "truncNotice": "仅显示前 80 条预览 · 检查上限 2,048 条",
+        "row2Size": "0 B",
+        "row3Origin": "原位置未知",
+        "row3Attr": "归属未知"
+      }
+    },
+    {
+      "name": "03-geometry-1280x800",
+      "value": {
+        "maxDelta": 0,
+        "anchorCount": 26
+      }
+    },
+    {
+      "name": "03-geometry-960x600",
+      "value": {
+        "maxDelta": 0,
+        "anchorCount": 26
+      }
+    },
+    {
+      "name": "03-geometry-720x450",
+      "value": {
+        "maxDelta": 0.006,
+        "anchorCount": 26
+      }
+    },
+    {
+      "name": "03-geometry-720x900",
+      "value": {
+        "maxDelta": 0,
+        "anchorCount": 26
+      }
+    },
+    {
+      "name": "03-geometry-1360x620",
+      "value": {
+        "maxDelta": 0,
+        "anchorCount": 26
+      }
+    },
+    {
+      "name": "04-in-preview-search-and-roundtrip-preserve",
+      "value": {
+        "sameDriveExtraIpc": 0,
+        "searchExtraIpc": 0,
+        "countDuringIme": 4,
+        "matchLowerName": [
+          "Report_Alpha.XLSX"
+        ],
+        "matchUpperPath": [
+          "Report_Alpha.XLSX"
+        ],
+        "preservedQuery": [
+          "QUARTERLY",
+          "QUARTERLY",
+          1
+        ],
+        "emptySearchText": "已加载的预览中没有匹配「no_match_xyz」的项目\n预览内搜索仅过滤当前已加载的 4 条记录（不请求后端），清除搜索可恢复全部预览。\n清除搜索",
+        "restoredCount": 4
+      }
+    },
+    {
+      "name": "05a-state-empty",
+      "value": {
+        "statsTotal": "0 B · 0 项",
+        "statePanel": "empty"
+      }
+    },
+    {
+      "name": "05b-state-truncated-80-and-scroll-preserve",
+      "value": {
+        "rowCount": 80,
+        "truncNotice": "仅显示前 80 条预览 · 已检查 2,048 / 2,048 条（触达上限）",
+        "extraIpc": 0,
+        "afterClearTop": 420,
+        "afterRoundtripTop": 420
+      }
+    },
+    {
+      "name": "05c-state-zero-entries-nonzero-stats",
+      "value": {
+        "statsTotal": "488.3 MB · 12 项",
+        "statePanel": "entries-unavailable"
+      }
+    },
+    {
+      "name": "05d-state-stats-failed",
+      "value": {
+        "statsTotal": "总量未知",
+        "statsMeta": "仅报预览口径 · 已保留 4 条（保留上限 80 · 检查上限 2,048）",
+        "rowCount": 4
+      }
+    },
+    {
+      "name": "05e-state-preview-failed-and-independent-retry",
+      "value": {
+        "statsTotal": "103.2 GB · 4 项",
+        "statePanel": "preview-error",
+        "retryArgs": [
+          "driveKey",
+          "requestId",
+          "volumeIdentity"
+        ]
+      }
+    },
+    {
+      "name": "05f-offline-volume-changed-and-late-packet-drop",
+      "value": {
+        "offlineCode": "drive_offline",
+        "volumeChangedCode": "volume_changed",
+        "droppedDelta": 1,
+        "ipcCount": 3
+      }
+    },
+    {
+      "name": "05g-state-unsupported-drive-and-back-overview",
+      "value": {
+        "errorCode": "unsupported_drive",
+        "backPage": "overview"
+      }
+    },
+    {
+      "name": "06-smallwin-long-path-unclipped",
+      "value": {
+        "fullPathPresent": true,
+        "textOverflow": "clip",
+        "whiteSpace": "normal",
+        "scrollWidth": 418,
+        "clientWidth": 418,
+        "scrollHeight": 54,
+        "clientHeight": 54,
+        "row0LogicalH": 104,
+        "noOverlapWithNextRow": true
+      }
+    },
+    {
+      "name": "07-return-overview-capacity-and-publish-unchanged",
+      "value": {
+        "pixelDiff": 0,
+        "totalBytes": 818191269889,
+        "publicationId": "pub-r2-1",
+        "ipcCmds": [
+          "recycle_preview"
+        ]
+      }
+    },
+    {
+      "name": "08-drive-switch-clears-stack-and-fetches-new-drive",
+      "value": {
+        "switched": true,
+        "recycleCallsBeforeEnterD": 0,
+        "driveKey": "D",
+        "volumeIdentity": "serial:BBBB-2222",
+        "queryCleared": true,
+        "scrollReset": true,
+        "statsTotal": "17.7 GB · 2 项",
+        "rowNames": [
+          "MediaBackup_D.mp4",
+          "ProjectSnapshot.tar.gz"
+        ],
+        "recycleArgsD": {
+          "driveKey": "D",
+          "volumeIdentity": "serial:BBBB-2222",
+          "requestId": "rp_2_my9ac8u6"
+        },
+        "forbiddenWriteCount": 0
+      }
+    }
+  ],
+  "geometry": {
+    "1280x800": {
+      "sc": 1,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "card.x": {
+          "expected": 876,
+          "actual": 876,
+          "delta": 0
+        },
+        "card.y": {
+          "expected": 100,
+          "actual": 100,
+          "delta": 0
+        },
+        "card.w": {
+          "expected": 348,
+          "actual": 348,
+          "delta": 0
+        },
+        "card.h": {
+          "expected": 106,
+          "actual": 106,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "col.icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "col.name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "col.size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "col.attr": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "col.time": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "col.state": {
+          "expected": 1200,
+          "actual": 1200,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 392,
+          "actual": 392,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 560,
+          "actual": 560,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    },
+    "960x600": {
+      "sc": 0.75,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "card.x": {
+          "expected": 876,
+          "actual": 876,
+          "delta": 0
+        },
+        "card.y": {
+          "expected": 100,
+          "actual": 100,
+          "delta": 0
+        },
+        "card.w": {
+          "expected": 348,
+          "actual": 348,
+          "delta": 0
+        },
+        "card.h": {
+          "expected": 106,
+          "actual": 106,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "col.icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "col.name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "col.size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "col.attr": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "col.time": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "col.state": {
+          "expected": 1200,
+          "actual": 1200,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 392,
+          "actual": 392,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 560,
+          "actual": 560,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    },
+    "720x450": {
+      "sc": 0.555,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 55.994,
+          "delta": 0.006
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1223.994,
+          "delta": 0.006
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "card.x": {
+          "expected": 876,
+          "actual": 875.994,
+          "delta": 0.006
+        },
+        "card.y": {
+          "expected": 100,
+          "actual": 100,
+          "delta": 0
+        },
+        "card.w": {
+          "expected": 348,
+          "actual": 348,
+          "delta": 0
+        },
+        "card.h": {
+          "expected": 106,
+          "actual": 106,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 55.994,
+          "delta": 0.006
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "col.icon": {
+          "expected": 124,
+          "actual": 123.994,
+          "delta": 0.006
+        },
+        "col.name": {
+          "expected": 152,
+          "actual": 151.994,
+          "delta": 0.006
+        },
+        "col.size": {
+          "expected": 716,
+          "actual": 715.994,
+          "delta": 0.006
+        },
+        "col.attr": {
+          "expected": 746,
+          "actual": 745.994,
+          "delta": 0.006
+        },
+        "col.time": {
+          "expected": 930,
+          "actual": 929.994,
+          "delta": 0.006
+        },
+        "col.state": {
+          "expected": 1200,
+          "actual": 1199.994,
+          "delta": 0.006
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 392,
+          "actual": 392,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 560,
+          "actual": 560,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0.006
+    },
+    "720x900": {
+      "sc": 0.5625,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "card.x": {
+          "expected": 876,
+          "actual": 876,
+          "delta": 0
+        },
+        "card.y": {
+          "expected": 100,
+          "actual": 100,
+          "delta": 0
+        },
+        "card.w": {
+          "expected": 348,
+          "actual": 348,
+          "delta": 0
+        },
+        "card.h": {
+          "expected": 106,
+          "actual": 106,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "col.icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "col.name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "col.size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "col.attr": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "col.time": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "col.state": {
+          "expected": 1200,
+          "actual": 1200,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 392,
+          "actual": 392,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 560,
+          "actual": 560,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    },
+    "1360x620": {
+      "sc": 0.775,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "card.x": {
+          "expected": 876,
+          "actual": 876,
+          "delta": 0
+        },
+        "card.y": {
+          "expected": 100,
+          "actual": 100,
+          "delta": 0
+        },
+        "card.w": {
+          "expected": 348,
+          "actual": 348,
+          "delta": 0
+        },
+        "card.h": {
+          "expected": 106,
+          "actual": 106,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "col.icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "col.name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "col.size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "col.attr": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "col.time": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "col.state": {
+          "expected": 1200,
+          "actual": 1200,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 392,
+          "actual": 392,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 560,
+          "actual": 560,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 84,
+          "actual": 84,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    }
+  },
+  "ok": true
+}

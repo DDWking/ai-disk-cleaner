@@ -1,6 +1,6 @@
 {
   "phase": "after",
-  "baseUrl": "http://127.0.0.1:54058",
+  "baseUrl": "http://127.0.0.1:59646",
   "sizes": [
     {
       "key": "default-960x600",

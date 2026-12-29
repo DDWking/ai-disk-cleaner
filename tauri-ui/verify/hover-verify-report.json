@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-29T12:33:39.859Z",
+  "timestamp": "2026-12-29T18:07:29.283Z",
   "assertions": [
     {
       "name": "元素1-顶部导航页签悬停动效与 cursor=pointer 通过",
@@ -42,7 +42,7 @@
       "ok": true,
       "detail": {
         "secDiff": {
-          "diffPixels": 25036,
+          "diffPixels": 25015,
           "maxDelta": 238
         },
         "cacheTriggered": "cache"
@@ -53,7 +53,7 @@
       "ok": true,
       "detail": {
         "brandDiff": {
-          "diffPixels": 654,
+          "diffPixels": 653,
           "maxDelta": 224
         },
         "warnDiff": {
@@ -71,7 +71,7 @@
           "maxDelta": 241
         },
         "cfgDiffClose": {
-          "diffPixels": 517,
+          "diffPixels": 520,
           "maxDelta": 231
         }
       }
@@ -109,7 +109,7 @@
       "ok": true,
       "detail": {
         "snapDiff": {
-          "diffPixels": 12757,
+          "diffPixels": 12816,
           "maxDelta": 239
         },
         "active": "data"
@@ -120,32 +120,32 @@
       "ok": true,
       "detail": {
         "idle": {
-          "frames": 231,
-          "avgMs": 6.53,
+          "frames": 247,
+          "avgMs": 6.09,
           "p50Ms": 6.1,
-          "p95Ms": 12,
-          "p99Ms": 12.1,
-          "maxMs": 12.2,
+          "p95Ms": 6.2,
+          "p99Ms": 6.3,
+          "maxMs": 12,
           "gt25ms": 0,
           "gt34ms": 0
         },
         "sweepHome": {
-          "frames": 284,
-          "avgMs": 7.08,
+          "frames": 321,
+          "avgMs": 6.25,
           "p50Ms": 6.1,
-          "p95Ms": 12.1,
-          "p99Ms": 12.2,
+          "p95Ms": 6.2,
+          "p99Ms": 12,
           "maxMs": 12.2,
           "gt25ms": 0,
           "gt34ms": 0
         },
         "sweepConfig": {
-          "frames": 188,
-          "avgMs": 8.03,
+          "frames": 219,
+          "avgMs": 6.86,
           "p50Ms": 6.1,
-          "p95Ms": 12.2,
+          "p95Ms": 12.1,
           "p99Ms": 12.2,
-          "maxMs": 12.3,
+          "maxMs": 12.2,
           "gt25ms": 0,
           "gt34ms": 0
         }
@@ -190,11 +190,11 @@
       "maxDelta": 241
     },
     "sectorReal": {
-      "diffPixels": 25036,
+      "diffPixels": 25015,
       "maxDelta": 238
     },
     "brand": {
-      "diffPixels": 654,
+      "diffPixels": 653,
       "maxDelta": 224
     },
     "warnLine": {
@@ -206,11 +206,11 @@
       "maxDelta": 241
     },
     "cfgClose": {
-      "diffPixels": 517,
+      "diffPixels": 520,
       "maxDelta": 231
     },
     "sectorSnapshot": {
-      "diffPixels": 12757,
+      "diffPixels": 12816,
       "maxDelta": 239
     }
   },
@@ -238,32 +238,32 @@
   },
   "rafAfter": {
     "idle": {
-      "frames": 231,
-      "avgMs": 6.53,
+      "frames": 247,
+      "avgMs": 6.09,
       "p50Ms": 6.1,
-      "p95Ms": 12,
-      "p99Ms": 12.1,
-      "maxMs": 12.2,
+      "p95Ms": 6.2,
+      "p99Ms": 6.3,
+      "maxMs": 12,
       "gt25ms": 0,
       "gt34ms": 0
     },
     "sweepHome": {
-      "frames": 284,
-      "avgMs": 7.08,
+      "frames": 321,
+      "avgMs": 6.25,
       "p50Ms": 6.1,
-      "p95Ms": 12.1,
-      "p99Ms": 12.2,
+      "p95Ms": 6.2,
+      "p99Ms": 12,
       "maxMs": 12.2,
       "gt25ms": 0,
       "gt34ms": 0
     },
     "sweepConfig": {
-      "frames": 188,
-      "avgMs": 8.03,
+      "frames": 219,
+      "avgMs": 6.86,
       "p50Ms": 6.1,
-      "p95Ms": 12.2,
+      "p95Ms": 12.1,
       "p99Ms": 12.2,
-      "maxMs": 12.3,
+      "maxMs": 12.2,
       "gt25ms": 0,
       "gt34ms": 0
     }

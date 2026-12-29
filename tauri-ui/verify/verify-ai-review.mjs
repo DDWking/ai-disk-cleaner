@@ -7,7 +7,7 @@ function installReview() {
   Object.assign(mock.receipt, {scopeTotal:5,summary:{suggested:3,protected:1,review:1,insufficient:0,selected:0}});
   for (const [i,row] of rows.entries()) {
     Object.assign(row, { displayName:['安装包归档','旧版工具包','下载缓存','个人作品','录音素材'][i],
-      bytes:[54000000,12000000,24000000,65000000,63000000][i],bucket:i===4?'data':'cache',
+      bytes:[54000000,12000000,24000000,65000000,63000000][i],shareBytes:undefined,attributionStatus:undefined,bucket:i===4?'data':'cache',
       source:['ai','cache','ai','local','ai'][i], refined:i===1, evidenceRefs:['name','markers'],
       purpose:i===3?'个人创作资料':'下载的安装文件', reason:i===3?'子层包含个人资料。':'名称和安装包标记与工具安装文件相符。',
       impact:i===3?'可能失去原始作品。':'离线重新安装时可能缺少安装文件。',
@@ -116,7 +116,7 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await check('reopen via sector enters in-place drill and keeps selection intact',`state().analysis.phase==='drill' && state().analysis.bucket==='cache' && state().analysis.selected===1 && state().analysis.bytes===54000000 && state().analysis.layoutMode!=='lane' && Math.abs(mock.screenPose().cx-${p4ReadyPose.cx})<0.01 && Math.abs(mock.screenPose().cy-${p4ReadyPose.cy})<0.01`);
   await press('close');
   await check('returning from sector drill preserves summary selection',`state().analysis.phase==='summary' && has('已选 1') && state().analysis.selected===1`);
-  await run(`(async()=>{mock.resetReview();mock.rows[0].shareBytes=42000000;mock.rows[3].bytes=23000000;mock.versions=[mock.receipt];await __dashao.startScan();mock.finish();})()`);await settle();
+  await run(`(async()=>{mock.resetReview();mock.rows[0].shareBytes=42000000;mock.rows[3].bytes=23000000;for(const r of mock.rows){if(r.shareBytes==null)r.shareBytes=r.bytes;r.attributionStatus='trusted';}mock.versions=[mock.receipt];await __dashao.startScan();mock.finish();})()`);await settle();
   await check('rescan restores no selections',`has('已选 0') && !state().analysis.selected && !mark()`);
   await clickAt(await run('mock.point()'));await run('jump(205)');
   await check('protected drill only allows keep',`state().analysis.drill.tour.objectId==='id3' && !btn('add') && !!btn('keep') && bar().innerText.includes('这一项要保护')`);
@@ -152,7 +152,7 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await viewport(1280,800);
   for (const n of [40,41,100]) {
     await run(`(async()=>{
-      const base=mock.rows[0]; mock.rows.splice(0,mock.rows.length,...Array.from({length:${n}},(_,i)=>({...base,objectId:'page'+i,displayName:'分页'+i,bytes:1000,shareBytes:1000})));
+      const base=mock.rows[0]; mock.rows.splice(0,mock.rows.length,...Array.from({length:${n}},(_,i)=>({...base,objectId:'page'+i,displayName:'分页'+i,bytes:1000,shareBytes:1000,attributionStatus:'trusted'})));
       mock.versions=[{...mock.receipt,scopeTotal:${n},summary:{suggested:${n},review:0,protected:0,insufficient:0}}];
       await __dashao.startScan();mock.finish(); window.pagesStart=mock.count('ai_items');
     })()`);await settle();

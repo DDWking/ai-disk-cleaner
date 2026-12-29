@@ -1,0 +1,1092 @@
+{
+  "env": {
+    "os": "win32 10.0.26300 x64",
+    "cpu": "AMD Ryzen 7 H 260 w/ Radeon 780M Graphics",
+    "logicalCpus": 16,
+    "node": "v24.16.0",
+    "browser": "Chrome/159.0.8154.113"
+  },
+  "fixture": "synthetic Tauri IPC, dist, Chrome headless, DPR 1",
+  "checks": [
+    {
+      "name": "no-scan",
+      "value": {
+        "mode": "no_scan",
+        "page": "overview",
+        "reads": 0,
+        "scans": 0,
+        "guide": true
+      }
+    },
+    {
+      "name": "read-only root",
+      "value": {
+        "calls": 1,
+        "scan": 1,
+        "generation": 11,
+        "token": null,
+        "checkboxes": 0,
+        "rows": [
+          "b",
+          "a",
+          "iso",
+          "zip",
+          "doc",
+          "ln"
+        ],
+        "link": "归档快捷方式\n大小未知\n符号链接",
+        "date": "",
+        "icon": "layers",
+        "mtime": "2025-01-01 17:00"
+      }
+    },
+    {
+      "name": "geometry 1280x800",
+      "value": {
+        "maxDelta": 0,
+        "count": 29
+      }
+    },
+    {
+      "name": "geometry 720x450",
+      "value": {
+        "maxDelta": 0.006,
+        "count": 29
+      }
+    },
+    {
+      "name": "geometry 720x900",
+      "value": {
+        "maxDelta": 0,
+        "count": 29
+      }
+    },
+    {
+      "name": "geometry 1360x620",
+      "value": {
+        "maxDelta": 0,
+        "count": 29
+      }
+    },
+    {
+      "name": "geometry 960x600",
+      "value": {
+        "maxDelta": 0,
+        "count": 29
+      }
+    },
+    {
+      "name": "keys, double click, arrow, crumbs, up, empty, blocked link",
+      "value": {
+        "next": "a",
+        "prev": "b",
+        "sub": "sub",
+        "dirSize": "大小未知",
+        "zero": "0",
+        "crumbs": [
+          "C:\\",
+          "B 项目",
+          "资料"
+        ],
+        "level": "projects",
+        "root": "root",
+        "empty": "当前目录为空\n该目录下没有可显示的文件或子文件夹。",
+        "linkCalls": 0
+      }
+    },
+    {
+      "name": "retry and parent from errors",
+      "value": [
+        [
+          "permission_denied",
+          "无权限访问该目录",
+          "root",
+          true
+        ],
+        [
+          "stale",
+          "目录快照已过期",
+          "root",
+          true
+        ],
+        [
+          "volume_changed",
+          "磁盘卷已变化或离线",
+          "root",
+          true
+        ]
+      ]
+    },
+    {
+      "name": "backend sort",
+      "value": [
+        [
+          "name_asc",
+          null,
+          "root",
+          0,
+          "a"
+        ],
+        [
+          "size_desc",
+          null,
+          "root",
+          0,
+          "b"
+        ]
+      ]
+    },
+    {
+      "name": "IME, debounce, search, clear, ancestor scroll",
+      "value": {
+        "imeCalls": 0,
+        "imeDepth": 1,
+        "query": "镜像",
+        "token": "root",
+        "debounce": 255,
+        "calls": 1,
+        "names": [
+          "工作镜像.iso"
+        ],
+        "restored": [
+          86,
+          1716,
+          true
+        ],
+        "ancestor": [
+          "项目",
+          "项目",
+          990,
+          81
+        ],
+        "unfilteredTop": 1716
+      }
+    },
+    {
+      "name": "out-of-order search",
+      "value": {
+        "dropped": 2,
+        "wrong": [],
+        "restored": 1716
+      }
+    },
+    {
+      "name": "unknown count and late folder insertion",
+      "value": {
+        "stats": "已加载 200 项 · 还有更多",
+        "focus": "mixed188",
+        "offset": 0,
+        "folder": "mixed200",
+        "firstFile": "mixed0"
+      }
+    },
+    {
+      "name": "Esc focus",
+      "value": [
+        "overview",
+        "nav-tab-overview"
+      ]
+    },
+    {
+      "name": "drawer vs Demo, frozen viewport and two Esc",
+      "value": {
+        "initial": "files-detail-close",
+        "trapped": true,
+        "elapsed": 503.0169999975942,
+        "duration": 500,
+        "expected": [
+          806,
+          92,
+          434,
+          676
+        ],
+        "actual": [
+          806,
+          92,
+          434,
+          676
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "top": 1716,
+        "frozen": 1716,
+        "noAI": true,
+        "restored": [
+          true,
+          "p26",
+          1716,
+          "files"
+        ],
+        "second": "overview"
+      }
+    },
+    {
+      "name": "stale, rename, refresh, link and focus",
+      "value": {
+        "newer": "详情\n×\n工作镜像.iso\n\nC:\\工作镜像.iso\n\n已变化，刷新后查看最新列表\n刷新\n大小\n175 B\n类型\n磁盘镜像 (.iso)\n修改时间\n2025-01-01 17:16\n访问状态\n属性可读 · 只读标记",
+        "restored": "iso",
+        "renamed": "详情\n×\n工作镜像.iso\n已变化，刷新后查看最新列表\n刷新",
+        "refresh": 1,
+        "link": "详情\n×\n归档快捷方式\n\nC:\\归档快捷方式\n\n大小\n大小未知\n类型\n符号链接\n修改时间\n未知\n访问状态\n仅链接本身，未跟随"
+      }
+    },
+    {
+      "name": "100k / 5s",
+      "value": {
+        "pages": 500,
+        "entries": 100000,
+        "maxCursors": 1,
+        "loadMs": 9154,
+        "elapsedMs": 5012,
+        "frames": 567,
+        "peak": 32,
+        "maxVisible": 8,
+        "maxBefore": 12,
+        "maxAfter": 12,
+        "longTasks": []
+      }
+    },
+    {
+      "name": "exact path / complete denominator / focus loop",
+      "value": {
+        "other": [
+          "同名",
+          false,
+          "占当前盘总量 12.5%"
+        ],
+        "exact": [
+          "同名",
+          true,
+          "占当前盘总量 12.5%"
+        ],
+        "child": [
+          "同名",
+          false,
+          "占当前盘总量 5%"
+        ],
+        "invalid": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "forward": "打开卡片",
+        "wrap": "files-detail-close",
+        "back": "打开卡片",
+        "text": "详情\n×\n同名\n\nC:\\左侧\\同名\n\n大小\n25 B\n类型\n文件夹\n修改时间\n2025-01-01 17:00\n直接子项\n4 项\n访问状态\n属性可读 · 只读标记\n占当前盘总量 12.5%\nAI 依据\n待核对\n\n存在工作资料。\n\n影响：可能影响项目。\n\n打开卡片"
+      }
+    },
+    {
+      "name": "720x450",
+      "value": {
+        "rect": [
+          26.996875762939453,
+          57.060001373291016,
+          666,
+          375.17999267578125
+        ],
+        "count": 15,
+        "clipped": []
+      }
+    },
+    {
+      "name": "P4 exact card on second page",
+      "value": [
+        "overview",
+        "cards",
+        "object-77"
+      ]
+    },
+    {
+      "name": "invalidations and late packet",
+      "value": {
+        "directory": [
+          true,
+          "已切换目录，详情已关闭"
+        ],
+        "rescan": [
+          true,
+          "正在重新扫描，详情已关闭"
+        ],
+        "switched": true,
+        "disk": [
+          true,
+          "已切换磁盘，详情已关闭"
+        ],
+        "late": false
+      }
+    },
+    {
+      "name": "detail IPC audit",
+      "value": {
+        "reads": 17,
+        "malformed": 0,
+        "prohibited": 0,
+        "pages": 2
+      }
+    }
+  ],
+  "geometry": {
+    "1280x800": {
+      "sc": 1,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "groupY": {
+          "expected": 440,
+          "actual": 440,
+          "delta": 0
+        },
+        "groupH": {
+          "expected": 36,
+          "actual": 36,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "sortX": {
+          "expected": 528,
+          "actual": 528,
+          "delta": 0
+        },
+        "icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "kind": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "mtime": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "action": {
+          "expected": 1196,
+          "actual": 1196,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 374,
+          "actual": 374,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 542,
+          "actual": 542,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row5.y": {
+          "expected": 608,
+          "actual": 608,
+          "delta": 0
+        },
+        "row5.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row6.y": {
+          "expected": 674,
+          "actual": 674,
+          "delta": 0
+        },
+        "row6.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    },
+    "720x450": {
+      "sc": 0.555,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 55.994,
+          "delta": 0.006
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1223.994,
+          "delta": 0.006
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "groupY": {
+          "expected": 440,
+          "actual": 440,
+          "delta": 0
+        },
+        "groupH": {
+          "expected": 36,
+          "actual": 36,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 55.994,
+          "delta": 0.006
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "sortX": {
+          "expected": 528,
+          "actual": 527.994,
+          "delta": 0.006
+        },
+        "icon": {
+          "expected": 124,
+          "actual": 123.994,
+          "delta": 0.006
+        },
+        "name": {
+          "expected": 152,
+          "actual": 151.994,
+          "delta": 0.006
+        },
+        "size": {
+          "expected": 716,
+          "actual": 715.994,
+          "delta": 0.006
+        },
+        "kind": {
+          "expected": 746,
+          "actual": 745.994,
+          "delta": 0.006
+        },
+        "mtime": {
+          "expected": 930,
+          "actual": 929.994,
+          "delta": 0.006
+        },
+        "action": {
+          "expected": 1196,
+          "actual": 1195.994,
+          "delta": 0.006
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 374,
+          "actual": 374,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 542,
+          "actual": 542,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row5.y": {
+          "expected": 608,
+          "actual": 608,
+          "delta": 0
+        },
+        "row5.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row6.y": {
+          "expected": 674,
+          "actual": 674,
+          "delta": 0
+        },
+        "row6.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0.006
+    },
+    "720x900": {
+      "sc": 0.5625,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "groupY": {
+          "expected": 440,
+          "actual": 440,
+          "delta": 0
+        },
+        "groupH": {
+          "expected": 36,
+          "actual": 36,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "sortX": {
+          "expected": 528,
+          "actual": 528,
+          "delta": 0
+        },
+        "icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "kind": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "mtime": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "action": {
+          "expected": 1196,
+          "actual": 1196,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 374,
+          "actual": 374,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 542,
+          "actual": 542,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row5.y": {
+          "expected": 608,
+          "actual": 608,
+          "delta": 0
+        },
+        "row5.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row6.y": {
+          "expected": 674,
+          "actual": 674,
+          "delta": 0
+        },
+        "row6.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    },
+    "1360x620": {
+      "sc": 0.775,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "groupY": {
+          "expected": 440,
+          "actual": 440,
+          "delta": 0
+        },
+        "groupH": {
+          "expected": 36,
+          "actual": 36,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "sortX": {
+          "expected": 528,
+          "actual": 528,
+          "delta": 0
+        },
+        "icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "kind": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "mtime": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "action": {
+          "expected": 1196,
+          "actual": 1196,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 374,
+          "actual": 374,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 542,
+          "actual": 542,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row5.y": {
+          "expected": 608,
+          "actual": 608,
+          "delta": 0
+        },
+        "row5.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row6.y": {
+          "expected": 674,
+          "actual": 674,
+          "delta": 0
+        },
+        "row6.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    },
+    "960x600": {
+      "sc": 0.75,
+      "anchors": {
+        "left": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "right": {
+          "expected": 1224,
+          "actual": 1224,
+          "delta": 0
+        },
+        "headerY": {
+          "expected": 274,
+          "actual": 274,
+          "delta": 0
+        },
+        "headerH": {
+          "expected": 34,
+          "actual": 34,
+          "delta": 0
+        },
+        "groupY": {
+          "expected": 440,
+          "actual": 440,
+          "delta": 0
+        },
+        "groupH": {
+          "expected": 36,
+          "actual": 36,
+          "delta": 0
+        },
+        "search.x": {
+          "expected": 56,
+          "actual": 56,
+          "delta": 0
+        },
+        "search.y": {
+          "expected": 214,
+          "actual": 214,
+          "delta": 0
+        },
+        "search.w": {
+          "expected": 452,
+          "actual": 452,
+          "delta": 0
+        },
+        "search.h": {
+          "expected": 42,
+          "actual": 42,
+          "delta": 0
+        },
+        "sortX": {
+          "expected": 528,
+          "actual": 528,
+          "delta": 0
+        },
+        "icon": {
+          "expected": 124,
+          "actual": 124,
+          "delta": 0
+        },
+        "name": {
+          "expected": 152,
+          "actual": 152,
+          "delta": 0
+        },
+        "size": {
+          "expected": 716,
+          "actual": 716,
+          "delta": 0
+        },
+        "kind": {
+          "expected": 746,
+          "actual": 746,
+          "delta": 0
+        },
+        "mtime": {
+          "expected": 930,
+          "actual": 930,
+          "delta": 0
+        },
+        "action": {
+          "expected": 1196,
+          "actual": 1196,
+          "delta": 0
+        },
+        "row1.y": {
+          "expected": 308,
+          "actual": 308,
+          "delta": 0
+        },
+        "row1.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row2.y": {
+          "expected": 374,
+          "actual": 374,
+          "delta": 0
+        },
+        "row2.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row3.y": {
+          "expected": 476,
+          "actual": 476,
+          "delta": 0
+        },
+        "row3.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row4.y": {
+          "expected": 542,
+          "actual": 542,
+          "delta": 0
+        },
+        "row4.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row5.y": {
+          "expected": 608,
+          "actual": 608,
+          "delta": 0
+        },
+        "row5.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        },
+        "row6.y": {
+          "expected": 674,
+          "actual": 674,
+          "delta": 0
+        },
+        "row6.h": {
+          "expected": 66,
+          "actual": 66,
+          "delta": 0
+        }
+      },
+      "maxDelta": 0
+    }
+  }
+}

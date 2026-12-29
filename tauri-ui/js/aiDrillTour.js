@@ -8,6 +8,7 @@
 import { E, clamp01 } from './demo/kit.js';
 import { BLADE_REST } from './demo/state.js';
 import {
+  ATTRIBUTION_STATUS,
   DRILL_BATCH_SIZE,
   DRILL_GAP_DEG,
   computeDrillProjection,
@@ -244,15 +245,11 @@ export function advanceTourBlade(blade, rawDt) {
   }
 }
 
-/** 与 aiDrill.js 保持一致的只读份额口径：shareBytes -> attributableBytes -> bytes。 */
+/** 严格只读 trusted 项的 shareBytes，禁止任何回退至原始 bytes 的比例计算分支。 */
 export function computeItemWeight(item) {
-  if (!item) return 0;
-  const rawW =
-    item.shareBytes != null
-      ? Number(item.shareBytes)
-      : item.attributableBytes != null
-        ? Number(item.attributableBytes)
-        : Number(item.bytes);
+  if (!item || item.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED) return 0;
+  if (item.shareBytes === null || item.shareBytes === undefined) return 0;
+  const rawW = Number(item.shareBytes);
   return Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
 }
 
@@ -294,8 +291,9 @@ export function buildTourQueue(cards, sort = 'risk', p4Order = null) {
 
 /**
  * 计算当前批次对应的圆环投影：
- * - 首批（batchIndex === 0）：严格沿用棒 A 全桶投影 computeDrillProjection(fullCards, bucketBytes)，保证棒 A/B 金样与降级口径零漂移；
- * - 后续批（batchIndex >= 1）：若全桶非 unattributed，则取本批 ≤5 项并按本批可归属字节归一走 §3 computeDrillProjection 重绘段。
+ * - 首批与后批严格共用同一桶级可信度门禁（fullProjectionStatus !== 'ok' 或桶级非 trusted 时严禁后批复活伪段）；
+ * - 首批（batchIndex === 0）：沿用棒 A 全桶投影 computeDrillProjection(fullCards, bucketBytes, { attribution })；
+ * - 后续批（batchIndex >= 1）：仅在全桶 trusted 且本批各项均 trusted 带合法 shareBytes 时按本批 shareBytes 归一重绘段。
  */
 export function computeBatchProjection(
   fullCards,
@@ -303,34 +301,56 @@ export function computeBatchProjection(
   bucketBytes,
   batchIndex,
   fullProjectionStatus,
-  { viewScale = 1, poseScale = 1 } = {},
+  { viewScale = 1, poseScale = 1, attribution = null } = {},
 ) {
-  if (fullProjectionStatus === 'unattributed' || fullProjectionStatus === 'empty') {
+  if (
+    fullProjectionStatus !== 'ok' ||
+    (attribution && attribution.status !== ATTRIBUTION_STATUS.TRUSTED)
+  ) {
     return {
-      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale }),
+      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale, attribution }),
       isBatchLocal: false,
     };
   }
   const bIdx = Math.max(0, Number(batchIndex) || 0);
   if (bIdx === 0 || !Array.isArray(tourQueue) || tourQueue.length <= DRILL_BATCH_SIZE) {
     return {
-      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale }),
+      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale, attribution }),
       isBatchLocal: false,
     };
   }
   const start = bIdx * DRILL_BATCH_SIZE;
   const batchItems = tourQueue.slice(start, start + DRILL_BATCH_SIZE);
-  const batchBytes = batchItems.reduce((acc, it) => acc + computeItemWeight(it), 0);
-  if (batchItems.length === 0 || batchBytes <= 0) {
+  if (
+    batchItems.length === 0 ||
+    batchItems.some(
+      (it) =>
+        !it ||
+        it.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED ||
+        it.shareBytes === null ||
+        it.shareBytes === undefined,
+    )
+  ) {
     return {
-      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale }),
+      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale, attribution }),
       isBatchLocal: false,
     };
   }
-  const batchProj = computeDrillProjection(batchItems, batchBytes, { viewScale, poseScale });
-  if (batchProj.status !== 'ok') {
+  const batchBytes = batchItems.reduce((acc, it) => acc + computeItemWeight(it), 0);
+  if (batchBytes <= 0) {
     return {
-      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale }),
+      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale, attribution }),
+      isBatchLocal: false,
+    };
+  }
+  const batchProj = computeDrillProjection(batchItems, batchBytes, {
+    viewScale,
+    poseScale,
+    attribution: { status: ATTRIBUTION_STATUS.TRUSTED, reason: null },
+  });
+  if (batchProj.status !== 'ok' || batchProj.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED) {
+    return {
+      projection: computeDrillProjection(fullCards, bucketBytes, { viewScale, poseScale, attribution }),
       isBatchLocal: false,
     };
   }

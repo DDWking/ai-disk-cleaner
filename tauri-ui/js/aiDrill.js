@@ -25,6 +25,51 @@ export const DRILL_GAP_DEG = 1.1;
 export const DRILL_MAX_SEGMENTS = 12;
 export const DRILL_BATCH_SIZE = 5;
 export const DRILL_MIN_ARC_PX = 32;
+// 棒 E2 微项判定阈值：与 §3 独立段最小净弧长 32 CSS px 同源（1280×800 下 θmin ≈ 12.0788°）
+export const DRILL_MICRO_ARC_PX = DRILL_MIN_ARC_PX;
+
+export const ATTRIBUTION_STATUS = Object.freeze({
+  TRUSTED: 'trusted',
+  UNATTRIBUTED: 'unattributed',
+});
+
+export const ATTRIBUTION_REASON = Object.freeze({
+  MISSING_SHARE: 'missing_share',
+  INVALID_SHARE: 'invalid_share',
+  ZERO_SHARE: 'zero_share',
+  NO_CARDS: 'no_cards',
+  OVERFLOW: 'overflow',
+});
+
+export function unattributedNoticeText(reason) {
+  switch (reason) {
+    case ATTRIBUTION_REASON.OVERFLOW:
+      return '份额合计超出分类总量，暂不能拆分占比，已保留原分类环';
+    case ATTRIBUTION_REASON.ZERO_SHARE:
+      return '本类建议项份额均为 0，暂不能拆分占比，已保留原分类环';
+    case ATTRIBUTION_REASON.INVALID_SHARE:
+      return '份额校验未通过，暂不能拆分占比，已保留原分类环';
+    case ATTRIBUTION_REASON.NO_CARDS:
+      return '该分类暂无可展开的建议项';
+    case ATTRIBUTION_REASON.MISSING_SHARE:
+    default:
+      return '缺少可信份额，暂不能拆分占比，已保留原分类环';
+  }
+}
+
+export function unattributedShortStatus(reason) {
+  switch (reason) {
+    case ATTRIBUTION_REASON.OVERFLOW:
+      return '存在目录重叠，暂不能拆占比';
+    case ATTRIBUTION_REASON.ZERO_SHARE:
+      return '份额全为 0，暂不能拆占比';
+    case ATTRIBUTION_REASON.INVALID_SHARE:
+      return '份额校验未通过，暂不能拆占比';
+    case ATTRIBUTION_REASON.MISSING_SHARE:
+    default:
+      return '暂不能拆占比，保留原环';
+  }
+}
 
 export const DRILL_RING = Object.freeze({
   in: RING.in,
@@ -43,7 +88,17 @@ export const DRILL_ITEM_INK = Object.freeze([
 ]);
 export const DRILL_GROUP_INK = '#494640';
 export const DRILL_TAIL_INK = '#57534c';
-export const DRILL_RESIDUAL_INK = '#e3ded2';
+// 棒 E2 余量中性暗底（无等级色相、清晰区隔深墨建议段与浅色外细环）与 45° 细纹底纹参数
+export const DRILL_RESIDUAL_INK = '#7c7871';
+export const DRILL_RESIDUAL_HATCH = Object.freeze({
+  base: DRILL_RESIDUAL_INK,
+  stripe: 'rgba(255,254,249,0.17)',
+  swatchStripe: 'rgba(255,254,249,0.28)',
+  border: 'rgba(24,24,23,0.14)',
+  angleDeg: -45,
+  spacingPx: 6.5,
+  lineWidthPx: 1.2,
+});
 export const DRILL_GHOST_MIX_COLOR = '#f1ede4';
 export const DRILL_GHOST_MIX_RATIO = 0.62;
 
@@ -109,118 +164,239 @@ function chunkIntoBatches(entries, batchSize = DRILL_BATCH_SIZE) {
   return batches;
 }
 
+function makeUnattributedProjection({
+  status = 'unattributed',
+  reason = ATTRIBUTION_REASON.MISSING_SHARE,
+  bucketBytes,
+  weightSum = 0,
+  residualBytes = 0,
+  thetaMinDeg,
+  maxSegments,
+  deduped = [],
+  batches = [],
+}) {
+  return {
+    status,
+    attributionStatus: ATTRIBUTION_STATUS.UNATTRIBUTED,
+    attributionReason: reason,
+    bucketBytes,
+    weightSum,
+    residualBytes,
+    thetaMinDeg,
+    maxSegments,
+    itemCount: deduped.length,
+    positiveCount: deduped.filter((x) => x.w > 0).length,
+    batchCount: batches.length,
+    zeroShareIds: deduped.filter((x) => x.w <= 0).map((x) => x.objectId),
+    segments: [],
+    batches,
+  };
+}
+
 /**
- * 棒 A / §3 只读份额投影与降级分段算法：
+ * 棒 A / §3 + E1 只读份额投影与降级分段算法：
  * - 以扫描桶总量 T 为唯一总量基线（不用卡片字节和替代 T）；
- * - 校验 0 <= Σw <= T，超额返回 status='unattributed'（不画虚假占比，不从路径前缀猜父子）；
+ * - 严格门禁：仅当后端桶级与项级显式声明 attributionStatus === 'trusted'、全部入卡项具备非负有限 shareBytes、
+ *   无重复 ID 冲突且 0 < ΣshareBytes <= T（并与后端权威总量/余量一致）时才按 shareBytes 成段；
+ * - 禁止任何用原始 bytes 回退画比例的分支；旧缓存缺 attributionStatus 一律按 unattributed（missing_share）安全回退；
  * - 按净弧长 >= 32 CSS px 门槛 θmin 与上限 K = min(12, floor(360 / θmin)) 选头部，
  *   排布保持输入稳定桶序；长尾/等大按每批 5 项均分到可用槽并合并仍不足门槛的相邻组；
- * - 保证 weightSum + residualBytes === T、segments.length <= K <= 12、每 ID 唯一归属。
+ * - 保证 weightSum + residualBytes === T、segments.length <= K <= 12、每正份额 ID 唯一归属。
  */
-export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, poseScale = 1 } = {}) {
+export function computeDrillProjection(
+  rawItems,
+  bucketBytes,
+  { viewScale = 1, poseScale = 1, attribution = null } = {},
+) {
   const T = Math.max(0, Number(bucketBytes) || 0);
   const s = Math.max(0.25, (Number(viewScale) || 1) * (Number(poseScale) || 1));
   const rm = (RING.in + RING.out) / 2;
   const thetaMinDeg = DRILL_GAP_DEG + (180 * DRILL_MIN_ARC_PX) / (Math.PI * rm * s);
   const rawCap = Math.max(1, Math.min(DRILL_MAX_SEGMENTS, Math.floor(360 / thetaMinDeg)));
 
-  if (T <= 0 || !Array.isArray(rawItems) || rawItems.length === 0) {
-    return {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return makeUnattributedProjection({
       status: 'empty',
+      reason: attribution?.reason || ATTRIBUTION_REASON.NO_CARDS,
       bucketBytes: T,
       weightSum: 0,
       residualBytes: T,
       thetaMinDeg,
       maxSegments: rawCap,
-      itemCount: 0,
-      positiveCount: 0,
-      batchCount: 0,
-      zeroShareIds: [],
-      segments: [],
-      batches: [],
-    };
+    });
   }
 
-  // 去重并保留稳定输入顺序，读取可选后端只读份额 shareBytes / attributableBytes，缺省回退 bytes
-  const seen = new Set();
+  // 去重并保留稳定输入顺序；严格只消费后端 shareBytes，绝不回退原始 bytes
+  const seen = new Map();
   const deduped = [];
+  let itemFailureReason = null;
+  const noteFailure = (r) => {
+    if (!itemFailureReason) itemFailureReason = r;
+  };
+
   for (const item of rawItems) {
-    if (!item || !item.objectId) continue;
+    if (!item || !item.objectId) {
+      noteFailure(ATTRIBUTION_REASON.MISSING_SHARE);
+      continue;
+    }
     const id = String(item.objectId);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const rawW =
-      item.shareBytes != null
-        ? Number(item.shareBytes)
-        : item.attributableBytes != null
-          ? Number(item.attributableBytes)
-          : Number(item.bytes);
-    const w = Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
-    deduped.push({
+    const prev = seen.get(id);
+    if (prev) {
+      if (
+        prev.item.attributionStatus !== item.attributionStatus ||
+        prev.item.shareBytes !== item.shareBytes
+      ) {
+        noteFailure(ATTRIBUTION_REASON.INVALID_SHARE);
+      }
+      continue;
+    }
+    const itemStatus = item.attributionStatus;
+    if (itemStatus !== ATTRIBUTION_STATUS.TRUSTED) {
+      noteFailure(
+        itemStatus === ATTRIBUTION_STATUS.UNATTRIBUTED
+          ? item.attributionReason || ATTRIBUTION_REASON.INVALID_SHARE
+          : ATTRIBUTION_REASON.MISSING_SHARE,
+      );
+    }
+    let w = 0;
+    if (item.shareBytes === null || item.shareBytes === undefined) {
+      noteFailure(ATTRIBUTION_REASON.MISSING_SHARE);
+    } else {
+      const rawW = Number(item.shareBytes);
+      if (!Number.isFinite(rawW) || rawW < 0) {
+        noteFailure(ATTRIBUTION_REASON.INVALID_SHARE);
+      } else {
+        w = rawW;
+      }
+    }
+    const entry = {
       item,
       objectId: id,
       origIndex: deduped.length,
       w,
-    });
+    };
+    seen.set(id, entry);
+    deduped.push(entry);
   }
 
   if (deduped.length === 0) {
-    return {
+    return makeUnattributedProjection({
       status: 'empty',
+      reason: attribution?.reason || ATTRIBUTION_REASON.NO_CARDS,
       bucketBytes: T,
       weightSum: 0,
       residualBytes: T,
       thetaMinDeg,
       maxSegments: rawCap,
-      itemCount: 0,
-      positiveCount: 0,
-      batchCount: 0,
-      zeroShareIds: [],
-      segments: [],
-      batches: [],
-    };
+    });
+  }
+
+  const allBatches = chunkIntoBatches(deduped, DRILL_BATCH_SIZE);
+
+  // 1) 后端桶级权威结论门禁（批次/分页共享同一桶级结论）
+  if (attribution && attribution.status !== ATTRIBUTION_STATUS.TRUSTED) {
+    return makeUnattributedProjection({
+      status: 'unattributed',
+      reason: attribution.reason || ATTRIBUTION_REASON.MISSING_SHARE,
+      bucketBytes: T,
+      weightSum: 0,
+      residualBytes: 0,
+      thetaMinDeg,
+      maxSegments: rawCap,
+      deduped,
+      batches: allBatches,
+    });
+  }
+
+  // 2) 项级门禁（缺 attributionStatus / unattributed / 缺 shareBytes / 非法负值 / 重复 ID 冲突）
+  if (itemFailureReason) {
+    return makeUnattributedProjection({
+      status: 'unattributed',
+      reason: itemFailureReason,
+      bucketBytes: T,
+      weightSum: 0,
+      residualBytes: 0,
+      thetaMinDeg,
+      maxSegments: rawCap,
+      deduped,
+      batches: allBatches,
+    });
+  }
+
+  // 3) 桶总量口径一致性校验（若后端显式下发 bucketBytes）
+  if (
+    attribution?.bucketBytes != null &&
+    (!Number.isFinite(Number(attribution.bucketBytes)) || Math.abs(Number(attribution.bucketBytes) - T) > 0.5)
+  ) {
+    return makeUnattributedProjection({
+      status: 'unattributed',
+      reason: ATTRIBUTION_REASON.INVALID_SHARE,
+      bucketBytes: T,
+      weightSum: 0,
+      residualBytes: 0,
+      thetaMinDeg,
+      maxSegments: rawCap,
+      deduped,
+      batches: allBatches,
+    });
   }
 
   const weightSum = deduped.reduce((acc, x) => acc + x.w, 0);
-  const allBatches = chunkIntoBatches(deduped, DRILL_BATCH_SIZE);
 
-  if (weightSum <= 0) {
-    return {
-      status: 'empty',
-      bucketBytes: T,
-      weightSum: 0,
-      residualBytes: T,
-      thetaMinDeg,
-      maxSegments: rawCap,
-      itemCount: deduped.length,
-      positiveCount: 0,
-      batchCount: allBatches.length,
-      zeroShareIds: deduped.map((x) => x.objectId),
-      segments: [],
-      batches: allBatches,
-    };
-  }
-
-  // 超额校验：Σw > T（允许 <= 0.5 字节浮点舍入容差），绝不画虚假占比，不从字符串猜父子
-  if (weightSum > T + 0.5) {
-    return {
+  // 4) 超额校验：Σshare > T（含 T===0 且 Σshare>0），绝不画虚假占比，不从字符串猜父子
+  if (weightSum > T + 0.5 || (T <= 0 && weightSum > 0)) {
+    return makeUnattributedProjection({
       status: 'unattributed',
+      reason: ATTRIBUTION_REASON.OVERFLOW,
       bucketBytes: T,
       weightSum,
       residualBytes: 0,
       thetaMinDeg,
       maxSegments: rawCap,
-      itemCount: deduped.length,
-      positiveCount: deduped.filter((x) => x.w > 0).length,
-      batchCount: allBatches.length,
-      zeroShareIds: deduped.filter((x) => x.w <= 0).map((x) => x.objectId),
-      segments: [],
+      deduped,
       batches: allBatches,
-    };
+    });
+  }
+
+  // 5) 有卡但份额全为 0 -> unattributed(zero_share)
+  if (weightSum <= 0 || T <= 0) {
+    return makeUnattributedProjection({
+      status: 'unattributed',
+      reason: ATTRIBUTION_REASON.ZERO_SHARE,
+      bucketBytes: T,
+      weightSum: 0,
+      residualBytes: 0,
+      thetaMinDeg,
+      maxSegments: rawCap,
+      deduped,
+      batches: allBatches,
+    });
   }
 
   const clampedWeightSum = Math.min(T, weightSum);
   const residualBytes = Math.max(0, T - clampedWeightSum);
+
+  // 6) 若后端同时提供权威 shareSumBytes / residualBytes，校验精确一致
+  if (
+    (attribution?.shareSumBytes != null &&
+      (!Number.isFinite(Number(attribution.shareSumBytes)) ||
+        Math.abs(Number(attribution.shareSumBytes) - clampedWeightSum) > 0.5)) ||
+    (attribution?.residualBytes != null &&
+      (!Number.isFinite(Number(attribution.residualBytes)) ||
+        Math.abs(Number(attribution.residualBytes) - residualBytes) > 0.5))
+  ) {
+    return makeUnattributedProjection({
+      status: 'unattributed',
+      reason: ATTRIBUTION_REASON.INVALID_SHARE,
+      bucketBytes: T,
+      weightSum: 0,
+      residualBytes: 0,
+      thetaMinDeg,
+      maxSegments: rawCap,
+      deduped,
+      batches: allBatches,
+    });
+  }
   const hasResidual = residualBytes > 0.5;
   const effectiveResidual = hasResidual ? residualBytes : 0;
   const effectiveTotal = hasResidual ? clampedWeightSum + effectiveResidual : clampedWeightSum;
@@ -249,22 +425,35 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
     rest = positive.filter((x) => !headSet.has(x.objectId));
   }
 
-  // 头部排布恢复稳定桶序（对齐金标与 §3「排布可按稳定桶序」）
-  head.sort((a, b) => a.origIndex - b.origIndex);
+  // 棒 E2：唯一未达独立弧长门槛的成员绝不降级成「其余 1 项」，保留实名/ID/判定并标记 isMicro（不扩角）
+  let singleMicro = null;
+  if (rest.length === 1) {
+    singleMicro = rest[0];
+    rest = [];
+  }
 
-  const rawSegments = head.map((entry) => ({
-    kind: 'item',
-    key: `drill:item:${entry.objectId}`,
-    objectId: entry.objectId,
-    groupId: null,
-    memberIds: [entry.objectId],
-    batchRange: null,
-    label: entry.item.displayName || entry.objectId,
-    verdict: entry.item.verdict || null,
-    bytes: entry.w,
-    interactive: true,
-    tailViaList: false,
-  }));
+  // 独立段（含唯一微项）排布恢复稳定桶序（对齐金标与 §3「排布可按稳定桶序」）
+  const standalone = singleMicro ? [...head, singleMicro] : head.slice();
+  standalone.sort((a, b) => a.origIndex - b.origIndex);
+
+  const rawSegments = standalone.map((entry) => {
+    const isMicro = Boolean(singleMicro && entry.objectId === singleMicro.objectId);
+    return {
+      kind: 'item',
+      key: `drill:item:${entry.objectId}`,
+      objectId: entry.objectId,
+      groupId: null,
+      memberIds: [entry.objectId],
+      batchRange: null,
+      label: entry.item.displayName || entry.objectId,
+      verdict: entry.item.verdict || null,
+      bytes: entry.w,
+      interactive: true,
+      labelInteractive: true,
+      isMicro,
+      tailViaList: false,
+    };
+  });
 
   if (rest.length > 0) {
     if (head.length < 2 && rest.length >= DRILL_BATCH_SIZE) {
@@ -312,7 +501,7 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
       }
 
       if (merged.length === 1 && degOf(merged[0].bytes) < thetaMinDeg) {
-        // 微尾入口（例如 1 巨项 + 99 极小项）：不放大、不强行分 99 份，退回单条微尾段走列表
+        // 微尾入口（例如 1 巨项 + 99 极小项）：不放大、不强行分 99 份，退回单条微尾段（弧本体不可抢邻段，外置标签可点）
         const g = merged[0];
         rawSegments.push({
           kind: 'tail',
@@ -325,6 +514,8 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
           verdict: null,
           bytes: g.bytes,
           interactive: false,
+          labelInteractive: true,
+          isMicro: true,
           tailViaList: true,
         });
       } else {
@@ -343,12 +534,14 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
             verdict: null,
             bytes: g.bytes,
             interactive: gDeg >= thetaMinDeg,
+            labelInteractive: true,
+            isMicro: gDeg < thetaMinDeg,
             tailViaList: gDeg < thetaMinDeg,
           });
         });
       }
     } else {
-      // 标准头部 + 单尾项聚合段
+      // 标准头部 + 多成员尾项聚合段（rest.length >= 2，外置标签可点，微弧本体不抢邻段）
       const tailBytes = rest.reduce((acc, x) => acc + x.w, 0);
       const tailDeg = degOf(tailBytes);
       rawSegments.push({
@@ -362,6 +555,8 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
         verdict: null,
         bytes: tailBytes,
         interactive: tailDeg >= thetaMinDeg,
+        labelInteractive: true,
+        isMicro: tailDeg < thetaMinDeg,
         tailViaList: tailDeg < thetaMinDeg,
       });
     }
@@ -375,10 +570,12 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
       groupId: null,
       memberIds: [],
       batchRange: null,
-      label: '其余空间',
+      label: '本类其余',
       verdict: null,
       bytes: effectiveResidual,
       interactive: false,
+      labelInteractive: false,
+      isMicro: false,
       tailViaList: false,
     });
   }
@@ -394,6 +591,8 @@ export function computeDrillProjection(rawItems, bucketBytes, { viewScale = 1, p
 
   return {
     status: 'ok',
+    attributionStatus: ATTRIBUTION_STATUS.TRUSTED,
+    attributionReason: null,
     bucketBytes: T,
     weightSum: clampedWeightSum,
     residualBytes: effectiveResidual,
@@ -447,7 +646,14 @@ export function buildDrillRenderArcs({
   measureText = null,
   focusedKey = null,
 }) {
-  if (!(m > 0) || !rawBounds || !projection || projection.status !== 'ok' || !projection.segments.length) {
+  if (
+    !(m > 0) ||
+    !rawBounds ||
+    !projection ||
+    projection.status !== 'ok' ||
+    projection.attributionStatus !== ATTRIBUTION_STATUS.TRUSTED ||
+    !projection.segments.length
+  ) {
     return null;
   }
 
@@ -501,7 +707,7 @@ export function buildDrillRenderArcs({
     const rawSpan = rawA1 - rawA0;
     const effGap = segCount > 1 ? Math.min(baseG, rawSpan * 0.25) : 0;
     const a0 = rawA0 + effGap / 2;
-    const a1 = Math.max(a0 + 0.01, rawA1 - effGap / 2);
+    const a1 = Math.max(a0 + 1e-6, rawA1 - effGap / 2);
     const span = a1 - a0;
     const segR0 = rIn + popDrill;
     const segR1 = rOut + popDrill;
@@ -556,8 +762,11 @@ export function buildDrillRenderArcs({
       displayName: segItem.label,
       verdict: segItem.verdict,
       interactive: Boolean(segItem.interactive),
+      labelInteractive: Boolean(segItem.labelInteractive ?? segItem.interactive),
+      isMicro: Boolean(segItem.isMicro),
+      rawSpanDeg: rawSpan,
       focused: Boolean(focusedKey && focusedKey === segItem.key),
-      // 为棒 B 外圈标签与等级弧预留标准挂点（本棒不绘制标签/图例/等级点）
+      // 为棒 B / E2 外圈标签、等级弧与微项标点提供标准挂点
       midAng: (a0 + a1) / 2,
       anchorR: segR1 + 7,
     };

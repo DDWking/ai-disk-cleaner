@@ -42,6 +42,16 @@
     <div id="viewport" class="viewport">
       <canvas id="stage" width="960" height="600" aria-label="大扫货空间概览"></canvas>
       <div id="stage-box" class="stage-box">
+        <!-- 主导航语义 tablist（pointer-events:none，鼠标交互仍直达画布；键盘 Tab / 左右键 / Esc 走原生焦点与可见焦点环） -->
+        <nav id="nav-tablist" class="nav-tablist" role="tablist" aria-label="主导航" hidden>
+          <button id="nav-tab-overview" class="nav-tab-proxy" type="button" role="tab" data-page="overview" aria-selected="true" tabindex="0">空间概览</button>
+          <button id="nav-tab-files" class="nav-tab-proxy" type="button" role="tab" data-page="files" aria-selected="false" tabindex="-1">文件浏览</button>
+          <button id="nav-tab-recycle" class="nav-tab-proxy" type="button" role="tab" data-page="recycle" aria-selected="false" tabindex="-1">回收记录</button>
+        </nav>
+        <!-- F3 文件浏览页（只读列表、面包屑、当前目录搜索与排序；无勾选、无加入清理、无详情抽屉） -->
+        <section id="files-page" class="files-page" aria-label="文件浏览" hidden></section>
+        <!-- R2 回收记录页（当前固定盘系统回收站只读预览；无还原、无删除、无清空、不读应用日志） -->
+        <section id="recycle-page" class="recycle-page" aria-label="回收记录" hidden></section>
         <!-- 原生 HTML 配置栏输入覆盖层（模型=text、密钥=password），随舞台缩放与 morph 外壳同步定位/透明度/裁切 -->
         <div id="ai-config-overlay" class="ai-config-overlay" hidden>
           <div id="ai-config-clip" class="ai-config-clip">

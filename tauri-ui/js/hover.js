@@ -381,11 +381,12 @@ export function createHoverController() {
   }
 
   /** 根据当前帧状态 S、布局 L、真实鼠标位置与贴边偏移，判定本帧唯一或联动的悬停目标。 */
-  function evaluateTargets(S, L, { mouse, chromeOffset = null, interactive = false, stage = 'home', advancing = false, startup = false, scanStatus = null, pipAvailable = true, warnDetailOpen = false, settingsOpen = false } = {}) {
-    const stageTag = `${stage}:${advancing ? 1 : 0}:${startup ? 1 : 0}:${scanStatus || ''}:${settingsOpen ? 1 : 0}`;
+  function evaluateTargets(S, L, { mouse, chromeOffset = null, interactive = false, activePage = 'overview', stage = 'home', advancing = false, startup = false, scanStatus = null, pipAvailable = true, warnDetailOpen = false, settingsOpen = false } = {}) {
+    const onOverview = activePage === 'overview';
+    const stageTag = `${activePage}:${stage}:${advancing ? 1 : 0}:${startup ? 1 : 0}:${scanStatus || ''}:${settingsOpen ? 1 : 0}`;
     if (stageTag !== lastStageTag) {
-      // 离开配置栏或开始 morph 收回/展开动画时，立即清零配置栏/气泡/拨片瞬态，杜绝动画中途残影
-      if (advancing || startup || settingsOpen || (lastStageTag.startsWith('config:') && !stageTag.startsWith('config:'))) {
+      // 离开概览页/配置栏或开始 morph 收回/展开动画时，立即清零配置栏/气泡/拨片瞬态，杜绝动画中途残影
+      if (advancing || startup || settingsOpen || !onOverview || (lastStageTag.includes(':config:') && !stageTag.includes(':config:'))) {
         clearTargets(true);
       }
       lastStageTag = stageTag;
@@ -398,6 +399,7 @@ export function createHoverController() {
     }
 
     const canWarnDetail = Boolean(
+      onOverview &&
       interactive &&
       !startup &&
       !advancing &&
@@ -408,14 +410,14 @@ export function createHoverController() {
       S.warnDetail.available,
     );
     targets.warnDetailOpen = Boolean(canWarnDetail && warnDetailOpen);
-    if (!canWarnDetail && warnDetail.x > 0 && (startup || advancing || stage === 'config' || scanStatus === 'scanning')) {
+    if (!canWarnDetail && warnDetail.x > 0 && (!onOverview || startup || advancing || stage === 'config' || scanStatus === 'scanning')) {
       warnDetail.x = 0;
       warnDetail.v = 0;
     }
 
-    // 拨片在收回/展开 morph 或自由飞行途中强制清空，禁止残留悬停偏转
-    const bladeAllowed = interactive && isBladeInteractive(S, { stage, advancing, startup, scanStatus });
-    if (!bladeAllowed && (advancing || startup || stage === 'config' || (S && S.spirit && (S.spirit.flying || (S.spirit.morph || 0) > 0.003)))) {
+    // 拨片在非概览页或收回/展开 morph 或自由飞行途中强制清空，禁止残留悬停偏转
+    const bladeAllowed = onOverview && interactive && isBladeInteractive(S, { stage, advancing, startup, scanStatus });
+    if (!bladeAllowed && (!onOverview || advancing || startup || stage === 'config' || (S && S.spirit && (S.spirit.flying || (S.spirit.morph || 0) > 0.003)))) {
       blade.p.x = 0;
       blade.p.v = 0;
       blade.rot.x = 0;
@@ -489,8 +491,8 @@ export function createHoverController() {
 
     const isScanning = scanStatus === 'scanning';
 
-    // 0) 警告详情展开卡（顶层浮层：关闭钮可悬浮，卡体拦截底层穿透）
-    if (canWarnDetail && (targets.warnDetailOpen || warnDetail.x > 0.2)) {
+    // 0) 警告详情展开卡（顶层浮层：关闭钮可悬浮，卡体拦截底层穿透；非概览页严格禁用）
+    if (onOverview && canWarnDetail && (targets.warnDetailOpen || warnDetail.x > 0.2)) {
       const dr = computeWarnDetailRect(L);
       targets.warnDetailCloseRect = dr.close;
       if (inRect(mWarnX, mWarnY, dr.close, 4)) {
@@ -504,7 +506,7 @@ export function createHoverController() {
     }
 
     // 1) 配置栏打开态：优先判定服务商胶囊 / 测试连接 / 保存并启用 / 关闭 X
-    if (!warnDetailCovered && stage === 'config' && !isScanning && L.aiSetup && S.ai) {
+    if (onOverview && !warnDetailCovered && stage === 'config' && !isScanning && L.aiSetup && S.ai) {
       const C = L.aiSetup;
       const entries = [
         ['provider_deepseek', C.provider.deepseek, 2],
@@ -524,7 +526,7 @@ export function createHoverController() {
     }
 
     // 2) 对话气泡内按钮（完成态 重新扫描/去配置 AI、未配置 去配置、就绪 开始 AI 分析、停止/出错 重新扫描 等）
-    if (!warnDetailCovered && !cfgKey && !isScanning && S.aiBubble && S.aiBubble.alpha > 0.7 && Array.isArray(S.aiBubble.buttons)) {
+    if (onOverview && !warnDetailCovered && !cfgKey && !isScanning && S.aiBubble && S.aiBubble.alpha > 0.7 && Array.isArray(S.aiBubble.buttons)) {
       for (const b of S.aiBubble.buttons) {
         if (!b || !b.r) continue;
         targets.bubbleBtnRects.set(b.key, b.r);
@@ -536,7 +538,7 @@ export function createHoverController() {
     }
 
     // 3) 底部固定操作胶囊按钮（AI 分析运行中 暂停按钮）
-    if (!warnDetailCovered && !cfgKey && !bubbleBtnKey && S.fixedAction && S.fixedAction.btn) {
+    if (onOverview && !warnDetailCovered && !cfgKey && !bubbleBtnKey && S.fixedAction && S.fixedAction.btn) {
       targets.fixedBtnRect = S.fixedAction.btn;
       if (inRect(mx, my, S.fixedAction.btn, 3)) {
         fixedBtnHit = true;
@@ -544,7 +546,7 @@ export function createHoverController() {
       }
     }
 
-    // 4) 顶部导航页签（空间概览 / 文件浏览 / 回收记录；左置顶栏模式跟随左侧贴边偏移）
+    // 4) 顶部导航页签（空间概览 / 文件浏览 / 回收记录；三页通用，左置顶栏模式跟随左侧贴边偏移）
     if (!warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && L.nav) {
       for (const n of L.nav) {
         const nr = typeof L.navHitRect === 'function' ? L.navHitRect(n) : { x: n.x, y: n.y - 14, w: n.w, h: n.h + 24 };
@@ -557,7 +559,7 @@ export function createHoverController() {
       }
     }
 
-    // 4.5) 第一行左上设置齿轮按钮（与品牌/页签同排，跟随左侧贴边偏移）
+    // 4.5) 第一行左上设置齿轮按钮（与品牌/页签同排，三页通用，跟随左侧贴边偏移）
     if (!warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && navIdx < 0 && L.settingsBtn) {
       if (inRect(mNavX, mNavY, L.settingsBtn, 2)) {
         settingsBtnHit = true;
@@ -565,15 +567,15 @@ export function createHoverController() {
       }
     }
 
-    // 5) 盘芯片（D: 新加卷 / 容量 / 小圆环；左置顶栏模式在品牌下方左对齐）
-    if (!warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && navIdx < 0 && !settingsBtnHit && pipAvailable && (S.pipA || 0) > 0.45 && S.heroMix < 0.5) {
+    // 5) 盘芯片（D: 新加卷 / 容量 / 小圆环；仅概览页有效）
+    if (onOverview && !warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && navIdx < 0 && !settingsBtnHit && pipAvailable && (S.pipA || 0) > 0.45 && S.heroMix < 0.5) {
       if (inRect(mNavX, mNavY, pipCardRect, 0)) {
         pipHit = true;
         activeLabel = 'pip';
       }
     }
 
-    // 6) 左上品牌 Logo / 品牌字
+    // 6) 左上品牌 Logo / 品牌字（三页通用）
     if (!warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && navIdx < 0 && !settingsBtnHit && !pipHit && (S.brandA || 0) > 0.45) {
       if (inRect(mLx, mLy, brandRect, 2)) {
         brandHit = true;
@@ -581,9 +583,9 @@ export function createHoverController() {
       }
     }
 
-    // 7) 左上「统计不完整」警告行（左置顶栏模式顺延至盘芯片下方并跟随左侧贴边偏移）
-    const wr = computeWarnRowRect(L, S);
-    if (!warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && navIdx < 0 && !settingsBtnHit && !pipHit && !brandHit && wr) {
+    // 7) 左上「统计不完整」警告行（仅概览页有效）
+    const wr = onOverview ? computeWarnRowRect(L, S) : null;
+    if (onOverview && !warnDetailCovered && !cfgKey && !bubbleBtnKey && !fixedBtnHit && navIdx < 0 && !settingsBtnHit && !pipHit && !brandHit && wr) {
       targets.warnRect = wr;
       if (inRect(mWarnX, mWarnY, wr, 2)) {
         warnHit = true;
@@ -594,12 +596,13 @@ export function createHoverController() {
     }
 
     const bubbleCovered =
-      S.aiBubble && S.aiBubble.alpha > 0.7 && inRect(mx, my, { x: S.aiBubble.x, y: S.aiBubble.y, w: S.aiBubble.w, h: S.aiBubble.h }, 0);
+      onOverview && S.aiBubble && S.aiBubble.alpha > 0.7 && inRect(mx, my, { x: S.aiBubble.x, y: S.aiBubble.y, w: S.aiBubble.w, h: S.aiBubble.h }, 0);
     const configCovered =
-      stage === 'config' && L.AI && L.AI.setup && inRect(mx, my, L.AI.setup, 0);
+      onOverview && stage === 'config' && L.AI && L.AI.setup && inRect(mx, my, L.AI.setup, 0);
 
-    // 7.5) 圆环停靠的橙色三角拨片（优先于圆环扇区，避免内尖重叠区误判为扇区）
+    // 7.5) 圆环停靠的橙色三角拨片（仅概览页有效）
     if (
+      onOverview &&
       !warnDetailCovered &&
       !cfgKey &&
       !bubbleBtnKey &&
@@ -621,10 +624,12 @@ export function createHoverController() {
       }
     }
 
-    // 8) 圆环扇区与原位展开项目命中严格互斥：
+    // 8) 圆环扇区与原位展开项目命中严格互斥（仅概览页有效）：
     // - 展开态（S.analysisDrillMode）：屏蔽概览桶命中与外标签命中；仅在 active 态做精确弧段内命中（缝隙/环心/ghost/空白零激活）；
     // - 非展开态：保持既有概览桶本体 + 外标签双向命中。
-    if (S.analysisDrillMode) {
+    if (!onOverview) {
+      // 非概览页严禁命中圆环/展开/图例/外标签
+    } else if (S.analysisDrillMode) {
       if (S.analysisDrillPhase !== 'active') {
         for (const [key, sp] of sectorMap.entries()) {
           if (key.startsWith('drill:')) {
@@ -664,6 +669,15 @@ export function createHoverController() {
           } else if (drOv.legend && drOv.legend.alpha > 0.25 && drOv.legend.toggleRect && inRect(mx, my, drOv.legend.toggleRect, 2)) {
             drillUiAction = 'toggleLegend';
             activeLabel = 'drill:toggleLegend';
+          } else if (
+            drOv.legend &&
+            drOv.legend.alpha > 0.25 &&
+            !drOv.legend.collapsed &&
+            drOv.legend.overflowActionRect &&
+            inRect(mx, my, drOv.legend.overflowActionRect, 2)
+          ) {
+            drillUiAction = 'openDrillList';
+            activeLabel = 'drill:openDrillList';
           } else if (drOv.legend && drOv.legend.alpha > 0.25 && drOv.legend.rect && inRect(mx, my, drOv.legend.rect, 0)) {
             drillUiAction = 'legendBody';
             activeLabel = 'drill:legend';
@@ -770,8 +784,8 @@ export function createHoverController() {
       }
     }
 
-    // 9) 底部安全提示行（克制微反馈）
-    if (!activeLabel && !configCovered && (S.footerA || 0) > 0.45 && inRect(mx, my, HOVER_FOOTER_RECT, 0)) {
+    // 9) 底部安全提示行（仅概览页有效）
+    if (onOverview && !activeLabel && !configCovered && (S.footerA || 0) > 0.45 && inRect(mx, my, HOVER_FOOTER_RECT, 0)) {
       footerHit = true;
       activeLabel = 'footer';
     }
@@ -1018,6 +1032,9 @@ export function createHoverController() {
     if (!lastFrameSnapshot) update(0);
     const hx = lastFrameSnapshot;
     S.hoverFx = hx;
+    if (opts && opts.activePage && opts.activePage !== 'overview') {
+      return hx;
+    }
 
     // 同步扇区连续外浮（替代原先瞬间跳变的 0/1 悬停，保留真实扫描与假数据一致手感）
     if (S.specC && Array.isArray(S.specC.arcs) && S.specC.arcs.length > 0 && !opts?.startup && opts?.scanStatus !== 'scanning') {
