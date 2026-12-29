@@ -662,6 +662,8 @@ try {
   const lastJobStart = await evaluate(`window.__SLOT_MOCK__.startJobCalls.at(-1)`);
   assert(lastJobStart && lastJobStart.ok && lastJobStart.scanId === scanIdC, `expected ai_start on C scanId=${scanIdC}, got ${JSON.stringify(lastJobStart)}`);
 
+  await evaluate(`document.querySelector('button[data-action="details"]').click()`);
+  await sleep(20);
   await evaluate(`document.querySelector('button[data-action="ask"][data-value="cancel"]').click()`);
   await sleep(20);
   await evaluate(`document.querySelector('button[data-action="cancel"]').click()`);

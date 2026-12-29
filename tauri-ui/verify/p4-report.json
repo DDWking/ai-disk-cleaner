@@ -3,6 +3,9 @@
   "checks": [
     "canvas confirming before P4 run",
     "running has only progress",
+    "P4 running keeps ring centered",
+    "P4 summary keeps ring centered before drill",
+    "P4 cards enters split lane",
     "protected local item blocked, no preselection",
     "real source and evidence refs",
     "local why",

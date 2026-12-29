@@ -78,6 +78,7 @@ const flow = createFlow(tauriDesktop ? {
   onAnalyze: () => analysis.start(),
   onConfirmOk: () => analysis.confirmLaunch(),
   onCancelConfirm: () => analysis.cancelConfirm(),
+  onBubbleAction: (key) => analysis.handleBubbleAction(key),
   onConfigure: () => analysis.guide(),
   onAutoRebuild: (opts) => triggerAutoRebuild(opts),
   onEvidenceLocked: (reason) => analysis.notifyEvidenceLocked(reason),

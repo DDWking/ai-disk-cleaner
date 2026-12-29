@@ -39,15 +39,19 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await viewport(1280,900);
   await run(`(${installReview.toString()})()`);
   await settle();
+  const p4ReadyPose = await run('mock.screenPose()');
   await run(`mock.click('start')`);
   await settle();
   await check('canvas confirming before P4 run', `state().bubble?.kind==='confirming' && panel().hidden`);
   await run(`mock.click('confirmOk')`);
   await settle();
   await check('running has only progress', `orb().hidden && !btn('add') && !btn('explain')`);
+  await check('P4 running keeps ring centered', `(()=>{ const p=mock.screenPose(); return Math.abs(p.cx-${p4ReadyPose.cx})<0.01 && Math.abs(p.cy-${p4ReadyPose.cy})<0.01 && state().analysis.layoutMode==='overlay'; })()`);
   await run('mock.publish()');
+  await check('P4 summary keeps ring centered before drill', `(()=>{ const p=mock.screenPose(); return Math.abs(p.cx-${p4ReadyPose.cx})<0.01 && Math.abs(p.cy-${p4ReadyPose.cy})<0.01 && state().analysis.layoutMode==='overlay'; })()`);
   await press('all');
   await run('jump(40)');
+  await check('P4 cards enters split lane', `state().analysis.layoutMode==='lane' && mock.screenPose().cx < ${p4ReadyPose.cx} - 80`);
   await check('protected local item blocked, no preselection',`has('本地识别') && btn('add').disabled && state().analysis.selected===0 && !orb().hidden`);
   await shot('protected');
   await press('select','2');
@@ -89,7 +93,7 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await clickAt(pt);
   await run('jump(10)');
   await check('orb responds to pointer',`state().analysis.orb.hover>0`);
-  await check('orb opens review-only plan',`has('已纳入清单 1 项') && has('安装包归档') && has('54,000,000 字节') && has('缓存与残留') && !has('已释放') && !has('回收') && !has('删除')`);
+  await check('orb opens review-only plan',`has('已纳入清单 1 项') && has('安装包归档') && has('54,000,000 字节') && has('缓存与残留') && !has('已释放') && !has('回收') && !has('删除') && state().analysis.layoutMode==='lane' && mock.screenPose().cx < ${p4ReadyPose.cx} - 80`);
   await shot('plan');
   await press('remove');await run('jump(13)');
   await check('row removal ejects and clears total',`!mark() && !state().analysis.bytes && has('清单为空') && state().analysis.orb.flight>0`);
@@ -98,7 +102,7 @@ export async function verifyReview({send,run,check,shot,press,clickAt,viewport,s
   await check('hover leave returns to zero',`state().analysis.orb.hover===0 && !btn('add').disabled`);
   await press('add');await press('remove');await run('jump(12)');await shot('withdraw');
   await press('add');await press('plan');await press('close');await press('close');
-  await check('dock and summary agree',`orb().hidden && has('已选 1')`);
+  await check('dock and summary agree',`orb().hidden && has('已选 1') && state().analysis.layoutMode==='overlay' && Math.abs(mock.screenPose().cx-${p4ReadyPose.cx})<0.01 && Math.abs(mock.screenPose().cy-${p4ReadyPose.cy})<0.01`);
   await clickAt(await run('mock.point()'));
   await check('reopen via sector',`state().analysis.bucket==='cache' && has('已纳入')`);
   await press('close');

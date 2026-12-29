@@ -1,0 +1,1477 @@
+{
+  "entry": {
+    "startAng": 319,
+    "endAng": 339.5,
+    "enteringFrames": 15,
+    "maxStepDeg": 2.157,
+    "maxDegPerSec": 129.42,
+    "frames": [
+      {
+        "ms": 0,
+        "displayPhase": "entering",
+        "bladeAng": 319,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 16.67,
+        "displayPhase": "entering",
+        "bladeAng": 319.1022,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 33.33,
+        "displayPhase": "entering",
+        "bladeAng": 319.7106,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 50,
+        "displayPhase": "entering",
+        "bladeAng": 321.0371,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 66.67,
+        "displayPhase": "entering",
+        "bladeAng": 322.9725,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 83.33,
+        "displayPhase": "entering",
+        "bladeAng": 325.1258,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 100,
+        "displayPhase": "entering",
+        "bladeAng": 327.2828,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 116.67,
+        "displayPhase": "entering",
+        "bladeAng": 329.4398,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 133.33,
+        "displayPhase": "entering",
+        "bladeAng": 331.5968,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 150,
+        "displayPhase": "entering",
+        "bladeAng": 333.7538,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 166.67,
+        "displayPhase": "entering",
+        "bladeAng": 335.8307,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 183.33,
+        "displayPhase": "entering",
+        "bladeAng": 337.5483,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 200,
+        "displayPhase": "entering",
+        "bladeAng": 338.7225,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 216.67,
+        "displayPhase": "entering",
+        "bladeAng": 339.3276,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 233.33,
+        "displayPhase": "entering",
+        "bladeAng": 339.4956,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 250,
+        "displayPhase": "tracking",
+        "bladeAng": 339.5,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      },
+      {
+        "ms": 266.67,
+        "displayPhase": "tracking",
+        "bladeAng": 339.5,
+        "centerA": "AI 分析",
+        "centerB": "--",
+        "centerU": "",
+        "centerC": "正在准备"
+      }
+    ]
+  },
+  "isolated60": {
+    "beforeTick": {
+      "ms": 0,
+      "target": 26,
+      "displayPercent": 21,
+      "displayVel": 0,
+      "bladeAng": 415.1,
+      "centerB": "21",
+      "centerU": "%",
+      "centerC": "已核对 61 / 230 项"
+    },
+    "maxStepDeg": 3.0303,
+    "maxDegPerSec": 181.82,
+    "settleMs": 150,
+    "frames": [
+      {
+        "ms": 0,
+        "target": 21,
+        "displayPercent": 21,
+        "displayVel": 0,
+        "bladeAng": 415.1,
+        "centerB": "21",
+        "centerU": "%",
+        "centerC": "已核对 49 / 230 项"
+      },
+      {
+        "ms": 16.67,
+        "target": 26,
+        "displayPercent": 21.094084,
+        "displayVel": 15.652127,
+        "bladeAng": 415.4387,
+        "centerB": "21",
+        "centerU": "%",
+        "centerC": "已核对 61 / 230 项"
+      },
+      {
+        "ms": 33.33,
+        "target": 26,
+        "displayPercent": 21.581609,
+        "displayVel": 42.081127,
+        "bladeAng": 417.1938,
+        "centerB": "21",
+        "centerU": "%",
+        "centerC": "已核对 61 / 230 项"
+      },
+      {
+        "ms": 50,
+        "target": 26,
+        "displayPercent": 22.388889,
+        "displayVel": 50.505051,
+        "bladeAng": 420.1,
+        "centerB": "22",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 66.67,
+        "target": 26,
+        "displayPercent": 23.23064,
+        "displayVel": 50.505051,
+        "bladeAng": 423.1303,
+        "centerB": "23",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 83.33,
+        "target": 26,
+        "displayPercent": 24.072391,
+        "displayVel": 50.505051,
+        "bladeAng": 426.1606,
+        "centerB": "24",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 100,
+        "target": 26,
+        "displayPercent": 24.909137,
+        "displayVel": 48.407048,
+        "bladeAng": 429.1729,
+        "centerB": "24",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 116.67,
+        "target": 26,
+        "displayPercent": 25.59261,
+        "displayVel": 31.614827,
+        "bladeAng": 431.6334,
+        "centerB": "25",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 133.33,
+        "target": 26,
+        "displayPercent": 25.938555,
+        "displayVel": 10.428853,
+        "bladeAng": 432.8788,
+        "centerB": "25",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 150,
+        "target": 26,
+        "displayPercent": 26,
+        "displayVel": 0,
+        "bladeAng": 433.1,
+        "centerB": "26",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 166.67,
+        "target": 26,
+        "displayPercent": 26,
+        "displayVel": 0,
+        "bladeAng": 433.1,
+        "centerB": "26",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 183.33,
+        "target": 26,
+        "displayPercent": 26,
+        "displayVel": 0,
+        "bladeAng": 433.1,
+        "centerB": "26",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 200,
+        "target": 26,
+        "displayPercent": 26,
+        "displayVel": 0,
+        "bladeAng": 433.1,
+        "centerB": "26",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 216.67,
+        "target": 26,
+        "displayPercent": 26,
+        "displayVel": 0,
+        "bladeAng": 433.1,
+        "centerB": "26",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      },
+      {
+        "ms": 233.33,
+        "target": 26,
+        "displayPercent": 26,
+        "displayVel": 0,
+        "bladeAng": 433.1,
+        "centerB": "26",
+        "centerU": "%",
+        "centerC": "已核对 62 / 230 项"
+      }
+    ]
+  },
+  "multiHz": {
+    "30": {
+      "targetPct": 31,
+      "maxStepDeg": 6.0426,
+      "maxDegPerSec": 181.28,
+      "settleMs": 166.67,
+      "minStep": 0,
+      "maxOver": 0
+    },
+    "60": {
+      "targetPct": 36,
+      "maxStepDeg": 3.0303,
+      "maxDegPerSec": 181.82,
+      "settleMs": 150,
+      "minStep": 0,
+      "maxOver": 0
+    },
+    "120": {
+      "targetPct": 41,
+      "maxStepDeg": 1.5152,
+      "maxDegPerSec": 181.82,
+      "settleMs": 141.67,
+      "minStep": 0,
+      "maxOver": 0
+    }
+  },
+  "continuous": {
+    "startPct": 41,
+    "finalTarget": 65,
+    "maxDegPerSec": 215.22,
+    "packetCheckpoints": [
+      {
+        "frame": 1,
+        "target": 44,
+        "velBefore": 0,
+        "velAfter": 0
+      },
+      {
+        "frame": 4,
+        "target": 47,
+        "velBefore": 30.30303,
+        "velAfter": 30.30303
+      },
+      {
+        "frame": 7,
+        "target": 50,
+        "velBefore": 45.3015,
+        "velAfter": 45.3015
+      },
+      {
+        "frame": 10,
+        "target": 53,
+        "velBefore": 52.724985,
+        "velAfter": 52.724985
+      },
+      {
+        "frame": 13,
+        "target": 56,
+        "velBefore": 56.399235,
+        "velAfter": 56.399235
+      },
+      {
+        "frame": 16,
+        "target": 59,
+        "velBefore": 58.217803,
+        "velAfter": 58.217803
+      },
+      {
+        "frame": 19,
+        "target": 62,
+        "velBefore": 59.117903,
+        "velAfter": 59.117903
+      },
+      {
+        "frame": 22,
+        "target": 65,
+        "velBefore": 59.563406,
+        "velAfter": 59.563406
+      }
+    ],
+    "frames": [
+      {
+        "ms": 16.67,
+        "target": 44,
+        "displayPercent": 41.056,
+        "velDegPerSec": 33.81,
+        "bladeAng": 487.3032,
+        "stepDeg": 0.2032,
+        "centerB": "41",
+        "centerMatch": true
+      },
+      {
+        "ms": 33.33,
+        "target": 44,
+        "displayPercent": 41.349,
+        "velDegPerSec": 90.9,
+        "bladeAng": 488.3563,
+        "stepDeg": 1.0531,
+        "centerB": "41",
+        "centerMatch": true
+      },
+      {
+        "ms": 50,
+        "target": 44,
+        "displayPercent": 41.833,
+        "velDegPerSec": 109.09,
+        "bladeAng": 490.1,
+        "stepDeg": 1.7437,
+        "centerB": "41",
+        "centerMatch": true
+      },
+      {
+        "ms": 66.67,
+        "target": 47,
+        "displayPercent": 42.366,
+        "velDegPerSec": 125.82,
+        "bladeAng": 492.0188,
+        "stepDeg": 1.9188,
+        "centerB": "42",
+        "centerMatch": true
+      },
+      {
+        "ms": 83.33,
+        "target": 47,
+        "displayPercent": 43.016,
+        "velDegPerSec": 154.08,
+        "bladeAng": 494.3582,
+        "stepDeg": 2.3394,
+        "centerB": "43",
+        "centerMatch": true
+      },
+      {
+        "ms": 100,
+        "target": 47,
+        "displayPercent": 43.761,
+        "velDegPerSec": 163.09,
+        "bladeAng": 497.0394,
+        "stepDeg": 2.6812,
+        "centerB": "43",
+        "centerMatch": true
+      },
+      {
+        "ms": 116.67,
+        "target": 50,
+        "displayPercent": 44.53,
+        "velDegPerSec": 171.37,
+        "bladeAng": 499.8073,
+        "stepDeg": 2.7679,
+        "centerB": "44",
+        "centerMatch": true
+      },
+      {
+        "ms": 133.33,
+        "target": 50,
+        "displayPercent": 45.356,
+        "velDegPerSec": 185.35,
+        "bladeAng": 502.7833,
+        "stepDeg": 2.9761,
+        "centerB": "45",
+        "centerMatch": true
+      },
+      {
+        "ms": 150,
+        "target": 50,
+        "displayPercent": 46.23,
+        "velDegPerSec": 189.81,
+        "bladeAng": 505.9286,
+        "stepDeg": 3.1453,
+        "centerB": "46",
+        "centerMatch": true
+      },
+      {
+        "ms": 166.67,
+        "target": 53,
+        "displayPercent": 47.116,
+        "velDegPerSec": 193.91,
+        "bladeAng": 509.1167,
+        "stepDeg": 3.1881,
+        "centerB": "47",
+        "centerMatch": true
+      },
+      {
+        "ms": 183.33,
+        "target": 53,
+        "displayPercent": 48.03,
+        "velDegPerSec": 200.83,
+        "bladeAng": 512.4079,
+        "stepDeg": 3.2912,
+        "centerB": "48",
+        "centerMatch": true
+      },
+      {
+        "ms": 200,
+        "target": 53,
+        "displayPercent": 48.967,
+        "velDegPerSec": 203.04,
+        "bladeAng": 515.7828,
+        "stepDeg": 3.3749,
+        "centerB": "48",
+        "centerMatch": true
+      },
+      {
+        "ms": 216.67,
+        "target": 56,
+        "displayPercent": 49.911,
+        "velDegPerSec": 205.07,
+        "bladeAng": 519.179,
+        "stepDeg": 3.3961,
+        "centerB": "49",
+        "centerMatch": true
+      },
+      {
+        "ms": 233.33,
+        "target": 56,
+        "displayPercent": 50.868,
+        "velDegPerSec": 208.49,
+        "bladeAng": 522.6261,
+        "stepDeg": 3.4472,
+        "centerB": "50",
+        "centerMatch": true
+      },
+      {
+        "ms": 250,
+        "target": 56,
+        "displayPercent": 51.837,
+        "velDegPerSec": 209.58,
+        "bladeAng": 526.1147,
+        "stepDeg": 3.4886,
+        "centerB": "51",
+        "centerMatch": true
+      },
+      {
+        "ms": 266.67,
+        "target": 59,
+        "displayPercent": 52.809,
+        "velDegPerSec": 210.59,
+        "bladeAng": 529.6138,
+        "stepDeg": 3.4991,
+        "centerB": "52",
+        "centerMatch": true
+      },
+      {
+        "ms": 283.33,
+        "target": 59,
+        "displayPercent": 53.788,
+        "velDegPerSec": 212.28,
+        "bladeAng": 533.1382,
+        "stepDeg": 3.5243,
+        "centerB": "53",
+        "centerMatch": true
+      },
+      {
+        "ms": 300,
+        "target": 59,
+        "displayPercent": 54.773,
+        "velDegPerSec": 212.82,
+        "bladeAng": 536.6831,
+        "stepDeg": 3.5449,
+        "centerB": "54",
+        "centerMatch": true
+      },
+      {
+        "ms": 316.67,
+        "target": 62,
+        "displayPercent": 55.759,
+        "velDegPerSec": 213.32,
+        "bladeAng": 540.2331,
+        "stepDeg": 3.5501,
+        "centerB": "55",
+        "centerMatch": true
+      },
+      {
+        "ms": 333.33,
+        "target": 62,
+        "displayPercent": 56.749,
+        "velDegPerSec": 214.16,
+        "bladeAng": 543.7957,
+        "stepDeg": 3.5626,
+        "centerB": "56",
+        "centerMatch": true
+      },
+      {
+        "ms": 350,
+        "target": 62,
+        "displayPercent": 57.741,
+        "velDegPerSec": 214.43,
+        "bladeAng": 547.3684,
+        "stepDeg": 3.5727,
+        "centerB": "57",
+        "centerMatch": true
+      },
+      {
+        "ms": 366.67,
+        "target": 65,
+        "displayPercent": 58.734,
+        "velDegPerSec": 214.67,
+        "bladeAng": 550.9437,
+        "stepDeg": 3.5753,
+        "centerB": "58",
+        "centerMatch": true
+      },
+      {
+        "ms": 383.33,
+        "target": 65,
+        "displayPercent": 59.729,
+        "velDegPerSec": 215.09,
+        "bladeAng": 554.5251,
+        "stepDeg": 3.5815,
+        "centerB": "59",
+        "centerMatch": true
+      },
+      {
+        "ms": 400,
+        "target": 65,
+        "displayPercent": 60.725,
+        "velDegPerSec": 215.22,
+        "bladeAng": 558.1116,
+        "stepDeg": 3.5865,
+        "centerB": "60",
+        "centerMatch": true
+      },
+      {
+        "ms": 416.67,
+        "target": 65,
+        "displayPercent": 61.722,
+        "velDegPerSec": 215.22,
+        "bladeAng": 561.6987,
+        "stepDeg": 3.587,
+        "centerB": "61",
+        "centerMatch": true
+      },
+      {
+        "ms": 433.33,
+        "target": 65,
+        "displayPercent": 62.718,
+        "velDegPerSec": 215.22,
+        "bladeAng": 565.2857,
+        "stepDeg": 3.587,
+        "centerB": "62",
+        "centerMatch": true
+      },
+      {
+        "ms": 450,
+        "target": 65,
+        "displayPercent": 63.709,
+        "velDegPerSec": 206.28,
+        "bladeAng": 568.8514,
+        "stepDeg": 3.5657,
+        "centerB": "63",
+        "centerMatch": true
+      },
+      {
+        "ms": 466.67,
+        "target": 65,
+        "displayPercent": 64.518,
+        "velDegPerSec": 134.72,
+        "bladeAng": 571.7639,
+        "stepDeg": 2.9125,
+        "centerB": "64",
+        "centerMatch": true
+      },
+      {
+        "ms": 483.33,
+        "target": 65,
+        "displayPercent": 64.927,
+        "velDegPerSec": 44.44,
+        "bladeAng": 573.2382,
+        "stepDeg": 1.4742,
+        "centerB": "64",
+        "centerMatch": true
+      },
+      {
+        "ms": 500,
+        "target": 65,
+        "displayPercent": 65,
+        "velDegPerSec": 0,
+        "bladeAng": 573.5,
+        "stepDeg": 0.2618,
+        "centerB": "65",
+        "centerMatch": true
+      }
+    ]
+  },
+  "pauseResume": {
+    "frozenDisplay": 67.65,
+    "frozenAng": 583.04,
+    "atPauseFrozen": true,
+    "atPauseAng": 583.04,
+    "pausedBubbleText": "已暂停 · 67% · 不会发布建议 | 已保存 202 项 · 未发布 · 失败 5 项",
+    "pausedFrames": [
+      {
+        "ms": 16.67,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 33.33,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 50,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 66.67,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 83.33,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 100,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 116.67,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 133.33,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 150,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 166.67,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 183.33,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      },
+      {
+        "ms": 200,
+        "bladeAng": 583.04,
+        "displayPercent": 67.65,
+        "centerB": "67",
+        "centerC": "已核对 202 / 230 项"
+      }
+    ],
+    "resumeFrames": [
+      {
+        "ms": 16.67,
+        "bladeAng": 583.4424,
+        "displayPercent": 67.762,
+        "centerB": "67"
+      },
+      {
+        "ms": 33.33,
+        "bladeAng": 585.5274,
+        "displayPercent": 68.341,
+        "centerB": "68"
+      },
+      {
+        "ms": 50,
+        "bladeAng": 588.98,
+        "displayPercent": 69.3,
+        "centerB": "69"
+      },
+      {
+        "ms": 66.67,
+        "bladeAng": 592.58,
+        "displayPercent": 70.3,
+        "centerB": "70"
+      },
+      {
+        "ms": 83.33,
+        "bladeAng": 596.18,
+        "displayPercent": 71.3,
+        "centerB": "71"
+      },
+      {
+        "ms": 100,
+        "bladeAng": 599.78,
+        "displayPercent": 72.3,
+        "centerB": "72"
+      },
+      {
+        "ms": 116.67,
+        "bladeAng": 603.38,
+        "displayPercent": 73.3,
+        "centerB": "73"
+      },
+      {
+        "ms": 133.33,
+        "bladeAng": 606.98,
+        "displayPercent": 74.3,
+        "centerB": "74"
+      },
+      {
+        "ms": 150,
+        "bladeAng": 610.58,
+        "displayPercent": 75.3,
+        "centerB": "75"
+      },
+      {
+        "ms": 166.67,
+        "bladeAng": 614.18,
+        "displayPercent": 76.3,
+        "centerB": "76"
+      },
+      {
+        "ms": 183.33,
+        "bladeAng": 617.78,
+        "displayPercent": 77.3,
+        "centerB": "77"
+      },
+      {
+        "ms": 200,
+        "bladeAng": 621.38,
+        "displayPercent": 78.3,
+        "centerB": "78"
+      },
+      {
+        "ms": 216.67,
+        "bladeAng": 624.98,
+        "displayPercent": 79.3,
+        "centerB": "79"
+      },
+      {
+        "ms": 233.33,
+        "bladeAng": 628.58,
+        "displayPercent": 80.3,
+        "centerB": "80"
+      },
+      {
+        "ms": 250,
+        "bladeAng": 632.18,
+        "displayPercent": 81.3,
+        "centerB": "81"
+      }
+    ],
+    "finalDisplay": 87,
+    "finalTarget": 87,
+    "resumeMaxDegPerSec": 216,
+    "resumeMinStep": 0
+  },
+  "retryContinuity": {
+    "beforeDisplay": 87,
+    "afterDisplay": 87.833333,
+    "afterTarget": 90,
+    "finalDisplay": 90,
+    "retryFired": true,
+    "minStep": 0
+  },
+  "publishTail": {
+    "atCap": {
+      "target": 95,
+      "display": 95,
+      "bladeAng": 681.5
+    },
+    "atSaveFailed": {
+      "target": 95,
+      "display": 95,
+      "bladeAng": 681.5
+    },
+    "immediate": {
+      "phase": "summary",
+      "busy": false,
+      "displayPercent": 95,
+      "bladeAng": 681.5,
+      "hasSummary": true,
+      "canDrillNow": true
+    },
+    "tailMaxStep": 3.0303,
+    "tailSettleMs": 150,
+    "tailFrames": [
+      {
+        "ms": 16.67,
+        "displayPercent": 95.094,
+        "bladeAng": 681.8387,
+        "stepDeg": 0.3387,
+        "centerB": "95",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 33.33,
+        "displayPercent": 95.582,
+        "bladeAng": 683.5938,
+        "stepDeg": 1.7551,
+        "centerB": "95",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 50,
+        "displayPercent": 96.389,
+        "bladeAng": 686.5,
+        "stepDeg": 2.9062,
+        "centerB": "96",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 66.67,
+        "displayPercent": 97.231,
+        "bladeAng": 689.5303,
+        "stepDeg": 3.0303,
+        "centerB": "97",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 83.33,
+        "displayPercent": 98.072,
+        "bladeAng": 692.5606,
+        "stepDeg": 3.0303,
+        "centerB": "98",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 100,
+        "displayPercent": 98.909,
+        "bladeAng": 695.5729,
+        "stepDeg": 3.0123,
+        "centerB": "98",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 116.67,
+        "displayPercent": 99.593,
+        "bladeAng": 698.0334,
+        "stepDeg": 2.4605,
+        "centerB": "99",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 133.33,
+        "displayPercent": 99.939,
+        "bladeAng": 699.2788,
+        "stepDeg": 1.2454,
+        "centerB": "99",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 150,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0.2212,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 166.67,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 183.33,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 200,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 216.67,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 233.33,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      },
+      {
+        "ms": 250,
+        "displayPercent": 100,
+        "bladeAng": 699.5,
+        "stepDeg": 0,
+        "centerB": "100",
+        "centerU": "%",
+        "flashActive": true
+      }
+    ],
+    "flashEndMs": 1516.67,
+    "returnMaxStep": 2.8555,
+    "finalReturnAng": 319.0029,
+    "returnFrames": [
+      {
+        "ms": 1516.67,
+        "bladeAng": 339.5,
+        "stepDeg": 0,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1533.33,
+        "bladeAng": 336.6445,
+        "stepDeg": -2.8555,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1550,
+        "bladeAng": 334.1868,
+        "stepDeg": -2.4577,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1566.67,
+        "bladeAng": 332.0714,
+        "stepDeg": -2.1154,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1583.33,
+        "bladeAng": 330.2506,
+        "stepDeg": -1.8207,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1600,
+        "bladeAng": 328.6835,
+        "stepDeg": -1.5671,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1616.67,
+        "bladeAng": 327.3347,
+        "stepDeg": -1.3488,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1633.33,
+        "bladeAng": 326.1737,
+        "stepDeg": -1.161,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1650,
+        "bladeAng": 325.1745,
+        "stepDeg": -0.9992,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1666.67,
+        "bladeAng": 324.3144,
+        "stepDeg": -0.8601,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1683.33,
+        "bladeAng": 323.5742,
+        "stepDeg": -0.7403,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1700,
+        "bladeAng": 322.937,
+        "stepDeg": -0.6371,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1716.67,
+        "bladeAng": 322.3886,
+        "stepDeg": -0.5484,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1733.33,
+        "bladeAng": 321.9166,
+        "stepDeg": -0.472,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1750,
+        "bladeAng": 321.5104,
+        "stepDeg": -0.4063,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1766.67,
+        "bladeAng": 321.1607,
+        "stepDeg": -0.3497,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1783.33,
+        "bladeAng": 320.8597,
+        "stepDeg": -0.301,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1800,
+        "bladeAng": 320.6007,
+        "stepDeg": -0.259,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1816.67,
+        "bladeAng": 320.3777,
+        "stepDeg": -0.223,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1833.33,
+        "bladeAng": 320.1858,
+        "stepDeg": -0.1919,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1850,
+        "bladeAng": 320.0206,
+        "stepDeg": -0.1652,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1866.67,
+        "bladeAng": 319.8785,
+        "stepDeg": -0.1422,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1883.33,
+        "bladeAng": 319.7561,
+        "stepDeg": -0.1224,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1900,
+        "bladeAng": 319.6508,
+        "stepDeg": -0.1053,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1916.67,
+        "bladeAng": 319.5601,
+        "stepDeg": -0.0906,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1933.33,
+        "bladeAng": 319.4821,
+        "stepDeg": -0.078,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1950,
+        "bladeAng": 319.415,
+        "stepDeg": -0.0672,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1966.67,
+        "bladeAng": 319.3572,
+        "stepDeg": -0.0578,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 1983.33,
+        "bladeAng": 319.3074,
+        "stepDeg": -0.0497,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2000,
+        "bladeAng": 319.2646,
+        "stepDeg": -0.0428,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2016.67,
+        "bladeAng": 319.2277,
+        "stepDeg": -0.0369,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2033.33,
+        "bladeAng": 319.196,
+        "stepDeg": -0.0317,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2050,
+        "bladeAng": 319.1687,
+        "stepDeg": -0.0273,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2066.67,
+        "bladeAng": 319.1452,
+        "stepDeg": -0.0235,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2083.33,
+        "bladeAng": 319.125,
+        "stepDeg": -0.0202,
+        "centerB": "0.6",
+        "centerU": "GB"
+      },
+      {
+        "ms": 2100,
+        "bladeAng": 319.1076,
+        "stepDeg": -0.0174,
+        "centerB": "0.6",
+        "centerU": "GB"
+      }
+    ]
+  },
+  "cancelReturn": {
+    "beforeCancelAng": 555.5,
+    "immediateAfterCancel": {
+      "displayPhase": "idle",
+      "active": false,
+      "panelHidden": true,
+      "bladeAng": 195.5
+    },
+    "initialModJump": 0,
+    "maxStep": 3.6,
+    "maxDegPerSec": 216,
+    "finalAng": 319,
+    "frames": [
+      {
+        "ms": 0,
+        "bladeAng": 195.5,
+        "stepDeg": 0
+      },
+      {
+        "ms": 16.67,
+        "bladeAng": 199.1,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 33.33,
+        "bladeAng": 202.7,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 50,
+        "bladeAng": 206.3,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 66.67,
+        "bladeAng": 209.9,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 83.33,
+        "bladeAng": 213.5,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 100,
+        "bladeAng": 217.1,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 116.67,
+        "bladeAng": 220.7,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 133.33,
+        "bladeAng": 224.3,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 150,
+        "bladeAng": 227.9,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 166.67,
+        "bladeAng": 231.5,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 183.33,
+        "bladeAng": 235.1,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 200,
+        "bladeAng": 238.7,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 216.67,
+        "bladeAng": 242.3,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 233.33,
+        "bladeAng": 245.9,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 250,
+        "bladeAng": 249.5,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 266.67,
+        "bladeAng": 253.1,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 283.33,
+        "bladeAng": 256.7,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 300,
+        "bladeAng": 260.3,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 316.67,
+        "bladeAng": 263.9,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 333.33,
+        "bladeAng": 267.5,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 350,
+        "bladeAng": 271.1,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 366.67,
+        "bladeAng": 274.7,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 383.33,
+        "bladeAng": 278.3,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 400,
+        "bladeAng": 281.9,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 416.67,
+        "bladeAng": 285.5,
+        "stepDeg": 3.6
+      },
+      {
+        "ms": 1583.33,
+        "bladeAng": 319,
+        "stepDeg": 0.0011
+      }
+    ]
+  }
+}

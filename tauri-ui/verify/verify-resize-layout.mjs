@@ -196,6 +196,9 @@ async function realHover(x, y) {
 const mockSrc = `(() => {
   const listeners = new Map();
   let scanSeq = 0;
+  let aiSeq = 0;
+  let aiLastEvent = null;
+  const aiConfig = { provider: 'deepseek', model: '', baseUrl: '', saved: false, hasApiKey: false, apiKeyLen: 0, configured: false };
   const state = {
     drives: ${JSON.stringify(realDrives)},
     lastScanPath: null,
@@ -220,6 +223,7 @@ const mockSrc = `(() => {
   window.__mockTauri = {
     state,
     emit: (name, payload) => {
+      if (name === 'ai-config-changed' && payload) Object.assign(aiConfig, payload);
       const arr = listeners.get(name) || [];
       for (const fn of arr) fn({ event: name, payload });
     },
@@ -242,6 +246,50 @@ const mockSrc = `(() => {
         if (cmd === 'stop_scan') {
           state.stopCalls += 1;
           return true;
+        }
+        if (cmd === 'get_ai_config') return aiConfig;
+        if (cmd === 'ai_prepare') {
+          return {
+            configured: Boolean(aiConfig.configured),
+            provider: '离线服务',
+            model: aiConfig.model || 'offline-model',
+            scope: { scanId: scanSeq, generation: scanSeq, total: 230, byBucket: { cache: 40, app: 50, sys: 40, data: 60, other: 40 } },
+            evidenceReady: true,
+            ticket: 'resize-ticket-1',
+            evidenceTypes: ['目录名'],
+            scanGaps: { skipped: 0, incomplete: false, needsIndex: false, truncated: false },
+            exclusions: {},
+            recovery: null,
+            publications: [],
+          };
+        }
+        if (cmd === 'ai_start') {
+          aiSeq = 1;
+          aiLastEvent = {
+            scanId: scanSeq,
+            jobId: 'resize-job-1',
+            generation: 1,
+            seq: aiSeq,
+            type: 'running',
+            payload: {
+              total: 230, checked: 61, cached: 12, failed: 59, checking: 12, notStarted: 98, saved: 61, percent: 26,
+              requests: 10, reportedRequests: 7, totalTokens: 11450,
+              gaps: Array.from({ length: 12 }, (_, i) => ({ objectId: 'g' + i, displayName: '失败目录 ' + i, reason: '超时' })),
+            },
+          };
+          setTimeout(() => window.__mockTauri.emit('ai-analysis-event', aiLastEvent), 0);
+          return 'resize-job-1';
+        }
+        if (cmd === 'ai_snapshot') return aiLastEvent;
+        if (cmd === 'ai_pause') {
+          aiLastEvent = { ...aiLastEvent, seq: ++aiSeq, type: 'paused', payload: { ...aiLastEvent.payload, checking: 0 } };
+          window.__mockTauri.emit('ai-analysis-event', aiLastEvent);
+          return null;
+        }
+        if (cmd === 'ai_cancel') {
+          aiLastEvent = { ...aiLastEvent, seq: ++aiSeq, type: 'cancelled' };
+          window.__mockTauri.emit('ai-analysis-event', aiLastEvent);
+          return null;
         }
         if (cmd === 'reveal_startup' || cmd === 'finalize_home_window') return null;
         return null;
@@ -298,6 +346,7 @@ try {
   await evaluate('window.__dashao.ready.then(() => document.fonts ? document.fonts.ready : true).then(() => new Promise(r => setTimeout(r, 80))).then(() => true)');
   await evaluate(`window.__dashao.startScan('C:\\\\')`);
   await evaluate(`window.__mockTauri.emit('scan-complete', ${JSON.stringify(FIXTURE)})`);
+  await evaluate(`window.__mockTauri.emit('scan-enhanced', { scanId: 1, generation: 1, evidenceReady: true })`);
   await evaluate(`window.__dashao.tickManual(0)`);
 
   // 1) 测量 5 种目标尺寸
@@ -498,6 +547,7 @@ try {
         await window.__dashao.switchDrive(0);
         const curId = window.__dashao.getState().scan.scanId || 99;
         window.__mockTauri.emit('scan-complete', { ...${JSON.stringify(FIXTURE)}, scanId: curId });
+        window.__mockTauri.emit('scan-enhanced', { scanId: curId, generation: curId, evidenceReady: true });
         for (let i = 0; i < 80; i++) window.__dashao.tickManual(1 / 60);
       })()`);
     }
@@ -601,6 +651,87 @@ try {
   }
   report.configTallCheck = { file: cfgShot.file, ...cfgInfo };
 
+  // 4) 棒 D：多尺寸下的运行小气泡 + 底部固定条 + 详情覆盖层布局核对（含 1280×800 基准与 720×450 小窗不裁切）
+  report.aiRunningLayout = [];
+  await setViewport(1280, 800);
+  await evaluate(`(async () => {
+    window.__dashao.frame('home');
+    const curId = window.__dashao.getState().scan.scanId || 1;
+    window.__mockTauri.emit('scan-enhanced', { scanId: curId, generation: curId, evidenceReady: true });
+    window.__mockTauri.emit('ai-config-changed', { provider: 'deepseek', model: 'offline-model', baseUrl: 'https://example.invalid/v1', saved: true, hasApiKey: true, apiKeyLen: 14, configured: true });
+    for (let i = 0; i < 10; i++) window.__dashao.tickManual(1 / 60);
+    const bStart = window.__dashao.getState().bubble?.buttons?.find((x) => x.key === 'start');
+    if (bStart) window.__dashao.clickLogical(bStart.r.x + bStart.r.w / 2, bStart.r.y + bStart.r.h / 2);
+  })()`);
+  await sleep(80);
+  await evaluate(`(() => {
+    const bOk = window.__dashao.getState().bubble?.buttons?.find((x) => x.key === 'confirmOk');
+    if (bOk) window.__dashao.clickLogical(bOk.r.x + bOk.r.w / 2, bOk.r.y + bOk.r.h / 2);
+  })()`);
+  await sleep(100);
+  await evaluate(`for (let i = 0; i < 40; i++) window.__dashao.tickManual(1 / 60);`);
+
+  const aiSizes = [
+    { key: '1280x800', w: 1280, h: 800 },
+    { key: '960x600', w: 960, h: 600 },
+    { key: '960x900', w: 960, h: 900 },
+    { key: '720x900', w: 720, h: 900 },
+    { key: '1360x620', w: 1360, h: 620 },
+    { key: '720x450', w: 720, h: 450 },
+  ];
+  for (const sz of aiSizes) {
+    await setViewport(sz.w, sz.h);
+    await evaluate(`window.__dashao.tickManual(0)`);
+    const snapRun = await evaluate(`(() => {
+      const s = window.__dashao.getState();
+      const m = s.stageMetrics;
+      const b = s.bubble;
+      const bar = document.getElementById('ai-control');
+      const panel = document.getElementById('ai-result');
+      const br = bar.getBoundingClientRect();
+      const pb = bar.querySelector('button[data-action="pause"]').getBoundingClientRect();
+      const db = bar.querySelector('button[data-action="details"]').getBoundingClientRect();
+      const px = pb.left + pb.width / 2, py = pb.top + pb.height / 2;
+      const dx = db.left + db.width / 2, dy = db.top + db.height / 2;
+      return {
+        vpW: window.innerWidth,
+        vpH: window.innerHeight,
+        ringCx: Number((m.stageX + s.ringPose.cx * m.viewScale).toFixed(2)),
+        ringCy: Number((m.stageY + s.ringPose.cy * m.viewScale).toFixed(2)),
+        panelHidden: panel.hidden,
+        barHidden: bar.hidden,
+        bubble: b ? { kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h, btnCount: b.buttons.length } : null,
+        barRect: { left: Number(br.left.toFixed(2)), top: Number(br.top.toFixed(2)), right: Number(br.right.toFixed(2)), bottom: Number(br.bottom.toFixed(2)), width: Number(br.width.toFixed(2)), height: Number(br.height.toFixed(2)), cx: Number((br.left + br.width / 2).toFixed(2)) },
+        pauseHit: bar.querySelector('button[data-action="pause"]').contains(document.elementFromPoint(px, py)),
+        detailHit: bar.querySelector('button[data-action="details"]').contains(document.elementFromPoint(dx, dy)),
+      };
+    })()`);
+    // 点开详情核对无推环、不挡底条与环心，再收起
+    await evaluate(`document.querySelector('#ai-control button[data-action="details"]').click()`);
+    await sleep(40);
+    const snapDet = await evaluate(`(() => {
+      const s = window.__dashao.getState();
+      const m = s.stageMetrics;
+      const panel = document.getElementById('ai-result');
+      const bar = document.getElementById('ai-control');
+      const pr = panel.getBoundingClientRect();
+      const br = bar.getBoundingClientRect();
+      const overlap = pr.left < br.right && pr.right > br.left && pr.top < br.bottom && pr.bottom > br.top;
+      return {
+        layout: panel.dataset.layout,
+        ringCx: Number((m.stageX + s.ringPose.cx * m.viewScale).toFixed(2)),
+        ringCy: Number((m.stageY + s.ringPose.cy * m.viewScale).toFixed(2)),
+        panelRect: { left: Number(pr.left.toFixed(2)), top: Number(pr.top.toFixed(2)), right: Number(pr.right.toFixed(2)), bottom: Number(pr.bottom.toFixed(2)), width: Number(pr.width.toFixed(2)), height: Number(pr.height.toFixed(2)) },
+        barOverlap: overlap,
+        discTop: Number((m.stageY + (400 - 116) * m.viewScale).toFixed(2)),
+      };
+    })()`);
+    await evaluate(`document.querySelector('#ai-control button[data-action="details"]').click()`);
+    await sleep(30);
+    report.aiRunningLayout.push({ size: sz.key, run: snapRun, details: snapDet });
+  }
+  await setViewport(960, 600);
+
   if (phase === 'after') {
     // 严格验收断言
     for (const s of report.sizes) {
@@ -647,6 +778,27 @@ try {
         report.configTallCheck.narrow720x900.keyErr <= 1,
       `tall config overlay alignment failed: ${JSON.stringify(report.configTallCheck)}`,
     );
+    for (const row of report.aiRunningLayout) {
+      const r = row.run;
+      const d = row.details;
+      assert(r.panelHidden && !r.barHidden, `ai running default state wrong at ${row.size}: ${JSON.stringify(r)}`);
+      assert(r.bubble && r.bubble.kind === 'running' && r.bubble.x === 900 && r.bubble.y === 176 && r.bubble.h === 64 && r.bubble.btnCount === 0,
+        `ai running bubble wrong at ${row.size}: ${JSON.stringify(r.bubble)}`);
+      assert(r.barRect.left >= 0 && r.barRect.right <= r.vpW && r.barRect.top >= 0 && r.barRect.bottom <= r.vpH,
+        `ai bottom bar clipped at ${row.size}: ${JSON.stringify(r.barRect)}`);
+      assert(r.pauseHit && r.detailHit, `ai bottom bar hit target occluded at ${row.size}: ${JSON.stringify(r)}`);
+      if (row.size === '1280x800') {
+        assert(Math.abs(r.barRect.cx - 640) <= 0.6 && Math.abs(r.barRect.top - 706) <= 0.6 && Math.abs(r.barRect.height - 46) <= 0.6,
+          `1280x800 bottom bar geometry mismatch: ${JSON.stringify(r.barRect)}`);
+      }
+      assert(Math.abs(d.ringCx - r.ringCx) < 0.01 && Math.abs(d.ringCy - r.ringCy) < 0.01,
+        `details open shifted ring at ${row.size}: ${JSON.stringify(d)} vs ${JSON.stringify(r)}`);
+      assert(!d.barOverlap && d.panelRect.left >= 0 && d.panelRect.right <= r.vpW && d.panelRect.bottom <= r.vpH,
+        `details overlay out of bounds or overlapped bar at ${row.size}: ${JSON.stringify(d)}`);
+      if (d.layout === 'overlay-band') {
+        assert(d.panelRect.bottom <= d.discTop + 1, `overlay-band overlapped ring disc at ${row.size}: ${JSON.stringify(d)}`);
+      }
+    }
     assert(exceptions.length === 0 && consoleErrors.length === 0, `errors: ${exceptions.join(';')} ${consoleErrors.join(';')}`);
     console.log('ALL AFTER ASSERTIONS PASSED!');
   }

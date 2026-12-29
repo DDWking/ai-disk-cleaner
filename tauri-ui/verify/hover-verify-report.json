@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-28T11:09:19.720Z",
+  "timestamp": "2026-12-29T02:52:42.389Z",
   "assertions": [
     {
       "name": "元素1-顶部导航页签悬停动效与 cursor=pointer 通过",
@@ -17,7 +17,7 @@
       "ok": true,
       "detail": {
         "pipDiff": {
-          "diffPixels": 8933,
+          "diffPixels": 8906,
           "maxDelta": 229
         },
         "pipP": 1
@@ -28,11 +28,11 @@
       "ok": true,
       "detail": {
         "bubDiff1": {
-          "diffPixels": 3294,
+          "diffPixels": 3295,
           "maxDelta": 231
         },
         "bubDiff2": {
-          "diffPixels": 6234,
+          "diffPixels": 6587,
           "maxDelta": 241
         }
       }
@@ -42,7 +42,7 @@
       "ok": true,
       "detail": {
         "secDiff": {
-          "diffPixels": 31357,
+          "diffPixels": 31405,
           "maxDelta": 235
         },
         "cacheTriggered": "cache"
@@ -53,11 +53,11 @@
       "ok": true,
       "detail": {
         "brandDiff": {
-          "diffPixels": 673,
+          "diffPixels": 672,
           "maxDelta": 224
         },
         "warnDiff": {
-          "diffPixels": 5977,
+          "diffPixels": 5976,
           "maxDelta": 227
         }
       }
@@ -67,12 +67,12 @@
       "ok": true,
       "detail": {
         "cfgDiffSave": {
-          "diffPixels": 5293,
+          "diffPixels": 5311,
           "maxDelta": 241
         },
         "cfgDiffClose": {
-          "diffPixels": 485,
-          "maxDelta": 224
+          "diffPixels": 517,
+          "maxDelta": 231
         }
       }
     },
@@ -109,7 +109,7 @@
       "ok": true,
       "detail": {
         "snapDiff": {
-          "diffPixels": 15153,
+          "diffPixels": 15160,
           "maxDelta": 239
         },
         "active": "data"
@@ -120,32 +120,32 @@
       "ok": true,
       "detail": {
         "idle": {
-          "frames": 178,
-          "avgMs": 8.48,
-          "p50Ms": 6.2,
-          "p95Ms": 12.2,
-          "p99Ms": 12.3,
-          "maxMs": 12.4,
+          "frames": 215,
+          "avgMs": 7.02,
+          "p50Ms": 6.1,
+          "p95Ms": 12.1,
+          "p99Ms": 12.2,
+          "maxMs": 12.2,
           "gt25ms": 0,
           "gt34ms": 0
         },
         "sweepHome": {
-          "frames": 210,
-          "avgMs": 9.58,
-          "p50Ms": 12,
+          "frames": 245,
+          "avgMs": 8.19,
+          "p50Ms": 6.1,
           "p95Ms": 12.2,
           "p99Ms": 12.3,
-          "maxMs": 12.7,
+          "maxMs": 12.3,
           "gt25ms": 0,
           "gt34ms": 0
         },
         "sweepConfig": {
-          "frames": 148,
-          "avgMs": 10.15,
-          "p50Ms": 12.1,
+          "frames": 182,
+          "avgMs": 8.29,
+          "p50Ms": 6.1,
           "p95Ms": 12.2,
-          "p99Ms": 12.5,
-          "maxMs": 12.8,
+          "p99Ms": 12.2,
+          "maxMs": 12.3,
           "gt25ms": 0,
           "gt34ms": 0
         }
@@ -178,39 +178,39 @@
       "maxDelta": 219
     },
     "pip": {
-      "diffPixels": 8933,
+      "diffPixels": 8906,
       "maxDelta": 229
     },
     "bubbleRescan": {
-      "diffPixels": 3294,
+      "diffPixels": 3295,
       "maxDelta": 231
     },
     "bubbleGo": {
-      "diffPixels": 6234,
+      "diffPixels": 6587,
       "maxDelta": 241
     },
     "sectorReal": {
-      "diffPixels": 31357,
+      "diffPixels": 31405,
       "maxDelta": 235
     },
     "brand": {
-      "diffPixels": 673,
+      "diffPixels": 672,
       "maxDelta": 224
     },
     "warnLine": {
-      "diffPixels": 5977,
+      "diffPixels": 5976,
       "maxDelta": 227
     },
     "cfgSave": {
-      "diffPixels": 5293,
+      "diffPixels": 5311,
       "maxDelta": 241
     },
     "cfgClose": {
-      "diffPixels": 485,
-      "maxDelta": 224
+      "diffPixels": 517,
+      "maxDelta": 231
     },
     "sectorSnapshot": {
-      "diffPixels": 15153,
+      "diffPixels": 15160,
       "maxDelta": 239
     }
   },
@@ -238,32 +238,32 @@
   },
   "rafAfter": {
     "idle": {
-      "frames": 178,
-      "avgMs": 8.48,
-      "p50Ms": 6.2,
-      "p95Ms": 12.2,
-      "p99Ms": 12.3,
-      "maxMs": 12.4,
+      "frames": 215,
+      "avgMs": 7.02,
+      "p50Ms": 6.1,
+      "p95Ms": 12.1,
+      "p99Ms": 12.2,
+      "maxMs": 12.2,
       "gt25ms": 0,
       "gt34ms": 0
     },
     "sweepHome": {
-      "frames": 210,
-      "avgMs": 9.58,
-      "p50Ms": 12,
+      "frames": 245,
+      "avgMs": 8.19,
+      "p50Ms": 6.1,
       "p95Ms": 12.2,
       "p99Ms": 12.3,
-      "maxMs": 12.7,
+      "maxMs": 12.3,
       "gt25ms": 0,
       "gt34ms": 0
     },
     "sweepConfig": {
-      "frames": 148,
-      "avgMs": 10.15,
-      "p50Ms": 12.1,
+      "frames": 182,
+      "avgMs": 8.29,
+      "p50Ms": 6.1,
       "p95Ms": 12.2,
-      "p99Ms": 12.5,
-      "maxMs": 12.8,
+      "p99Ms": 12.2,
+      "maxMs": 12.3,
       "gt25ms": 0,
       "gt34ms": 0
     }

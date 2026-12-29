@@ -2,6 +2,7 @@ import { analysisApi as api } from './bridge.js';
 import {
   DESKTOP_CY,
   evidenceFailedShortMessage,
+  fixedBubbleShortTail,
   formatScanTotal,
   isEvidenceFailedForScan,
   isEvidenceReadyForScan,
@@ -10,6 +11,7 @@ import {
   tailBasePts,
 } from './flow.js';
 import { CX, SEAM } from './demo/layout.js';
+import { BLADE_REST } from './demo/state.js';
 import { D2R, clamp01, lerp } from './demo/kit.js';
 import { renderAnalysis, sortCards, questions, emptyPlan } from './aiPanel.js';
 import { createReviewOrb } from './aiOrb.js';
@@ -23,6 +25,107 @@ const MAX_AUTO_RETRY_ROUNDS = 2;
 const TICKET_TTL_SEC = 300;
 const CONFIRM_GROW_DUR = 0.24;
 const STALE_DRIVE_NOTICE = '这个盘变过了，重新扫描一下';
+// 进度平滑与首尾入轨/回位运动常量（复用 CONFIRM_GROW_DUR=0.24s 与 flow.js makeSmoothRatePlan 体系）：
+// - CATCHUP_NOMINAL_DUR=0.15s、accel=30%(45ms)、decel=38%(57ms)：孤立 +5pp(18°) 60Hz 峰值步进 3.03°(≤3.2°)，150ms 零误差落定；
+// - MAX_ANGULAR_SPEED_DEG=216°/s（60 pp/s，60Hz ≤3.6°/帧）按真实 dt 核算，对入轨与连续包统一限速；
+// - ENTRY_DUR_SEC 复用 CONFIRM_GROW_DUR=0.24s（20.5° 入轨峰值 129.4°/s ≤216°/s，60Hz 峰值 2.16°/帧）；
+// - FLASH_DUR_SEC=1.5s 沿用现行 1500ms 100% 发布闪现时长，由会话持有并在结束后平滑归位 319°。
+const CATCHUP_NOMINAL_DUR = 0.15;
+const CATCHUP_ACCEL_RATIO = 0.30;
+const CATCHUP_DECEL_RATIO = 0.38;
+const MAX_ANGULAR_SPEED_DEG = 216;
+const MAX_PERCENT_SPEED = MAX_ANGULAR_SPEED_DEG / 3.6;
+const ENTRY_DUR_SEC = CONFIRM_GROW_DUR;
+const FLASH_DUR_SEC = 1.5;
+const PHASE_LABELS = {
+  preparing: '正在准备',
+  running: '正在核对',
+  refining: '正在补证',
+  pausing: '正在暂停',
+  paused: '已暂停',
+  incomplete: '未完成',
+  saving: '正在保存建议',
+  saveFailed: '本机保存失败',
+  cancelling: '正在取消',
+};
+// 非分栏覆盖模式（环心锁位）几何安全边界（逻辑坐标 1280×800）：
+// 圆环中心 (640,400)、外径 208、拨片外缘 252、外标签点 238 + 8px 间距 + 5 字中文标签 ~68px = 954，取 958 留 4px 余量；
+// 顶部避让拨片与上侧标签至 400 - 266 = 134；左置顶栏（品牌+三导航+设置）最右 ~468。
+const RING_LABEL_SAFE_RIGHT = 958;
+const RING_TOP_SAFE_Y = DESKTOP_CY - 266;
+const TOPBAR_SAFE_RIGHT = 468;
+const COMPACT_OVERLAY_MAX_W = 214;
+// 棒 D 运行气泡与暂停静态气泡常量（对齐 Demo aiBubble.js #16 与 layout.js fixedAction）：
+// 运行小气泡固定在舞台逻辑坐标 (900, 176)、高 64、零按钮，按本轮最大计数一次测宽定稳；
+// 底部固定条对齐 Demo (cx=640, y=706, h=46) 并按舞台比例缩放；暂停静态气泡高 98 贴拨片避障。
+const RUNNING_BUBBLE_ANCHOR = Object.freeze({ x: 900, y: 176 });
+const RUNNING_BUBBLE_H = 64;
+const STATIC_BUBBLE_H = 98;
+const FIXED_BAR_LOGICAL_TOP = 706;
+const FIXED_BAR_HEIGHT = 46;
+const BUBBLE_VIEW = Object.freeze({ x0: 24, y0: 96, x1: 1256, y1: 756 });
+const TOPBAR_AVOID_RECT = Object.freeze({ x: 24, y: 24, w: 460, h: 132 });
+
+function rectOverlapArea(x, y, w, h, r) {
+  const ox = Math.min(x + w, r.x + r.w) - Math.max(x, r.x);
+  if (ox <= 0) return 0;
+  const oy = Math.min(y + h, r.y + r.h) - Math.max(y, r.y);
+  return oy > 0 ? ox * oy : 0;
+}
+
+function solveStaticBubblePos(w, h, pose, tipx, tipy, angRad) {
+  const cs = Math.cos(angRad);
+  const sn = Math.sin(angRad);
+  const baseCx = pose.cx + (278 + Math.abs(cs) * (w / 2)) * cs;
+  const baseCy = pose.cy + (278 + Math.abs(sn) * (h / 2)) * sn;
+  const origX = baseCx - w / 2;
+  const origY = baseCy - h / 2;
+  const ringCircle = { cx: pose.cx, cy: pose.cy, r: 260 * (pose.s || 1) };
+  const clampV = (x, y) => [
+    Math.max(BUBBLE_VIEW.x0, Math.min(BUBBLE_VIEW.x1 - w, x)),
+    Math.max(BUBBLE_VIEW.y0, Math.min(BUBBLE_VIEW.y1 - h, y)),
+  ];
+  const penalty = (x, y) => {
+    let p = 0;
+    const px = Math.max(x, Math.min(ringCircle.cx, x + w));
+    const py = Math.max(y, Math.min(ringCircle.cy, y + h));
+    const d = Math.hypot(px - ringCircle.cx, py - ringCircle.cy);
+    if (d < ringCircle.r) {
+      const gap = ringCircle.r - d;
+      p += (gap * 4 + gap * gap * 0.25 + 12) * 1e4;
+    }
+    const topOv = rectOverlapArea(x, y, w, h, TOPBAR_AVOID_RECT);
+    if (topOv > 0) p += (topOv + 40) * 1e4;
+    if (tipx > x - 6 && tipx < x + w + 6 && tipy > y - 6 && tipy < y + h + 6) {
+      p += 5e6;
+    }
+    return p;
+  };
+  let best = null;
+  const consider = (cx, cy) => {
+    const [vx, vy] = clampV(cx, cy);
+    const p = penalty(vx, vy);
+    const dist = Math.hypot(vx - origX, vy - origY);
+    const cost = p + dist;
+    if (!best || cost < best.cost) best = { x: vx, y: vy, cost, p };
+  };
+  consider(origX, origY);
+  if (best.p > 0) {
+    for (const rad of [24, 52, 84, 120, 165, 220, 290]) {
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        consider(origX + rad * Math.cos(a), origY + rad * Math.sin(a));
+      }
+      if (best.p === 0) break;
+    }
+    // 兜底四个安全口袋，确保任意停靠角都不与圆环/顶栏相交
+    consider(900, 176);
+    consider(900, 560);
+    consider(40, 260);
+    consider(40, 560);
+  }
+  return [best.x, best.y];
+}
 
 function emptyAutoRetry() {
   return {
@@ -45,6 +148,103 @@ function isScanInvalidatedError(err) {
 function outCubic(u) {
   const c = clamp01(u);
   return 1 - Math.pow(1 - c, 3);
+}
+
+function smoothstep01(u) {
+  const x = clamp01(u);
+  return x * x * (3 - 2 * x);
+}
+
+// ∫_0^u smoothstep(x) dx = u³ - u⁴/2，与 flow.js makeSmoothRatePlan 同源的精确解析积分
+function intSmoothstep(u) {
+  const x = clamp01(u);
+  return x * x * x - 0.5 * x * x * x * x;
+}
+
+function wrapNearRest(ang) {
+  const a = Number.isFinite(ang) ? ang : BLADE_REST;
+  return BLADE_REST + ((((a - BLADE_REST) % 360) + 540) % 360 - 180);
+}
+
+/**
+ * C² 平滑限速追赶计划（按真实 dt 解析求值，30/60/120Hz 同轨迹）：
+ * - 若当前初速 v0 已足够在 nominalDur 内以纯 smoothstep 减速精确刹停到 dX，则直接纯减速收口，绝不过冲；
+ * - 否则构造 [0,a] 平滑接续 v0→vc、[a,T-b] 匀速 vc≤vMax、[T-b,T] 平滑收口 vc→0，精确满足 ∫v dt = dX。
+ */
+function makeCatchupPlan(dX, nominalDur, v0, vMax) {
+  const dist = Math.max(0, Number(dX) || 0);
+  if (dist <= 1e-9) return null;
+  const startV = Math.min(vMax, Math.max(0, Number(v0) || 0));
+  const nomT = Math.max(1e-3, Number(nominalDur) || CATCHUP_NOMINAL_DUR);
+  if (startV > 1e-6 && (2 * dist) / startV <= nomT) {
+    const T = (2 * dist) / startV;
+    return { dX: dist, T, a: 0, b: T, v0: startV, vc: startV, elapsed: 0 };
+  }
+  const aCap = nomT * CATCHUP_ACCEL_RATIO;
+  const bCap = nomT * CATCHUP_DECEL_RATIO;
+  const tCap = (dist - 0.5 * aCap * startV) / vMax + 0.5 * (aCap + bCap);
+  const T = Math.max(nomT, tCap);
+  const a = Math.min(aCap, T * CATCHUP_ACCEL_RATIO);
+  const b = Math.min(bCap, T * CATCHUP_DECEL_RATIO);
+  const denom = Math.max(1e-6, T - 0.5 * (a + b));
+  const vc = Math.min(vMax, Math.max(0, (dist - 0.5 * a * startV) / denom));
+  return { dX: dist, T, a, b, v0: startV, vc, elapsed: 0 };
+}
+
+function evalCatchupPlan(p, tau) {
+  if (!p) return { dist: 0, v: 0, done: true };
+  if (tau <= 0) return { dist: 0, v: p.v0, done: false };
+  if (tau >= p.T) return { dist: p.dX, v: 0, done: true };
+  const { T, a, b, v0, vc, dX } = p;
+  const seg3Start = T - b;
+  let dist;
+  let v;
+  if (a > 1e-9 && tau < a) {
+    dist = v0 * tau + (vc - v0) * a * intSmoothstep(tau / a);
+    v = v0 + (vc - v0) * smoothstep01(tau / a);
+  } else if (tau < seg3Start || b <= 1e-9) {
+    dist = 0.5 * a * (v0 + vc) + (tau - a) * vc;
+    v = vc;
+  } else {
+    const d12 = 0.5 * a * (v0 + vc) + (seg3Start - a) * vc;
+    const dt3 = tau - seg3Start;
+    dist = d12 + vc * (dt3 - b * intSmoothstep(dt3 / b));
+    v = vc * (1 - smoothstep01(dt3 / b));
+  }
+  return { dist: Math.min(dX, Math.max(0, dist)), v: Math.max(0, v), done: false };
+}
+
+function createDisplayState(startBladeAng) {
+  const fromAng = wrapNearRest(startBladeAng);
+  const entryDelta = SEAM - fromAng;
+  const entryPlan = Math.abs(entryDelta) > 1e-4
+    ? makeCatchupPlan(Math.abs(entryDelta), ENTRY_DUR_SEC, 0, MAX_ANGULAR_SPEED_DEG)
+    : null;
+  return {
+    phase: entryPlan ? 'entering' : 'tracking',
+    entryFromAng: fromAng,
+    entryDelta,
+    entryPlan,
+    percent: 0,
+    vel: 0,
+    target: 0,
+    planFrom: 0,
+    plan: null,
+    frozen: false,
+    bladeAng: entryPlan ? fromAng : SEAM,
+    published: false,
+    flashActive: false,
+    flashElapsed: 0,
+    totalKnown: false,
+    checked: 0,
+    total: 0,
+    jobPhase: 'preparing',
+  };
+}
+
+function displayIntPercent(d) {
+  const cap = d.published ? 100 : 95;
+  return Math.min(cap, Math.max(0, Math.floor(d.percent + 1e-9)));
 }
 
 function springPop(age) {
@@ -78,7 +278,9 @@ export function createAiAnalysis({
   const panel = document.getElementById('ai-result');
   const bar = document.getElementById('ai-control');
   const notice = document.getElementById('ai-notice');
-  let session, noticeTimer, layoutKey;
+  let session, noticeTimer, layoutKey, barLayoutKey;
+  let stageHidden = true;
+  let renderedCompactOverlay = false;
   let lastReadyBubbleRect = null;
   const orb = createReviewOrb(panel, togglePlan);
   let generation = 0;
@@ -109,15 +311,110 @@ export function createAiAnalysis({
     s.autoRetry = emptyAutoRetry();
   }
 
+  function handoffSessionBlade(s) {
+    const d = s?.display;
+    if (!d || d.phase === 'done') return;
+    if (Number.isFinite(d.bladeAng)) {
+      scan.bladeAng = wrapNearRest(d.bladeAng);
+    }
+    d.phase = 'done';
+    d.flashActive = false;
+    d.plan = null;
+    d.entryPlan = null;
+    d.vel = 0;
+  }
+
+  function replanDisplayCatchup(d, nextTarget) {
+    const clamped = Math.min(d.published ? 100 : 95, Math.max(d.target, Number(nextTarget) || 0));
+    if (clamped <= d.target + 1e-9 && (d.plan || d.percent >= clamped - 1e-9)) {
+      d.target = Math.max(d.target, clamped);
+      return;
+    }
+    d.target = clamped;
+    if (d.phase !== 'tracking' || d.frozen) return;
+    const rem = d.target - d.percent;
+    if (rem <= 1e-9) {
+      d.percent = d.target;
+      d.vel = 0;
+      d.plan = null;
+      d.bladeAng = SEAM + 3.6 * d.percent;
+      return;
+    }
+    d.planFrom = d.percent;
+    d.plan = makeCatchupPlan(rem, CATCHUP_NOMINAL_DUR, d.vel, MAX_PERCENT_SPEED);
+  }
+
+  function setDisplayFrozen(d, shouldFreeze) {
+    if (!d || d.phase === 'done') return;
+    if (shouldFreeze) {
+      if (!d.frozen) {
+        d.frozen = true;
+        d.vel = 0;
+        d.plan = null;
+        if (d.phase === 'entering') {
+          d.entryFromAng = d.bladeAng;
+          d.entryDelta = SEAM - d.bladeAng;
+          d.entryPlan = null;
+        }
+      }
+      return;
+    }
+    if (!d.frozen) return;
+    d.frozen = false;
+    if (d.phase === 'entering') {
+      const remAng = SEAM - d.bladeAng;
+      if (Math.abs(remAng) <= 1e-4) {
+        d.bladeAng = SEAM;
+        d.phase = 'tracking';
+        if (d.target > d.percent + 1e-9) {
+          d.planFrom = d.percent;
+          d.plan = makeCatchupPlan(d.target - d.percent, CATCHUP_NOMINAL_DUR, 0, MAX_PERCENT_SPEED);
+        }
+      } else {
+        d.entryFromAng = d.bladeAng;
+        d.entryDelta = remAng;
+        d.entryPlan = makeCatchupPlan(Math.abs(remAng), ENTRY_DUR_SEC, 0, MAX_ANGULAR_SPEED_DEG);
+      }
+    } else if (d.phase === 'tracking' && d.target > d.percent + 1e-9) {
+      d.planFrom = d.percent;
+      d.plan = makeCatchupPlan(d.target - d.percent, CATCHUP_NOMINAL_DUR, 0, MAX_PERCENT_SPEED);
+    }
+  }
+
+  function syncDisplayFromJob(s, j) {
+    const d = s?.display;
+    if (!d || !j) return;
+    d.jobPhase = j.phase;
+    if (j.progress) {
+      d.totalKnown = Boolean(j.progress.total);
+      d.checked = Number(j.progress.checked) || 0;
+      d.total = Number(j.progress.total) || 0;
+    }
+    const isFrozen = paused(j.phase) || j.command === 'pause';
+    setDisplayFrozen(d, isFrozen);
+    if (!isFrozen && j.percent > d.target + 1e-9) {
+      replanDisplayCatchup(d, j.percent);
+    }
+  }
+
   function invalidate(reason, keepScan = false) {
     void keepScan;
-    if (session) stopAutoRetry(session);
+    if (session) {
+      stopAutoRetry(session);
+      handoffSessionBlade(session);
+    }
     if (reason && session?.view) notify(`已${reason}，上次 AI 分析已失效`);
     session = null;
+    layoutKey = null;
+    barLayoutKey = null;
+    renderedCompactOverlay = false;
     orb.hide();
     panel.hidden = bar.hidden = true;
+    panel.removeAttribute('data-layout');
+    panel.removeAttribute('data-compact');
     panel.replaceChildren();
     bar.replaceChildren();
+    delete bar.dataset.barMode;
   }
   function configChanged() {
     invalidate('更新配置', true);
@@ -157,11 +454,217 @@ export function createAiAnalysis({
     return true;
   }
 
-  function isDomPanelView(s) {
+  function isAutoRetryActive(s) {
+    return Boolean(s?.autoRetry && ['scheduled', 'retrying', 'abandoning'].includes(s.autoRetry.state));
+  }
+
+  function isStaticProgressBubble(s) {
+    const j = s?.job;
+    if (!s || !j || s.view !== 'progress' || s.question || s.detailsOpen) return false;
+    if (j.phase === 'paused' || j.phase === 'saveFailed') return true;
+    if (j.phase === 'incomplete' && !isAutoRetryActive(s)) return true;
+    return false;
+  }
+
+  function hardErrorText(j, compact = false) {
+    if (!j) return '';
+    if (j.syncError) return j.syncError;
+    const p = j.progress;
+    if (!p) return '';
+    if (j.phase === 'saveFailed') return p.error || p.storageWarning || '本机保存失败，建议未发布，请仅重试本机保存';
+    if (p.storageWarning) return compact ? `存储异常 · ${p.storageWarning}` : `本轮不能跨重启续跑 · ${p.storageWarning}`;
+    if (p.error) return p.error;
+    return '';
+  }
+
+  function syncHardErrorNotice(s) {
+    const text = hardErrorText(s?.job);
+    if (text && s.lastHardNotice !== text) {
+      s.lastHardNotice = text;
+      notify(text);
+    } else if (!text) {
+      s.lastHardNotice = null;
+    }
+  }
+
+  function staticProgressButtons(s) {
+    const j = s?.job;
+    if (!j) return [];
+    const p = j.progress || {};
+    const locked = Boolean(j.command);
+    const out = [];
+    if (j.phase === 'paused') {
+      out.push({ key: 'resume', label: '继续', style: 'ink', icon: 'play', disabled: locked });
+      if (p.failed) {
+        out.push({ key: 'retry', label: '重试失败项', style: 'line', icon: 'undo', disabled: locked });
+      }
+      out.push({ key: 'cancel', label: '取消', style: 'line', icon: 'close', disabled: locked });
+    } else if (j.phase === 'incomplete') {
+      const remaining = (Number(p.notStarted) || 0) + (Number(p.checking) || 0);
+      if (remaining > 0) {
+        out.push({ key: 'resume', label: '继续未开始', style: 'primaryPill', icon: 'play', disabled: locked });
+      }
+      if (p.failed && (s.autoRetry?.roundsUsed || 0) < (s.autoRetry?.maxRounds || MAX_AUTO_RETRY_ROUNDS)) {
+        out.push({ key: 'retry', label: '重试失败项', style: remaining > 0 ? 'line' : 'primaryPill', icon: 'undo', disabled: locked });
+      }
+      out.push({ key: 'cancel', label: '取消', style: 'line', icon: 'close', disabled: locked });
+    } else if (j.phase === 'saveFailed') {
+      out.push({ key: 'resume', label: '仅重试本机保存', style: 'primaryPill', icon: 'undo', disabled: locked });
+      out.push({ key: 'cancel', label: '取消', style: 'line', icon: 'close', disabled: locked });
+    }
+    if (j.syncError) {
+      out.push({ key: 'sync', label: '同步进度', style: 'line', icon: 'refresh', disabled: locked });
+    }
+    return out;
+  }
+
+  function askCancel(s) {
+    if (!s || s !== session || !s.job) return;
+    if (s.autoRetry?.state === 'scheduled') {
+      cancelAutoRetryTimer(s);
+      s.autoRetry.state = 'idle';
+    }
+    s.bubbleFocusKey = null;
+    s.question = 'cancel';
+    update(s);
+  }
+
+  function handleBubbleAction(key) {
+    const s = session;
+    const j = s?.job;
+    if (!s || !j || s.view !== 'progress' || s.question || s.detailsOpen || j.command) return false;
+    if (!isStaticProgressBubble(s)) return false;
+    const btns = staticProgressButtons(s);
+    const matched = btns.find(b => b.key === key && !b.disabled);
+    if (!matched) return false;
+    s.bubbleFocusKey = null;
+    if (key === 'resume' || key === 'retry') {
+      control(s, key);
+      return true;
+    }
+    if (key === 'cancel') {
+      askCancel(s);
+      return true;
+    }
+    if (key === 'sync') {
+      resync(s, j);
+      return true;
+    }
+    return false;
+  }
+
+  // 判定 1：分析是否接管主画面（清除画布气泡/固定底条、锁停靠拨片点击、驱动拨片/环心进度与扇区下钻）
+  function takesAnalysisStage(s) {
     if (!s?.view) return false;
     if (s.view === 'confirming') return false;
     if (s.view === 'loading' && s.mode === 'new') return false;
     return true;
+  }
+
+  // 判定 2：是否显示 DOM 详情/摘要/下钻卡片（#ai-result）
+  // progress 运行态默认收起 DOM 大卡（改由画布运行小气泡 + 底部固定条呈现），仅展开详情或丢稿确认时显示 #ai-result。
+  function isDomPanelView(s) {
+    if (!takesAnalysisStage(s)) return false;
+    if (s.view === 'progress') return Boolean(s.detailsOpen || s.question);
+    return true;
+  }
+
+  // 判定 3：是否需要分栏（lane，允许左移圆环腾出独立阅读区）
+  // 首页流程（首次准备、confirming、启动回执至首包、progress 全子态含详情展开/暂停/补齐/保存/取消确认、summary）
+  // 及断点/历史入口（recovery、续跑 loading、断点二级 confirm）均继承 realScan 原位锁心；
+  // 仅显式打开的独立阅读视图（cards / plan）启用分栏。
+  function needsSplitLane(s) {
+    if (!takesAnalysisStage(s)) return false;
+    return s.view === 'cards' || s.view === 'plan';
+  }
+
+  function computePanelLayout(s, m, offset) {
+    const scale = m.viewScale;
+    const barScale = Math.max(0.78, Math.min(1.25, scale));
+    const barRenderedH = FIXED_BAR_HEIGHT * barScale;
+    const idealBarVpTop = m.stageY + FIXED_BAR_LOGICAL_TOP * scale;
+    const barVpTop = Math.min(idealBarVpTop, m.vpH - barRenderedH - 8);
+    const barTop = barVpTop - m.stageY;
+    const stageRightOffset = m.vpW - m.stageX - m.stageW;
+
+    if (needsSplitLane(s)) {
+      const width = Math.min(382, Math.max(268, Math.round(m.vpW * 0.35)));
+      const inset = Math.round(24 * scale);
+      const top = Math.max(60, Math.round(124 * scale));
+      const panelTop = top + (offset?.topDy || 0) * scale;
+      const panelRight = inset - (offset?.rightDx || 0) * scale;
+      const maxHeight = Math.max(120, m.vpH - m.headerTopY - top - inset);
+      return {
+        mode: 'lane',
+        compact: false,
+        width,
+        inset,
+        barScale,
+        barTop,
+        panelTop,
+        panelRight,
+        maxHeight,
+      };
+    }
+
+    const inset = Math.max(10, Math.round(20 * scale));
+    const vpTop = Math.max(m.headerTopY + 34, Math.round(72 * scale));
+    const rightEdge = m.vpW - inset;
+    const safeLeftFromRing = Math.ceil(m.stageX + RING_LABEL_SAFE_RIGHT * scale);
+    const availSideW = Math.floor(rightEdge - safeLeftFromRing);
+    const ringTopClearY = Math.floor(m.stageY + RING_TOP_SAFE_Y * scale);
+    const availTopH = ringTopClearY - vpTop - 10;
+
+    // 窄高视口（如 720×900）：圆环上方、顶栏右侧存在大块空区，信息层停靠顶部安全口袋而不挤压右侧
+    if (availSideW < 220 && availTopH >= 180) {
+      const topbarRight = Math.ceil(m.stageX + TOPBAR_SAFE_RIGHT * scale) + 14;
+      const maxTopW = Math.max(160, Math.floor(rightEdge - topbarRight));
+      const width = Math.min(316, maxTopW, Math.max(220, Math.round(m.vpW * 0.42)));
+      return {
+        mode: 'overlay-top',
+        compact: width <= COMPACT_OVERLAY_MAX_W,
+        width,
+        inset,
+        barScale,
+        barTop,
+        panelTop: vpTop - m.stageY,
+        panelRight: inset - stageRightOffset,
+        maxHeight: Math.max(140, availTopH),
+      };
+    }
+
+    // 窄矮视口下的运行详情/取消确认（如 720×450、854×533@1.5）：改用顶栏下方全宽薄层覆盖，不挡环心读数与底部固定条
+    if (s.view === 'progress' && availSideW < 220) {
+      const bandVpTop = Math.max(m.headerTopY + 34, Math.ceil(m.headerTopY + 72 * scale));
+      const ringDiscTop = Math.floor(m.stageY + (DESKTOP_CY - 116) * scale);
+      const bandMaxH = Math.max(108, Math.min(ringDiscTop - bandVpTop - 4, Math.floor(barVpTop - bandVpTop - 10)));
+      const bandW = Math.max(260, m.vpW - 2 * inset);
+      return {
+        mode: 'overlay-band',
+        compact: true,
+        width: bandW,
+        inset,
+        barScale,
+        barTop,
+        panelTop: bandVpTop - m.stageY,
+        panelRight: inset - stageRightOffset,
+        maxHeight: bandMaxH,
+      };
+    }
+
+    const width = Math.min(316, Math.max(156, availSideW));
+    const maxHeight = Math.max(120, Math.floor(barVpTop - vpTop - 10));
+    return {
+      mode: 'overlay',
+      compact: width <= COMPACT_OVERLAY_MAX_W,
+      width,
+      inset,
+      barScale,
+      barTop,
+      panelTop: vpTop - m.stageY,
+      panelRight: inset - stageRightOffset,
+      maxHeight,
+    };
   }
 
   function sync(settingsVisible) {
@@ -182,21 +685,42 @@ export function createAiAnalysis({
     // Drive switches may hold scan-complete until the transition finishes.
     if (!session && isEvidenceReadyForScan(scan) && scan.status === 'complete'
       && !isSwitching() && configStore.getModelBadge()) prepare('history');
-    const hide = !isDomPanelView(session) || settingsVisible || !!flow.state.startup || flow.state.stage === 'config' || isSwitching();
-    if (panel.hidden !== hide) panel.hidden = hide;
-    if (hide) orb.hide();
-    const hideBar = hide || !bar.childElementCount;
+    stageHidden = settingsVisible || !!flow.state.startup || flow.state.stage === 'config' || isSwitching();
+    const activeStage = takesAnalysisStage(session) && !stageHidden;
+    const hidePanel = !activeStage || !isDomPanelView(session);
+    if (panel.hidden !== hidePanel) panel.hidden = hidePanel;
+    if (hidePanel) orb.hide();
+    const hideBar = !activeStage || !bar.childElementCount;
     if (bar.hidden !== hideBar) bar.hidden = hideBar;
   }
   function update(s, view = s.view) {
     if (s !== session) return;
     s.view = view;
-    if (isDomPanelView(s)) {
-      renderAnalysis(panel, bar, s, pausable.includes(s.job?.phase));
+    if (takesAnalysisStage(s)) {
+      const showPanel = isDomPanelView(s);
+      const compactOverlay = !needsSplitLane(s) && renderedCompactOverlay;
+      renderAnalysis(panel, bar, s, pausable.includes(s.job?.phase), {
+        compactOverlay,
+        showPanel,
+        autoRetryActive: isAutoRetryActive(s),
+      });
+      if (!showPanel) {
+        layoutKey = null;
+        renderedCompactOverlay = false;
+        panel.hidden = true;
+        panel.removeAttribute('data-layout');
+        panel.removeAttribute('data-compact');
+      }
     } else {
+      layoutKey = null;
+      barLayoutKey = null;
+      renderedCompactOverlay = false;
       panel.hidden = bar.hidden = true;
+      panel.removeAttribute('data-layout');
+      panel.removeAttribute('data-compact');
       panel.replaceChildren();
       bar.replaceChildren();
+      delete bar.dataset.barMode;
     }
     renderNow();
   }
@@ -209,15 +733,30 @@ export function createAiAnalysis({
     const s = session;
     if (!s?.view || s.launching) return false;
     if (s.view === 'confirming') return cancelConfirm();
-    if (s.view === 'progress' && !s.question) return false;
+    if (s.view === 'progress') {
+      if (s.question) {
+        s.question = null;
+        update(s);
+        if (s.job?.phase === 'incomplete') maybeScheduleAutoRetry(s, s.job);
+        return true;
+      }
+      if (s.detailsOpen) {
+        s.detailsOpen = false;
+        update(s);
+        return true;
+      }
+      return false;
+    }
     s.request = null;
     if (s.question) {
       s.question = null;
       update(s);
-      if (s.job?.phase === 'incomplete') maybeScheduleAutoRetry(s, s.job);
     }
     else if (s.view === 'plan') update(s, s.drill ? 'cards' : 'summary');
-    else if (s.view === 'summary' || s.view === 'recovery') update(s, null);
+    else if (s.view === 'summary' || s.view === 'recovery') {
+      if (s.view === 'summary') handoffSessionBlade(s);
+      update(s, null);
+    }
     else overview(s);
     return true;
   }
@@ -243,12 +782,21 @@ export function createAiAnalysis({
   function handleScanInvalidated(s, err) {
     const failedScanId = s?.scanId || scan.scanId;
     const failedRoot = scan.root;
-    if (session) stopAutoRetry(session);
+    if (session) {
+      stopAutoRetry(session);
+      handoffSessionBlade(session);
+    }
     session = null;
+    layoutKey = null;
+    barLayoutKey = null;
+    renderedCompactOverlay = false;
     orb.hide();
     panel.hidden = bar.hidden = true;
+    panel.removeAttribute('data-layout');
+    panel.removeAttribute('data-compact');
     panel.replaceChildren();
     bar.replaceChildren();
+    delete bar.dataset.barMode;
     onScanInvalidated?.(failedScanId, failedRoot, err);
     notify(STALE_DRIVE_NOTICE);
     renderNow();
@@ -355,10 +903,16 @@ export function createAiAnalysis({
       s.launching = false;
       s.confirmFocusKey = null;
       s.confirmFromRect = null;
+      s.detailsOpen = false;
+      s.bubbleFocusKey = null;
+      s.lastHardNotice = null;
+      s.staticBubbleKind = null;
+      s.staticBubbleAge = 0;
       s.receipt = s.drill = null;
       s.plan = emptyPlan();
       s.preview.recovery = null;
-      const job = s.job = { id, seq: 0, phase: 'preparing', percent: 0, pending: new Map() };
+      const job = s.job = { id, seq: 0, phase: 'preparing', percent: 0, pending: new Map(), bubbleW: null };
+      s.display = createDisplayState(scan.bladeAng);
       update(s, 'progress');
       // The backend can emit even the terminal event before the IPC response.
       // A single authoritative read also pins generation before admitting buffered events.
@@ -445,10 +999,25 @@ export function createAiAnalysis({
       s.receipt = p;
       s.plan = emptyPlan();
       s.question = null;
+      s.detailsOpen = false;
+      s.bubbleFocusKey = null;
+      s.lastHardNotice = null;
+      s.staticBubbleKind = null;
       s.preview.recovery = null;
       s.versions = [p, ...s.versions.filter(v => v.publicationId !== p.publicationId)].slice(0, 5);
       s.job = null;
-      s.flashUntil = performance.now() + 1500;
+      const d = s.display ??= createDisplayState(scan.bladeAng);
+      d.published = true;
+      d.totalKnown = true;
+      d.jobPhase = 'published';
+      d.flashActive = true;
+      d.flashElapsed = 0;
+      if (d.phase === 'done') {
+        d.phase = 'tracking';
+        d.bladeAng = SEAM + 3.6 * d.percent;
+      }
+      setDisplayFrozen(d, false);
+      replanDisplayCatchup(d, 100);
       update(s, 'summary');
     } else if (terminal(j.phase)) {
       stopAutoRetry(s);
@@ -461,12 +1030,18 @@ export function createAiAnalysis({
         cancelAutoRetryTimer(s);
         if (s.autoRetry && s.autoRetry.state !== 'stopped') s.autoRetry.state = 'paused';
       }
+      if (j.phase === 'paused' || j.phase === 'saveFailed') {
+        s.detailsOpen = false;
+      }
       if (j.command !== 'pause' && (!paused(j.phase) || j.frozen == null)) j.percent = Math.max(j.percent, Math.min(95, p.percent || 0));
       j.frozen = paused(j.phase) || j.command === 'pause' ? j.percent : null;
-      update(s);
+      syncDisplayFromJob(s, j);
+      syncHardErrorNotice(s);
       if (j.phase === 'incomplete') {
         maybeScheduleAutoRetry(s, j);
+        if (!isAutoRetryActive(s)) s.detailsOpen = false;
       }
+      update(s);
     }
   }
   async function resync(s, j) {
@@ -489,6 +1064,7 @@ export function createAiAnalysis({
     } catch (err) {
       if (s !== session || j !== s.job) return;
       j.syncError = message(err);
+      syncHardErrorNotice(s);
       update(s);
     } finally { j.syncing = false; }
   }
@@ -507,14 +1083,20 @@ export function createAiAnalysis({
     if (action === 'pause') {
       cancelAutoRetryTimer(s);
       if (s.autoRetry && s.autoRetry.state !== 'stopped') s.autoRetry.state = 'paused';
+      s.detailsOpen = false;
     } else if (action === 'resume') {
       if (s.autoRetry?.state === 'paused') s.autoRetry.state = 'idle';
     } else if (action === 'cancel') {
       stopAutoRetry(s);
+      s.detailsOpen = false;
     }
+    s.bubbleFocusKey = null;
     j.command = action;
     s.question = null;
-    if (action === 'pause') j.frozen = j.percent;
+    if (action === 'pause') {
+      j.frozen = j.percent;
+      setDisplayFrozen(s.display, true);
+    }
     update(s);
     try { await api[action](j.id); }
     catch (err) {
@@ -525,6 +1107,7 @@ export function createAiAnalysis({
     } finally {
       j.command = null;
       if (s === session && s.job === j) {
+        syncDisplayFromJob(s, j);
         update(s);
         if (j.phase === 'incomplete' && action !== 'cancel' && action !== 'pause' && action !== 'abandonFailed') {
           maybeScheduleAutoRetry(s, j);
@@ -536,6 +1119,7 @@ export function createAiAnalysis({
   async function openBucket(bucket) {
     const s = session;
     if (s?.job || !s?.receipt || !['summary', 'cards'].includes(s.view)) return false;
+    if (s.display?.flashActive) handoffSessionBlade(s);
     const d = s.drill = { bucket, index: 0, cards: [], sort: 'risk', loading: true };
     update(s, 'cards');
     try {
@@ -572,7 +1156,10 @@ export function createAiAnalysis({
   function togglePlan() {
     const s = session;
     if (s?.view === 'plan') return close();
-    if (s?.receipt && ['cards', 'summary'].includes(s.view)) update(s, 'plan');
+    if (s?.receipt && ['cards', 'summary'].includes(s.view)) {
+      if (s.display?.flashActive) handoffSessionBlade(s);
+      update(s, 'plan');
+    }
   }
   async function follow(s) {
     const d = s.drill, q = d?.followUp;
@@ -625,6 +1212,7 @@ export function createAiAnalysis({
     try {
       await api.plan(s.receipt.publicationId, '', 'reset');
       if (s !== session) return;
+      if (s.display?.flashActive) handoffSessionBlade(s);
       s.plan = emptyPlan();
       s.receipt = next;
       overview(s);
@@ -638,17 +1226,24 @@ export function createAiAnalysis({
     const { action, value } = b.dataset;
     switch (action) {
       case 'close': close(); break;
+      case 'details':
+        if (s.view === 'progress' && s.job && !s.question) {
+          s.detailsOpen = !s.detailsOpen;
+          s.bubbleFocusKey = null;
+          update(s);
+        }
+        break;
       case 'prepare': prepare(value); break;
       case 'launch': launch(s); break;
       case 'pause': case 'resume': case 'retry': case 'cancel': control(s, action); break;
       case 'sync': resync(s, s.job); break;
       case 'ask':
-        if (s.autoRetry?.state === 'scheduled') {
-          cancelAutoRetryTimer(s);
-          s.autoRetry.state = 'idle';
+        if (value === 'cancel') {
+          askCancel(s);
+        } else {
+          s.question = value;
+          update(s);
         }
-        s.question = value;
-        update(s);
         break;
       case 'clear':
         try {
@@ -698,6 +1293,28 @@ export function createAiAnalysis({
         if (s.launching) return true;
         if (s.confirmFocusKey === 'confirmOk') return confirmLaunch();
         if (s.confirmFocusKey === 'cancelConfirm') return cancelConfirm();
+      }
+      return false;
+    }
+    if (s?.view === 'progress' && !s.question && !s.detailsOpen && isStaticProgressBubble(s)) {
+      const enabledBtns = staticProgressButtons(s).filter(b => !b.disabled);
+      if (ev.key === 'Tab' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        if (!enabledBtns.length) return true;
+        const keys = enabledBtns.map(b => b.key);
+        const idx = keys.indexOf(s.bubbleFocusKey);
+        const backward = (ev.key === 'Tab' && ev.shiftKey) || ev.key === 'ArrowLeft';
+        if (idx < 0) {
+          s.bubbleFocusKey = backward ? keys[keys.length - 1] : keys[0];
+        } else {
+          s.bubbleFocusKey = keys[(idx + (backward ? keys.length - 1 : 1)) % keys.length];
+        }
+        renderNow();
+        return true;
+      }
+      if ((ev.key === 'Enter' || ev.key === ' ') && s.bubbleFocusKey) {
+        ev.preventDefault();
+        return handleBubbleAction(s.bubbleFocusKey);
       }
       return false;
     }
@@ -836,10 +1453,283 @@ export function createAiAnalysis({
     };
   }
 
+  function measureRunningBubbleWidth(s, j, L) {
+    if (j.bubbleW != null) return j.bubbleW;
+    const mText = L && L.measureText;
+    const measure = mText || ((str, sz) => String(str || '').length * sz * 0.72);
+    const scopeTotal = Math.max(Number(s.preview?.scope?.total) || 0, Number(j.progress?.total) || 0);
+    const digits = Math.max(3, String(scopeTotal || 999).length);
+    const maxN = '9'.repeat(digits);
+    const sample1 = `已核对 ${maxN}/${maxN} · 其中缓存 ${maxN}`;
+    const sample2 = `失败 ${maxN} · 未开始 ${maxN} · 核对中 ${maxN}`;
+    let maxLineW = Math.max(
+      measure(sample1, 13, 600),
+      measure(sample2, 11.5, 500),
+      measure('正在保存建议', 13, 600),
+      measure('等待首批进度…', 11.5, 500),
+      measure('正在统计范围进度…', 11.5, 500),
+    );
+    const w = Math.max(205, Math.min(356, Math.ceil(34 + maxLineW + 20)));
+    if (mText) j.bubbleW = w;
+    return w;
+  }
+
+  function buildRunningBubble(s, S, L) {
+    void S;
+    const j = s.job;
+    const p = j.progress;
+    const mText = (L && L.measureText) || ((str, sz) => String(str || '').length * sz * 0.72);
+    const w = measureRunningBubbleWidth(s, j, L);
+    const h = RUNNING_BUBBLE_H;
+    const x = Math.max(24, Math.min(RUNNING_BUBBLE_ANCHOR.x, 1256 - w));
+    const y = RUNNING_BUBBLE_ANCHOR.y;
+    const maxTextW = Math.max(120, w - 50);
+
+    const hasTotal = Boolean(p && Number(p.total) > 0);
+    const hardErr = hardErrorText(j, true);
+    const rawLine1 = hasTotal
+      ? `已核对 ${p.checked}/${p.total} · 其中缓存 ${p.cached}`
+      : (PHASE_LABELS[j.phase] || '正在准备');
+    let rawLine2;
+    let line2Role = 'ink2';
+    if (hardErr) {
+      rawLine2 = hardErr;
+      line2Role = 'warn';
+    } else if (hasTotal) {
+      rawLine2 = `失败 ${p.failed} · 未开始 ${p.notStarted} · 核对中 ${p.checking}`;
+    } else if (s.autoRetry?.state === 'retrying' || s.autoRetry?.state === 'scheduled') {
+      const round = Math.min(s.autoRetry.maxRounds || 2, Math.max(1, s.autoRetry.roundsUsed || 1));
+      rawLine2 = `正在自动补齐失败项（第 ${round}/${s.autoRetry.maxRounds || 2} 轮）…`;
+    } else if (j.phase === 'preparing') {
+      rawLine2 = '等待首批进度…';
+    } else {
+      rawLine2 = '正在统计范围进度…';
+    }
+
+    const line1 = truncateToFit(rawLine1, maxTextW, mText, 13, 600);
+    const line2 = truncateToFit(rawLine2, maxTextW, mText, 11.5, 500);
+    const { tip, tailBase } = fixedBubbleShortTail(x, y, w, h);
+
+    return {
+      kind: 'running',
+      x,
+      y,
+      w,
+      h,
+      r: 16,
+      alpha: 1,
+      pop: 1,
+      tone: hardErr ? 'warn' : 'normal',
+      pulse: 0,
+      icon: { type: hardErr ? 'bang' : 'sparkle', x: x + 20, y: y + 32, s: 15, colorRole: hardErr ? 'warn' : 'accent' },
+      lockIcon: null,
+      lines: [
+        { s: line1, x: x + 34, y: y + 22, size: 13, weight: 600, colorRole: 'ink' },
+        { s: line2, x: x + 34, y: y + 44, size: 11.5, weight: 500, colorRole: line2Role },
+      ],
+      buttons: [],
+      tip,
+      tailBase,
+      hoverKey: null,
+    };
+  }
+
+  function buildStaticProgressBubble(s, S, L) {
+    const j = s.job;
+    const p = j.progress || {};
+    const d = s.display;
+    const mText = (L && L.measureText) || ((str, sz) => String(str || '').length * sz * 0.72);
+    const kind = j.phase === 'saveFailed' ? 'saveFailed' : j.phase === 'incomplete' ? 'incomplete' : 'paused';
+    if (s.staticBubbleKind !== kind) {
+      s.staticBubbleKind = kind;
+      s.staticBubbleAge = 0;
+    }
+
+    const hardErr = hardErrorText(j);
+    let rawLine1;
+    let rawLine2;
+    let line2Role = 'ink3';
+    let iconSpec;
+    let tone = 'normal';
+
+    if (kind === 'saveFailed') {
+      tone = 'warn';
+      iconSpec = { type: 'bang', colorRole: 'warn' };
+      rawLine1 = '本机保存失败 · 建议未发布';
+      rawLine2 = hardErr || '仅重试本机保存，无需重新请求模型';
+      line2Role = 'warn';
+    } else if (kind === 'incomplete') {
+      tone = 'warn';
+      iconSpec = { type: 'bang', colorRole: 'warn' };
+      const remaining = (Number(p.notStarted) || 0) + (Number(p.checking) || 0);
+      rawLine1 = p.failed
+        ? `${p.failed} 项失败 · 补齐前不发布`
+        : remaining > 0
+          ? `${remaining} 项未开始 · 补齐前不发布`
+          : '未完成 · 补齐前不发布';
+      if (hardErr) {
+        rawLine2 = hardErr;
+        line2Role = 'warn';
+      } else if (p.saved != null) {
+        rawLine2 = `已保存 ${p.saved} 项 · 补齐缺口后才会发布建议`;
+        line2Role = 'ink2';
+      } else {
+        rawLine2 = '补齐缺口后才会发布建议';
+      }
+    } else {
+      tone = hardErr ? 'warn' : 'normal';
+      iconSpec = { type: 'pause', colorRole: hardErr ? 'warn' : 'ink2' };
+      rawLine1 = d?.totalKnown
+        ? `已暂停 · ${displayIntPercent(d)}% · 不会发布建议`
+        : '已暂停 · 不会发布建议';
+      if (hardErr) {
+        rawLine2 = hardErr;
+        line2Role = 'warn';
+      } else if (p.saved != null) {
+        rawLine2 = p.failed
+          ? `已保存 ${p.saved} 项 · 未发布 · 失败 ${p.failed} 项`
+          : `已保存 ${p.saved} 项 · 未发布`;
+        line2Role = 'ink2';
+      } else {
+        rawLine2 = '我先停在这，你说了算';
+      }
+    }
+
+    const rawBtns = staticProgressButtons(s);
+    const btnSize = rawBtns.length >= 3 ? 12 : 12.5;
+    const btnGap = rawBtns.length >= 3 ? 8 : 10;
+    const btnWidths = rawBtns.map(b => Math.ceil(mText(b.label, btnSize, 600) + (b.icon ? 40 : 26)));
+    const btnRowW = btnWidths.reduce((acc, bw) => acc + bw, 0) + Math.max(0, rawBtns.length - 1) * btnGap;
+
+    const textW1 = 34 + mText(rawLine1, 13, 600) + 18;
+    const textW2 = 34 + mText(rawLine2, 11.5, 500) + 18;
+    const w = Math.min(430, Math.max(236, Math.ceil(Math.max(textW1, textW2, btnRowW + 44))));
+    const h = STATIC_BUBBLE_H;
+
+    const pose = S.poseC || { cx: CX, cy: DESKTOP_CY, s: 1 };
+    const tipR = ((S.bladeROut ?? (S.specC?.blade?.rOut || 252)) - 3) * (S.breath || 1) * (pose.s || 1);
+    const angRad = (S.bladeAng ?? S.specC?.blade?.ang ?? BLADE_REST) * D2R;
+    const tipx = pose.cx + tipR * Math.cos(angRad);
+    const tipy = pose.cy + tipR * Math.sin(angRad);
+    const [x, y] = solveStaticBubblePos(w, h, pose, tipx, tipy, angRad);
+
+    const maxTextW = Math.max(120, w - 52);
+    const line1 = truncateToFit(rawLine1, maxTextW, mText, 13, 600);
+    const line2 = truncateToFit(rawLine2, maxTextW, mText, 11.5, 500);
+
+    let bx = rawBtns.length >= 3 ? Math.round(x + (w - btnRowW) / 2) : x + 32;
+    if (bx + btnRowW > x + w - 14) bx = Math.max(x + 14, x + w - 14 - btnRowW);
+    const by = y + 56;
+    const buttons = rawBtns.map((b, idx) => {
+      const bw = btnWidths[idx];
+      const r = { x: bx, y: by, w: bw, h: 28 };
+      bx += bw + btnGap;
+      const focused = s.bubbleFocusKey === b.key;
+      return {
+        key: b.key,
+        label: b.label,
+        style: b.style,
+        icon: b.icon,
+        disabled: b.disabled,
+        size: btnSize,
+        r,
+        hov: focused,
+        keyboardFocus: focused,
+        press: 0,
+      };
+    });
+
+    const [ax, ay] = tailAttach(x, y, w, h, tipx, tipy);
+    const tailBase = tailBasePts(x, y, w, h, ax, ay);
+    const age = Math.max(0, Number(s.staticBubbleAge) || 0);
+
+    return {
+      kind,
+      x,
+      y,
+      w,
+      h,
+      r: 16,
+      alpha: 1,
+      pop: age < 0.5 ? springPop(age) : 1,
+      tone,
+      pulse: 0,
+      icon: { type: iconSpec.type, x: x + 20, y: y + 23, s: 14.5, colorRole: iconSpec.colorRole },
+      lockIcon: null,
+      lines: [
+        { s: line1, x: x + 34, y: y + 23, size: 13, weight: 600, colorRole: 'ink' },
+        { s: line2, x: x + 34, y: y + 43, size: 11.5, weight: 500, colorRole: line2Role },
+      ],
+      buttons,
+      tip: [tipx, tipy],
+      tailBase,
+      hoverKey: s.bubbleFocusKey || null,
+    };
+  }
+
+  function advanceDisplay(s, stepDt) {
+    const d = s?.display;
+    if (!d || d.phase === 'done') return;
+    const dt = Math.max(0, Number(stepDt) || 0);
+    if (dt <= 0) return;
+
+    let remDt = dt;
+    if (!d.frozen && d.phase === 'entering') {
+      if (!d.entryPlan) {
+        d.bladeAng = SEAM;
+        d.phase = 'tracking';
+      } else {
+        const before = d.entryPlan.elapsed;
+        const next = before + remDt;
+        const ev = evalCatchupPlan(d.entryPlan, next);
+        const dir = d.entryDelta >= 0 ? 1 : -1;
+        d.bladeAng = d.entryFromAng + dir * ev.dist;
+        d.entryPlan.elapsed = next;
+        if (ev.done) {
+          remDt = Math.max(0, next - d.entryPlan.T);
+          d.bladeAng = SEAM;
+          d.entryPlan = null;
+          d.phase = 'tracking';
+        } else {
+          remDt = 0;
+        }
+      }
+    }
+
+    if (!d.frozen && d.phase === 'tracking') {
+      if (!d.plan && d.target > d.percent + 1e-9) {
+        d.planFrom = d.percent;
+        d.plan = makeCatchupPlan(d.target - d.percent, CATCHUP_NOMINAL_DUR, d.vel, MAX_PERCENT_SPEED);
+      }
+      if (d.plan && remDt > 0) {
+        d.plan.elapsed += remDt;
+        const ev = evalCatchupPlan(d.plan, d.plan.elapsed);
+        const nextPct = Math.min(d.target, Math.max(d.percent, d.planFrom + ev.dist));
+        d.percent = nextPct;
+        d.vel = ev.done ? 0 : ev.v;
+        if (ev.done) {
+          d.percent = d.target;
+          d.vel = 0;
+          d.plan = null;
+        }
+      }
+      d.bladeAng = SEAM + 3.6 * d.percent;
+    }
+
+    if (d.flashActive) {
+      d.flashElapsed += dt;
+      const settled100 = d.phase === 'tracking' && d.percent >= 100 - 1e-4 && !d.plan;
+      if (settled100 && d.flashElapsed >= FLASH_DUR_SEC) {
+        handoffSessionBlade(s);
+      }
+    }
+  }
+
   function advance(dt) {
     orb.advance(dt);
     const s = session;
-    if (s && s.view === 'confirming' && !s.launching) {
+    if (!s) return;
+    if (s.view === 'confirming' && !s.launching) {
       s.confirmAge = (s.confirmAge || 0) + Math.max(0, Number(dt) || 0);
       if (
         s.confirmAge >= TICKET_TTL_SEC ||
@@ -847,7 +1737,12 @@ export function createAiAnalysis({
       ) {
         expireConfirm('确认票据已过期，请重新点击开始分析');
       }
+      return;
     }
+    if (isStaticProgressBubble(s)) {
+      s.staticBubbleAge = (s.staticBubbleAge || 0) + Math.max(0, Number(dt) || 0);
+    }
+    advanceDisplay(s, dt);
   }
 
   function decorate(S, m, offset, L = null) {
@@ -860,7 +1755,7 @@ export function createAiAnalysis({
       S.aiBubble = buildConfirmingBubble(s, S, L);
       return;
     }
-    if (panel.hidden) {
+    if (!takesAnalysisStage(s) || stageHidden) {
       const button = S.aiBubble?.buttons?.find(b => b.key === 'start');
       if (button) {
         if (s.view === 'loading' && s.mode === 'new') {
@@ -875,35 +1770,100 @@ export function createAiAnalysis({
     S.analysisPanel = true;
     S.analysisDrill = s.view === 'summary' || s.view === 'cards';
     S.aiBubble = S.fixedAction = null;
-    // Stage-box is stage-relative; chrome deltas turn its top/right into viewport edges.
+    // Stage-box is stage-relative; layout mode distinguishes split lane (cards/plan) from locked-ring overlay.
     const scale = m.viewScale;
-    const width = Math.min(382, Math.max(268, Math.round(m.vpW * .35)));
-    const inset = Math.round(24 * scale);
-    const top = Math.max(60, Math.round(124 * scale));
-    const key = `${m.vpW}/${m.vpH}/${scale}/${top}`;
-    if (key !== layoutKey) {
-      layoutKey = key;
-      bar.style.top = `${m.vpH - m.stageY - Math.max(48, 86 * scale)}px`;
-      Object.assign(panel.style, {
-        top: `${top + (offset?.topDy || 0) * scale}px`, right: `${inset - (offset?.rightDx || 0) * scale}px`,
-        width: `${width}px`, maxHeight: `${m.vpH - m.headerTopY - top - inset}px`,
-      });
+    const layout = computePanelLayout(s, m, offset);
+    const bKey = `${layout.barTop}/${layout.barScale}`;
+    if (bKey !== barLayoutKey) {
+      barLayoutKey = bKey;
+      bar.style.top = `${layout.barTop}px`;
+      bar.style.setProperty('--ai-bar-scale', String(layout.barScale));
     }
-    const lane = (m.vpW - inset - width) / scale;
-    S.poseC.cx = Math.min(S.poseC.cx, (lane / 2 - m.stageX / scale));
+    if (isDomPanelView(s)) {
+      if (layout.compact !== renderedCompactOverlay) {
+        renderedCompactOverlay = layout.compact;
+        renderAnalysis(panel, bar, s, pausable.includes(s.job?.phase), {
+          compactOverlay: layout.compact,
+          showPanel: true,
+          autoRetryActive: isAutoRetryActive(s),
+        });
+        const hideBar = !bar.childElementCount;
+        if (bar.hidden !== hideBar) bar.hidden = hideBar;
+      }
+      const key = `${layout.mode}/${layout.compact ? 1 : 0}/${m.vpW}/${m.vpH}/${scale}/${m.stageX}/${m.stageY}/${m.headerTopY}/${layout.width}/${layout.panelTop}/${layout.panelRight}/${layout.maxHeight}`;
+      if (key !== layoutKey) {
+        layoutKey = key;
+        panel.dataset.layout = layout.mode;
+        if (layout.compact) panel.dataset.compact = '1';
+        else panel.removeAttribute('data-compact');
+        Object.assign(panel.style, {
+          top: `${layout.panelTop}px`,
+          right: `${layout.panelRight}px`,
+          width: `${layout.width}px`,
+          maxHeight: `${layout.maxHeight}px`,
+        });
+      }
+    }
+    if (layout.mode === 'lane') {
+      const lane = (m.vpW - layout.inset - layout.width) / scale;
+      S.poseC.cx = Math.min(S.poseC.cx, (lane / 2 - m.stageX / scale));
+    }
     const j = s.job;
-    const flash = s.view === 'summary' && performance.now() < s.flashUntil;
-    if (j?.progress?.total || flash) {
-      const percent = flash ? 100 : j.percent;
-      S.bladeAng = S.specC.blade.ang = SEAM + 360 * percent / 100;
-      S.center = [{ A: flash ? '已发布' : 'AI 分析', B: String(percent), U: '%',
-        C: flash ? '建议已保存' : `已核对 ${j.progress.checked} / ${j.progress.total} 项`, D: '', alpha: 1, dy: 0 }];
+    const d = s.display;
+    const flash = Boolean(s.view === 'summary' && d?.flashActive);
+    const jobActive = Boolean(j && d && d.phase !== 'done');
+    if (jobActive || flash) {
+      if (d.phase === 'entering') {
+        S.bladeAng = S.specC.blade.ang = d.bladeAng;
+        S.center = [{
+          A: flash ? '已发布' : 'AI 分析',
+          B: '--',
+          U: '',
+          C: flash ? '建议已保存' : (PHASE_LABELS[j?.phase || d.jobPhase] || '正在准备'),
+          D: '',
+          alpha: 1,
+          dy: 0,
+        }];
+      } else if (flash || d.totalKnown) {
+        const shownPct = displayIntPercent(d);
+        S.bladeAng = S.specC.blade.ang = SEAM + 3.6 * d.percent;
+        S.center = [{
+          A: flash ? '已发布' : 'AI 分析',
+          B: String(shownPct),
+          U: '%',
+          C: flash ? '建议已保存' : `已核对 ${d.checked} / ${d.total} 项`,
+          D: '',
+          alpha: 1,
+          dy: 0,
+        }];
+      } else {
+        S.bladeAng = S.specC.blade.ang = d.bladeAng;
+        S.center = [{
+          A: 'AI 分析',
+          B: '--',
+          U: '',
+          C: PHASE_LABELS[j?.phase || d.jobPhase] || '正在准备',
+          D: '',
+          alpha: 1,
+          dy: 0,
+        }];
+      }
     } else if (s.drill) {
       const id = s.drill.cards[s.drill.index]?.bucket || s.drill.bucket;
       const arc = S.specC.arcs.find(a => a.bucketId === id);
       if (arc) S.bladeAng = S.specC.blade.ang = (arc.a0 + arc.a1) / 2;
     }
-    orb.draw(s, S, m, width);
+    if (s.view === 'progress' && j && !s.detailsOpen && !s.question) {
+      if (isStaticProgressBubble(s)) {
+        S.aiBubble = buildStaticProgressBubble(s, S, L);
+      } else {
+        s.staticBubbleKind = null;
+        S.aiBubble = buildRunningBubble(s, S, L);
+      }
+    } else {
+      s.staticBubbleKind = null;
+    }
+    orb.draw(s, S, m, layout.width);
   }
   function isSessionActive() {
     return Boolean(session && (session.launching || (session.job && !terminal(session.job.phase))));
@@ -913,6 +1873,7 @@ export function createAiAnalysis({
     start,
     confirmLaunch,
     cancelConfirm,
+    handleBubbleAction,
     guide,
     notifyEvidenceLocked,
     invalidate,
@@ -930,6 +1891,9 @@ export function createAiAnalysis({
       active: isSessionActive(),
       confirmBubble: session?.view === 'confirming',
       confirmFocusKey: session?.confirmFocusKey || null,
+      bubbleFocusKey: session?.bubbleFocusKey || null,
+      detailsOpen: Boolean(session?.detailsOpen),
+      barVisible: !bar.hidden,
       autoRetry: session?.autoRetry
         ? {
             roundsUsed: session.autoRetry.roundsUsed,
@@ -940,7 +1904,14 @@ export function createAiAnalysis({
         : null,
       scanId: session?.scanId ?? null,
       visible: !panel.hidden,
+      layoutMode: !takesAnalysisStage(session) ? 'none' : needsSplitLane(session) ? 'lane' : (panel.dataset.layout || 'overlay'),
       percent: session?.job?.percent,
+      displayPercent: session?.display ? Number(session.display.percent.toFixed(6)) : null,
+      displayVel: session?.display ? Number(session.display.vel.toFixed(6)) : 0,
+      displayPhase: session?.display?.phase || 'idle',
+      displayFrozen: Boolean(session?.display?.frozen),
+      displayTarget: session?.display ? session.display.target : null,
+      flashActive: Boolean(session?.display?.flashActive),
       evidenceStatus: scan.evidence?.status || 'idle',
       selected: session?.plan.items.length || 0,
       bytes: session?.plan.bytes || 0,

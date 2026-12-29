@@ -1,0 +1,681 @@
+{
+  "states960": {
+    "ready": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "confirming": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "prePacket": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "running": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "paused": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "incomplete": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "saving": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "summary": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    },
+    "afterCloseSummary": {
+      "cx": 480,
+      "cy": 300,
+      "radius": 156,
+      "logicalCx": 640,
+      "logicalCy": 400,
+      "s": 1,
+      "scale": 0.75,
+      "vpW": 960,
+      "vpH": 600,
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0
+    }
+  },
+  "viewports": [
+    {
+      "viewport": "1280x800@1",
+      "screenshot": "ai-running-gap/ring-lock/vp-1280x800.png",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "bar": {
+        "left": 521.5625,
+        "top": 706,
+        "right": 758.4375,
+        "bottom": 752,
+        "width": 236.875,
+        "height": 46
+      },
+      "details": {
+        "pose": {
+          "cx": 640,
+          "cy": 400,
+          "radius": 208,
+          "logicalCx": 640,
+          "logicalCy": 400,
+          "s": 1,
+          "scale": 1,
+          "vpW": 1280,
+          "vpH": 800
+        },
+        "layout": "overlay",
+        "compact": false,
+        "hasCompactDetails": false,
+        "panel": {
+          "left": 958,
+          "top": 72,
+          "right": 1260,
+          "bottom": 517.65625,
+          "width": 302,
+          "height": 445.65625
+        },
+        "bar": {
+          "left": 521.5625,
+          "top": 706,
+          "right": 758.4375,
+          "bottom": 752,
+          "width": 236.875,
+          "height": 46
+        },
+        "labels": [
+          {
+            "name": "缓存与残留",
+            "left": 882.0959455710566,
+            "top": 430.56610818592605,
+            "right": 948.0959455710566,
+            "bottom": 442.56610818592605
+          },
+          {
+            "name": "应用与游戏",
+            "left": 576.0985440087063,
+            "top": 644.0503155549881,
+            "right": 643.0985440087063,
+            "bottom": 656.0503155549881
+          },
+          {
+            "name": "系统",
+            "left": 368.18420976696257,
+            "top": 369.78752445858873,
+            "right": 396.18420976696257,
+            "bottom": 381.78752445858873
+          },
+          {
+            "name": "个人数据",
+            "left": 630.0045195806928,
+            "top": 142.60824295306747,
+            "right": 684.0045195806928,
+            "bottom": 154.60824295306747
+          },
+          {
+            "name": "其他",
+            "left": 864.857983141804,
+            "top": 297.6777730305465,
+            "right": 892.857983141804,
+            "bottom": 309.6777730305465
+          }
+        ],
+        "ringClearance": 110,
+        "bladeClearance": 66,
+        "labelOverlaps": [],
+        "barOverlap": false,
+        "topbarOverlap": false,
+        "articleOverflow": 0
+      }
+    },
+    {
+      "viewport": "960x600@1",
+      "screenshot": "ai-running-gap/ring-lock/vp-960x600.png",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "bar": {
+        "left": 387.6187438964844,
+        "top": 529.5,
+        "right": 572.3812255859375,
+        "bottom": 565.3800048828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "details": {
+        "pose": {
+          "cx": 480,
+          "cy": 300,
+          "radius": 156,
+          "logicalCx": 640,
+          "logicalCy": 400,
+          "s": 1,
+          "scale": 0.75,
+          "vpW": 960,
+          "vpH": 600
+        },
+        "layout": "overlay",
+        "compact": false,
+        "hasCompactDetails": false,
+        "panel": {
+          "left": 719,
+          "top": 54,
+          "right": 945,
+          "bottom": 519,
+          "width": 226,
+          "height": 465
+        },
+        "bar": {
+          "left": 387.6187438964844,
+          "top": 529.5,
+          "right": 572.3812255859375,
+          "bottom": 565.3800048828125,
+          "width": 184.76248168945312,
+          "height": 35.8800048828125
+        },
+        "labels": [
+          {
+            "name": "缓存与残留",
+            "left": 661.5719591782924,
+            "top": 322.9245811394445,
+            "right": 711.0719591782924,
+            "bottom": 331.9245811394445
+          },
+          {
+            "name": "应用与游戏",
+            "left": 432.07390800652973,
+            "top": 483.037736666241,
+            "right": 482.32390800652973,
+            "bottom": 492.037736666241
+          },
+          {
+            "name": "系统",
+            "left": 276.1381573252219,
+            "top": 277.34064334394157,
+            "right": 297.1381573252219,
+            "bottom": 286.34064334394157
+          },
+          {
+            "name": "个人数据",
+            "left": 472.50338968551955,
+            "top": 106.9561822148006,
+            "right": 513.0033896855196,
+            "bottom": 115.9561822148006
+          },
+          {
+            "name": "其他",
+            "left": 648.643487356353,
+            "top": 223.2583297729099,
+            "right": 669.643487356353,
+            "bottom": 232.2583297729099
+          }
+        ],
+        "ringClearance": 83,
+        "bladeClearance": 50,
+        "labelOverlaps": [],
+        "barOverlap": false,
+        "topbarOverlap": false,
+        "articleOverflow": 0
+      }
+    },
+    {
+      "viewport": "720x450@1",
+      "screenshot": "ai-running-gap/ring-lock/vp-720x450.png",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "bar": {
+        "left": 267.6031188964844,
+        "top": 397.828125,
+        "right": 452.3656005859375,
+        "bottom": 433.7081298828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "details": {
+        "pose": {
+          "cx": 360,
+          "cy": 228.00000000000003,
+          "radius": 115.44000000000001,
+          "logicalCx": 640,
+          "logicalCy": 400,
+          "s": 1,
+          "scale": 0.555,
+          "vpW": 720,
+          "vpH": 450
+        },
+        "layout": "overlay-band",
+        "compact": true,
+        "hasCompactDetails": false,
+        "panel": {
+          "left": 11,
+          "top": 46,
+          "right": 709,
+          "bottom": 159,
+          "width": 698,
+          "height": 113
+        },
+        "bar": {
+          "left": 267.6031188964844,
+          "top": 397.828125,
+          "right": 452.3656005859375,
+          "bottom": 433.7081298828125,
+          "width": 184.76248168945312,
+          "height": 35.8800048828125
+        },
+        "labels": [
+          {
+            "name": "缓存与残留",
+            "left": 494.36325629191316,
+            "top": 244.96419312283774,
+            "right": 530.9932567639819,
+            "bottom": 251.62419320866843
+          },
+          {
+            "name": "应用与游戏",
+            "left": 324.5346962361448,
+            "top": 363.4479297396252,
+            "right": 361.7196967153661,
+            "bottom": 370.10792982545587
+          },
+          {
+            "name": "系统",
+            "left": 209.14223924485776,
+            "top": 211.23207871944322,
+            "right": 224.68223944512937,
+            "bottom": 217.8920788052739
+          },
+          {
+            "name": "个人数据",
+            "left": 354.4525130641628,
+            "top": 85.14757585896609,
+            "right": 384.4225134504009,
+            "bottom": 91.80757594479678
+          },
+          {
+            "name": "其他",
+            "left": 484.79618702038243,
+            "top": 171.21116616111067,
+            "right": 500.33618722065404,
+            "bottom": 177.87116624694136
+          }
+        ],
+        "ringClearance": -46.43999999999998,
+        "bladeClearance": -70.85999999999999,
+        "labelOverlaps": [
+          "个人数据"
+        ],
+        "barOverlap": false,
+        "topbarOverlap": true,
+        "articleOverflow": 0
+      }
+    },
+    {
+      "viewport": "720x900@1",
+      "screenshot": "ai-running-gap/ring-lock/vp-720x900.png",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "bar": {
+        "left": 267.6187438964844,
+        "top": 622.125,
+        "right": 452.3812255859375,
+        "bottom": 658.0050048828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "details": {
+        "pose": {
+          "cx": 360,
+          "cy": 450,
+          "radius": 117,
+          "logicalCx": 640,
+          "logicalCy": 400,
+          "s": 1,
+          "scale": 0.5625,
+          "vpW": 720,
+          "vpH": 900
+        },
+        "layout": "overlay-top",
+        "compact": false,
+        "hasCompactDetails": false,
+        "panel": {
+          "left": 407,
+          "top": 41,
+          "right": 709,
+          "bottom": 290,
+          "width": 302,
+          "height": 249
+        },
+        "bar": {
+          "left": 267.6187438964844,
+          "top": 622.125,
+          "right": 452.3812255859375,
+          "bottom": 658.0050048828125,
+          "width": 184.76248168945312,
+          "height": 35.8800048828125
+        },
+        "labels": [
+          {
+            "name": "缓存与残留",
+            "left": 496.17896938371933,
+            "top": 467.1934358545834,
+            "right": 533.3039693837194,
+            "bottom": 473.9434358545834
+          },
+          {
+            "name": "应用与游戏",
+            "left": 324.0554310048973,
+            "top": 587.2783024996808,
+            "right": 361.7429310048973,
+            "bottom": 594.0283024996808
+          },
+          {
+            "name": "系统",
+            "left": 207.10361799391643,
+            "top": 433.0054825079562,
+            "right": 222.85361799391643,
+            "bottom": 439.7554825079562
+          },
+          {
+            "name": "个人数据",
+            "left": 354.37754226413966,
+            "top": 305.2171366611004,
+            "right": 384.75254226413966,
+            "bottom": 311.9671366611004
+          },
+          {
+            "name": "其他",
+            "left": 486.4826155172647,
+            "top": 392.4437473296824,
+            "right": 502.2326155172647,
+            "bottom": 399.1937473296824
+          }
+        ],
+        "ringClearance": 49.760307027781664,
+        "bladeClearance": 25.010307027781664,
+        "labelOverlaps": [],
+        "barOverlap": false,
+        "topbarOverlap": false,
+        "articleOverflow": 0
+      }
+    },
+    {
+      "viewport": "1360x620@1",
+      "screenshot": "ai-running-gap/ring-lock/vp-1360x620.png",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "bar": {
+        "left": 587.6187744140625,
+        "top": 547.140625,
+        "right": 772.3812255859375,
+        "bottom": 583.0206298828125,
+        "width": 184.762451171875,
+        "height": 35.8800048828125
+      },
+      "details": {
+        "pose": {
+          "cx": 680,
+          "cy": 310,
+          "radius": 161.20000000000002,
+          "logicalCx": 640,
+          "logicalCy": 400,
+          "s": 1,
+          "scale": 0.775,
+          "vpW": 1360,
+          "vpH": 620
+        },
+        "layout": "overlay",
+        "compact": false,
+        "hasCompactDetails": false,
+        "panel": {
+          "left": 1028,
+          "top": 56,
+          "right": 1344,
+          "bottom": 501.65625,
+          "width": 316,
+          "height": 445.65625
+        },
+        "bar": {
+          "left": 587.6187744140625,
+          "top": 547.140625,
+          "right": 772.3812255859375,
+          "bottom": 583.0206298828125,
+          "width": 184.762451171875,
+          "height": 35.8800048828125
+        },
+        "labels": [
+          {
+            "name": "缓存与残留",
+            "left": 867.6243367867627,
+            "top": 333.6887235785967,
+            "right": 918.7743352132001,
+            "bottom": 342.9887232924944
+          },
+          {
+            "name": "应用与游戏",
+            "left": 630.4763578714878,
+            "top": 499.13897919975966,
+            "right": 682.4013562740834,
+            "bottom": 508.43897891365737
+          },
+          {
+            "name": "系统",
+            "left": 469.3427537912004,
+            "top": 286.5853226389847,
+            "right": 491.04275312362836,
+            "bottom": 295.8853223528824
+          },
+          {
+            "name": "个人数据",
+            "left": 672.2534876545587,
+            "top": 110.52138488858182,
+            "right": 714.1034863670983,
+            "bottom": 119.82138460247953
+          },
+          {
+            "name": "其他",
+            "left": 854.2649163150769,
+            "top": 230.7002670014824,
+            "right": 875.9649156475049,
+            "bottom": 240.0002667153801
+          }
+        ],
+        "ringClearance": 186.79999999999998,
+        "bladeClearance": 152.7,
+        "labelOverlaps": [],
+        "barOverlap": false,
+        "topbarOverlap": false,
+        "articleOverflow": 0
+      }
+    },
+    {
+      "viewport": "854x533@1.5",
+      "screenshot": "ai-running-gap/ring-lock/vp-854x533@1.5.png",
+      "dcx": 0,
+      "dcy": 0,
+      "dr": 0,
+      "bar": {
+        "left": 334.6031188964844,
+        "top": 470.59375,
+        "right": 519.3656005859375,
+        "bottom": 506.4737548828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "details": {
+        "pose": {
+          "cx": 427,
+          "cy": 267.5,
+          "radius": 138.06,
+          "logicalCx": 640,
+          "logicalCy": 400,
+          "s": 1,
+          "scale": 0.66375,
+          "vpW": 854,
+          "vpH": 533
+        },
+        "layout": "overlay-band",
+        "compact": true,
+        "hasCompactDetails": false,
+        "panel": {
+          "left": 12.984375,
+          "top": 50,
+          "right": 840.984375,
+          "bottom": 186,
+          "width": 828,
+          "height": 136
+        },
+        "bar": {
+          "left": 334.6031188964844,
+          "top": 470.59375,
+          "right": 519.3656005859375,
+          "bottom": 506.4737548828125,
+          "width": 184.76248168945312,
+          "height": 35.8800048828125
+        },
+        "labels": [
+          {
+            "name": "缓存与残留",
+            "left": 587.6911950574297,
+            "top": 287.7882597833396,
+            "right": 631.4986958966631,
+            "bottom": 295.7532599359275
+          },
+          {
+            "name": "应用与游戏",
+            "left": 384.58541587946144,
+            "top": 429.4884051391466,
+            "right": 429.05666673141053,
+            "bottom": 437.4534052917345
+          },
+          {
+            "name": "系统",
+            "left": 246.5822738827366,
+            "top": 247.4464740614798,
+            "right": 265.167274238775,
+            "bottom": 255.41147421406768
+          },
+          {
+            "name": "个人数据",
+            "left": 420.36550785081744,
+            "top": 96.6562230734561,
+            "right": 456.20800853746294,
+            "bottom": 104.621223226044
+          },
+          {
+            "name": "其他",
+            "left": 576.2494972758212,
+            "top": 199.58362563419385,
+            "right": 594.8344976318596,
+            "bottom": 207.54862578678174
+          }
+        ],
+        "ringClearance": -56.56,
+        "bladeClearance": -85.76499999999999,
+        "labelOverlaps": [
+          "个人数据"
+        ],
+        "barOverlap": false,
+        "topbarOverlap": true,
+        "articleOverflow": 0
+      }
+    }
+  ],
+  "laneTransitions": {
+    "cardsCx": 303,
+    "planCx": 303,
+    "afterCloseCardsSummaryCx": 480
+  }
+}

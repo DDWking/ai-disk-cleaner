@@ -1,0 +1,252 @@
+{
+  "packets": [
+    {
+      "tag": "preparing-no-packet",
+      "kind": "running",
+      "x": 900,
+      "y": 176,
+      "w": 234,
+      "h": 64,
+      "lines": [
+        "正在准备",
+        "等待首批进度…"
+      ],
+      "btnCount": 0,
+      "buttons": []
+    },
+    {
+      "tag": "unknown-total",
+      "kind": "running",
+      "x": 900,
+      "y": 176,
+      "w": 234,
+      "h": 64,
+      "lines": [
+        "正在核对",
+        "正在统计范围进度…"
+      ],
+      "btnCount": 0,
+      "buttons": []
+    },
+    {
+      "tag": "0pct",
+      "kind": "running",
+      "x": 900,
+      "y": 176,
+      "w": 234,
+      "h": 64,
+      "lines": [
+        "已核对 0/230 · 其中缓存 0",
+        "失败 0 · 未开始 218 · 核对中 12"
+      ],
+      "btnCount": 0,
+      "buttons": []
+    },
+    {
+      "tag": "59-failed",
+      "kind": "running",
+      "x": 900,
+      "y": 176,
+      "w": 234,
+      "h": 64,
+      "lines": [
+        "已核对 61/230 · 其中缓存 12",
+        "失败 59 · 未开始 98 · 核对中 12"
+      ],
+      "btnCount": 0,
+      "buttons": []
+    },
+    {
+      "tag": "3-digit-counts",
+      "kind": "running",
+      "x": 900,
+      "y": 176,
+      "w": 234,
+      "h": 64,
+      "lines": [
+        "已核对 333/999 · 其中缓存 123",
+        "失败 111 · 未开始 222 · 核对中 333"
+      ],
+      "btnCount": 0,
+      "buttons": []
+    },
+    {
+      "tag": "back-to-59-failed",
+      "kind": "running",
+      "x": 900,
+      "y": 176,
+      "w": 234,
+      "h": 64,
+      "lines": [
+        "已核对 61/230 · 其中缓存 12",
+        "失败 59 · 未开始 98 · 核对中 12"
+      ],
+      "btnCount": 0,
+      "buttons": []
+    }
+  ],
+  "viewports": [
+    {
+      "viewport": "1280x800@1",
+      "layout": "overlay",
+      "panel": {
+        "left": 958,
+        "top": 72,
+        "right": 1260,
+        "bottom": 517.65625,
+        "width": 302,
+        "height": 445.65625
+      },
+      "bar": {
+        "left": 521.5625,
+        "top": 706,
+        "right": 758.4375,
+        "bottom": 752,
+        "width": 236.875,
+        "height": 46
+      },
+      "pauseHit": true,
+      "detailHit": true
+    },
+    {
+      "viewport": "960x600@1",
+      "layout": "overlay",
+      "panel": {
+        "left": 719,
+        "top": 54,
+        "right": 945,
+        "bottom": 519,
+        "width": 226,
+        "height": 465
+      },
+      "bar": {
+        "left": 387.6187438964844,
+        "top": 529.5,
+        "right": 572.3812255859375,
+        "bottom": 565.3800048828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "pauseHit": true,
+      "detailHit": true
+    },
+    {
+      "viewport": "720x900@1",
+      "layout": "overlay-top",
+      "panel": {
+        "left": 407,
+        "top": 41,
+        "right": 709,
+        "bottom": 290,
+        "width": 302,
+        "height": 249
+      },
+      "bar": {
+        "left": 267.6187438964844,
+        "top": 622.125,
+        "right": 452.3812255859375,
+        "bottom": 658.0050048828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "pauseHit": true,
+      "detailHit": true
+    },
+    {
+      "viewport": "720x450@1",
+      "layout": "overlay-band",
+      "panel": {
+        "left": 11,
+        "top": 46,
+        "right": 709,
+        "bottom": 159,
+        "width": 698,
+        "height": 113
+      },
+      "bar": {
+        "left": 267.6031188964844,
+        "top": 397.828125,
+        "right": 452.3656005859375,
+        "bottom": 433.7081298828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "pauseHit": true,
+      "detailHit": true
+    },
+    {
+      "viewport": "1360x620@1",
+      "layout": "overlay",
+      "panel": {
+        "left": 1028,
+        "top": 56,
+        "right": 1344,
+        "bottom": 501.65625,
+        "width": 316,
+        "height": 445.65625
+      },
+      "bar": {
+        "left": 587.6187744140625,
+        "top": 547.140625,
+        "right": 772.3812255859375,
+        "bottom": 583.0206298828125,
+        "width": 184.762451171875,
+        "height": 35.8800048828125
+      },
+      "pauseHit": true,
+      "detailHit": true
+    },
+    {
+      "viewport": "854x533@1.5",
+      "layout": "overlay-band",
+      "panel": {
+        "left": 12.984375,
+        "top": 50,
+        "right": 840.984375,
+        "bottom": 186,
+        "width": 828,
+        "height": 136
+      },
+      "bar": {
+        "left": 334.6031188964844,
+        "top": 470.59375,
+        "right": 519.3656005859375,
+        "bottom": 506.4737548828125,
+        "width": 184.76248168945312,
+        "height": 35.8800048828125
+      },
+      "pauseHit": true,
+      "detailHit": true
+    }
+  ],
+  "details": {
+    "scrollBefore": {
+      "scrollTop": 180,
+      "scrollHeight": 1266,
+      "clientHeight": 188
+    },
+    "scrollAfter": {
+      "open": true,
+      "scrollTop": 180
+    }
+  },
+  "pauseRouting": {
+    "pauseBarCollapsed": true,
+    "blankClickZeroAction": true,
+    "saveFailedVisibleWithoutDetails": true,
+    "kbRetryRouted": true,
+    "kbSaveRetryRouted": true
+  },
+  "keyboard": {
+    "barDetailFocusable": true,
+    "barPauseEnterActivated": true,
+    "staticBubbleTabArrowCycle": true,
+    "staticBubbleSpaceCancel": true,
+    "staticBubbleEnterRetry": true
+  },
+  "hoverFix": {
+    "matchesHover": true,
+    "bg": "rgb(244, 92, 18)",
+    "color": "rgb(255, 253, 249)"
+  }
+}

@@ -1,6 +1,6 @@
 {
   "phase": "after",
-  "baseUrl": "http://127.0.0.1:56568",
+  "baseUrl": "http://127.0.0.1:61858",
   "sizes": [
     {
       "key": "default-960x600",
@@ -581,5 +581,277 @@
   ],
   "exceptions": [],
   "consoleErrors": [],
-  "ok": true
+  "ok": true,
+  "aiRunningLayout": [
+    {
+      "size": "1280x800",
+      "run": {
+        "vpW": 1280,
+        "vpH": 800,
+        "ringCx": 640,
+        "ringCy": 400,
+        "panelHidden": true,
+        "barHidden": false,
+        "bubble": {
+          "kind": "running",
+          "x": 900,
+          "y": 176,
+          "w": 234,
+          "h": 64,
+          "btnCount": 0
+        },
+        "barRect": {
+          "left": 521.56,
+          "top": 706,
+          "right": 758.44,
+          "bottom": 752,
+          "width": 236.88,
+          "height": 46,
+          "cx": 640
+        },
+        "pauseHit": true,
+        "detailHit": true
+      },
+      "details": {
+        "layout": "overlay",
+        "ringCx": 640,
+        "ringCy": 400,
+        "panelRect": {
+          "left": 958,
+          "top": 72,
+          "right": 1260,
+          "bottom": 517.66,
+          "width": 302,
+          "height": 445.66
+        },
+        "barOverlap": false,
+        "discTop": 284
+      }
+    },
+    {
+      "size": "960x600",
+      "run": {
+        "vpW": 960,
+        "vpH": 600,
+        "ringCx": 480,
+        "ringCy": 300,
+        "panelHidden": true,
+        "barHidden": false,
+        "bubble": {
+          "kind": "running",
+          "x": 900,
+          "y": 176,
+          "w": 234,
+          "h": 64,
+          "btnCount": 0
+        },
+        "barRect": {
+          "left": 387.62,
+          "top": 529.5,
+          "right": 572.38,
+          "bottom": 565.38,
+          "width": 184.76,
+          "height": 35.88,
+          "cx": 480
+        },
+        "pauseHit": true,
+        "detailHit": true
+      },
+      "details": {
+        "layout": "overlay",
+        "ringCx": 480,
+        "ringCy": 300,
+        "panelRect": {
+          "left": 719,
+          "top": 54,
+          "right": 945,
+          "bottom": 519,
+          "width": 226,
+          "height": 465
+        },
+        "barOverlap": false,
+        "discTop": 213
+      }
+    },
+    {
+      "size": "960x900",
+      "run": {
+        "vpW": 960,
+        "vpH": 900,
+        "ringCx": 480,
+        "ringCy": 450,
+        "panelHidden": true,
+        "barHidden": false,
+        "bubble": {
+          "kind": "running",
+          "x": 900,
+          "y": 176,
+          "w": 234,
+          "h": 64,
+          "btnCount": 0
+        },
+        "barRect": {
+          "left": 387.62,
+          "top": 679.5,
+          "right": 572.38,
+          "bottom": 715.38,
+          "width": 184.76,
+          "height": 35.88,
+          "cx": 480
+        },
+        "pauseHit": true,
+        "detailHit": true
+      },
+      "details": {
+        "layout": "overlay",
+        "ringCx": 480,
+        "ringCy": 450,
+        "panelRect": {
+          "left": 719,
+          "top": 54,
+          "right": 945,
+          "bottom": 540.84,
+          "width": 226,
+          "height": 486.84
+        },
+        "barOverlap": false,
+        "discTop": 363
+      }
+    },
+    {
+      "size": "720x900",
+      "run": {
+        "vpW": 720,
+        "vpH": 900,
+        "ringCx": 360,
+        "ringCy": 450,
+        "panelHidden": true,
+        "barHidden": false,
+        "bubble": {
+          "kind": "running",
+          "x": 900,
+          "y": 176,
+          "w": 234,
+          "h": 64,
+          "btnCount": 0
+        },
+        "barRect": {
+          "left": 267.62,
+          "top": 622.13,
+          "right": 452.38,
+          "bottom": 658.01,
+          "width": 184.76,
+          "height": 35.88,
+          "cx": 360
+        },
+        "pauseHit": true,
+        "detailHit": true
+      },
+      "details": {
+        "layout": "overlay-top",
+        "ringCx": 360,
+        "ringCy": 450,
+        "panelRect": {
+          "left": 407,
+          "top": 41,
+          "right": 709,
+          "bottom": 290,
+          "width": 302,
+          "height": 249
+        },
+        "barOverlap": false,
+        "discTop": 384.75
+      }
+    },
+    {
+      "size": "1360x620",
+      "run": {
+        "vpW": 1360,
+        "vpH": 620,
+        "ringCx": 680,
+        "ringCy": 310,
+        "panelHidden": true,
+        "barHidden": false,
+        "bubble": {
+          "kind": "running",
+          "x": 900,
+          "y": 176,
+          "w": 234,
+          "h": 64,
+          "btnCount": 0
+        },
+        "barRect": {
+          "left": 587.62,
+          "top": 547.14,
+          "right": 772.38,
+          "bottom": 583.02,
+          "width": 184.76,
+          "height": 35.88,
+          "cx": 680
+        },
+        "pauseHit": true,
+        "detailHit": true
+      },
+      "details": {
+        "layout": "overlay",
+        "ringCx": 680,
+        "ringCy": 310,
+        "panelRect": {
+          "left": 1028,
+          "top": 56,
+          "right": 1344,
+          "bottom": 501.66,
+          "width": 316,
+          "height": 445.66
+        },
+        "barOverlap": false,
+        "discTop": 220.1
+      }
+    },
+    {
+      "size": "720x450",
+      "run": {
+        "vpW": 720,
+        "vpH": 450,
+        "ringCx": 360,
+        "ringCy": 228,
+        "panelHidden": true,
+        "barHidden": false,
+        "bubble": {
+          "kind": "running",
+          "x": 900,
+          "y": 176,
+          "w": 234,
+          "h": 64,
+          "btnCount": 0
+        },
+        "barRect": {
+          "left": 267.6,
+          "top": 397.83,
+          "right": 452.37,
+          "bottom": 433.71,
+          "width": 184.76,
+          "height": 35.88,
+          "cx": 359.98
+        },
+        "pauseHit": true,
+        "detailHit": true
+      },
+      "details": {
+        "layout": "overlay-band",
+        "ringCx": 360,
+        "ringCy": 228,
+        "panelRect": {
+          "left": 11,
+          "top": 46,
+          "right": 709,
+          "bottom": 159,
+          "width": 698,
+          "height": 113
+        },
+        "barOverlap": false,
+        "discTop": 163.62
+      }
+    }
+  ]
 }

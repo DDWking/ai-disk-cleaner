@@ -363,6 +363,7 @@ try {
   await openPage(`${baseUrl}/?noscan=1`);
   await evaluate(`window.__dashao.startScan('C:\\\\')`);
   await evaluate(`window.__mockTauri.emit('scan-complete', ${JSON.stringify(FIXTURE)})`);
+  await evaluate(`window.__mockTauri.emit('scan-enhanced', { scanId: 1, generation: 1, evidenceReady: true })`);
   await sleep(320);
 
   // 确保无悬停基准帧
@@ -826,6 +827,7 @@ try {
   await openPage(`${baseUrl}/?noscan=1`);
   await evaluate(`window.__dashao.startScan('C:\\\\')`);
   await evaluate(`window.__mockTauri.emit('scan-complete', ${JSON.stringify(FIXTURE)})`);
+  await evaluate(`window.__mockTauri.emit('scan-enhanced', { scanId: 1, generation: 1, evidenceReady: true })`);
   await sleep(250);
 
   async function sampleRaf(durationMs, pts) {

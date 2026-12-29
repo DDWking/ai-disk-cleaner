@@ -283,7 +283,7 @@ function applyModelBadgeToBubble(S, L, modelBadge) {
 }
 
 /** #16 固定气泡短刺尾巴：从气泡中心朝环心 (CX, CY) 射出 18px 短刺，避免拉长线穿环追拨片尖端。 */
-function fixedBubbleShortTail(x, y, w, h) {
+export function fixedBubbleShortTail(x, y, w, h) {
   const cbx = x + w / 2;
   const cby = y + h / 2;
   let dx = CX - cbx;
@@ -1387,7 +1387,16 @@ export function createRealScanController() {
       return;
     } else {
       const target = BLADE_REST + 360 * Math.round((scan.bladeAng - BLADE_REST) / 360);
-      scan.bladeAng += (target - scan.bladeAng) * (1 - Math.exp(-9 * d));
+      const diff = target - scan.bladeAng;
+      if (Math.abs(diff) <= 1e-3) {
+        scan.bladeAng = target;
+      } else {
+        const rawStep = diff * (1 - Math.exp(-9 * d));
+        const maxStep = 216 * d;
+        const step = Math.abs(rawStep) > maxStep ? Math.sign(rawStep) * maxStep : rawStep;
+        scan.bladeAng += step;
+        if (Math.abs(target - scan.bladeAng) <= 1e-3) scan.bladeAng = target;
+      }
     }
   }
 
@@ -2524,7 +2533,7 @@ function orbitOmegaAtVt(vt, t0, clockRate) {
   return STARTUP_MOTION.orbitCruiseDegPerVt * smoothstep((vt - t0) / STARTUP_MOTION.orbitRampVirtual) * clockRate;
 }
 
-export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onConfigure, onAutoRebuild, onEvidenceLocked } = {}) {
+export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onBubbleAction, onConfigure, onAutoRebuild, onEvidenceLocked } = {}) {
   const values = { ...DEMO_DEFAULT_VALUES };
   const t0 = values.initialHold + values.sweepDuration; // 2.16
   const endRel = ANCHORS.published;
@@ -3258,7 +3267,10 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onConfigur
     if (state.advance) return;
     if (key === 'confirmOk' && onConfirmOk) return onConfirmOk();
     if (key === 'cancelConfirm' && onCancelConfirm) return onCancelConfirm();
-    if (onAnalyze && ['confirmOk', 'cancelConfirm', 'pause', 'resume', 'cancel', 'retry', 'reidentify'].includes(key)) return;
+    if (onBubbleAction && ['resume', 'retry', 'cancel', 'sync'].includes(key)) {
+      if (onBubbleAction(key)) return;
+    }
+    if (onAnalyze && ['confirmOk', 'cancelConfirm', 'pause', 'resume', 'cancel', 'retry', 'reidentify', 'sync'].includes(key)) return;
 
     switch (key) {
       case 'go':
@@ -3775,7 +3787,7 @@ export function createFlow({ onAnalyze, onConfirmOk, onCancelConfirm, onConfigur
       }
       const bodyHit = inRect(x, y, { x: S.aiBubble.x, y: S.aiBubble.y, w: S.aiBubble.w, h: S.aiBubble.h });
       if (bodyHit) {
-        if (S.aiBubble.kind === 'confirming') return true;
+        if (['confirming', 'running', 'paused', 'incomplete', 'saveFailed'].includes(S.aiBubble.kind)) return true;
         if (S.aiBubble.kind === 'unconfigured') return (state.warnDetailOpen = false), handleAction('go'), true;
         if (S.aiBubble.kind === 'ready') return (state.warnDetailOpen = false), handleAction('start'), true;
       }

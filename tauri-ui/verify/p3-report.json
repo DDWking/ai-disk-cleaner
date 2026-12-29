@@ -4,26 +4,43 @@
     "missing key guides without request",
     "missing model",
     "canvas confirming bubble replaces DOM confirm panel with real prepare values",
+    "ring-lock:confirming",
     "blank bubble, blade click and unfocused Enter never start paid analysis",
     "cancel confirming button: returns to ready with zero paid request",
     "blade on ready opens canvas confirming",
     "Esc cancels confirming with zero paid request",
     "ticket TTL expiry invalidates confirming without auto-reissue",
     "config change invalidates confirming and refreshes model text without auto-start",
-    "double-click confirmOk issues ai_start exactly once; arc equals center",
+    "pre-first-packet (preparing) keeps ring locked with running bubble and hidden DOM panel/bar",
+    "ring-lock:pre-first-packet",
+    "double-click confirmOk issues ai_start once; running bubble and bottom bar update immediately",
+    "after smooth catch-up, arc equals center at 60%",
+    "details overlay shows token usage and saved status without shifting ring",
+    "closing details restores running bubble",
+    "ring-lock:running",
     "old generation, scan, job and duplicate rejected",
-    "paused: received responses saved, visual progress frozen",
+    "paused: bottom bar collapses, static bubble shows saved count and resume/cancel, visual progress frozen",
+    "ring-lock:paused",
     "incomplete auto-retries failed round 1 without user click",
-    "zero failed after retry: continue only unstarted",
+    "zero failed after retry: target 95 and static incomplete bubble offers continue-unstarted",
+    "zero failed after retry: display settles at 95% cap",
+    "ring-lock:incomplete",
     "95% cap while refining",
-    "local save failure blocks publication",
+    "local save failure visible without opening details and blocks publication",
     "save retry has no model targets",
+    "ring-lock:saving",
+    "publication receipt enables summary & counts immediately before 95->100 tail finishes",
     "publication gates 100 and real counts without reidentify",
+    "ring-lock:summary",
     "960x600 sector and card",
     "path opt-in and wraps",
     "keyboard switches and collapses path",
     "960x600 all pages sorted globally",
     "list and card share identity",
+    "plan view keeps split lane active",
+    "closing plan returns to cards in split lane",
+    "ring-lock:after-close-cards-to-summary",
+    "closing cards clears lane layout back to overlay",
     "720x450 sector and card",
     "path opt-in and wraps",
     "keyboard switches and collapses path",
@@ -39,12 +56,15 @@
     "keyboard switches and collapses path",
     "1360x620 all pages sorted globally",
     "list and card share identity",
+    "closing summary hides panel and restores ready bubble without lane residue",
+    "ring-lock:after-close-summary",
     "auto-retry chain round 1 fires without click",
     "auto-retry chain round 2 fires without click",
     "auto-retry exhausted -> auto abandon & publish with insufficient count",
     "pause freezes auto-retry chain without firing round 2 or abandon",
     "resume continues round count (round 2) without resetting",
     "post-resume round 2 still failed -> auto abandon and publish",
+    "paused bubble cancel routes to discard confirmation before ai_cancel",
     "pause then cancel discards draft and terminates auto-retry chain",
     "simulated restart: independent checkpoint and dated version without reidentify",
     "resume checkpoint asks explicit confirmation before start",
@@ -62,36 +82,73 @@
     "1360x620 confirm/pause hits",
     "1360x620 resume hits",
     "invalid version never shows actions or cards",
-    "all insufficient empty state and zero ai_reidentify across entire run"
+    "all insufficient empty state and zero ai_reidentify across entire run",
+    "ring-lock:1280x800-confirming",
+    "ring-lock:1280x800-pre-packet",
+    "ring-lock:1280x800-running",
+    "ring-lock:1280x800-paused",
+    "six-vp:1280x800@1",
+    "six-vp:960x600@1",
+    "six-vp:720x450@1",
+    "six-vp:720x900@1",
+    "six-vp:1360x620@1",
+    "six-vp:854x533@1.5",
+    "ring-lock:1280x800-summary",
+    "ring-lock:1280x800-after-close-cards",
+    "ring-lock:1280x800-after-close-summary",
+    "smooth:entry-319-to-339.5",
+    "smooth:isolated-+5pp-60Hz",
+    "smooth:30-60-120Hz-dt-normalized",
+    "smooth:continuous-packets-monotonic-capped",
+    "smooth:mid-flight-pause-freeze-and-resume",
+    "smooth:incomplete-auto-retry-continuity",
+    "smooth:95-cap-publish-tail-and-return-319",
+    "drill opens immediately before publish tail finishes",
+    "smooth:cancel-clears-display-and-rate-limited-return",
+    "bubble:running-anchor-width-lines-zero-buttons",
+    "bubble:bar-demo-geometry-and-orange-pause-hover",
+    "ring-lock:1280x800-details-open",
+    "details open shows 59 gaps, partial tokens, saved status, cancel and keeps bar usable",
+    "details cancel routes to discard confirmation",
+    "ring-lock:1280x800-cancel-confirm",
+    "returning from cancel confirm restores details overlay",
+    "Esc closes details back to running bubble",
+    "bubble:details-scroll-persist-narrow-and-cancel-flow",
+    "storageWarning visible in running bubble and notice without opening details",
+    "keyboard Enter on bottom pause collapses bar and shows paused static bubble near blade",
+    "ring-lock:1280x800-paused-static-bubble",
+    "keyboard Space on paused bubble cancel opens discard confirmation",
+    "saveFailed visible in static bubble and notice without opening details",
+    "bubble:pause-routing-saveFailed-and-keyboard"
   ],
   "geometries": [
     {
       "w": 960,
       "h": 600,
       "right": 942,
-      "bottom": 584,
-      "clearance": 53.5
+      "bottom": 582,
+      "clearance": 55.5
     },
     {
       "w": 720,
       "h": 450,
       "right": 707,
-      "bottom": 439,
-      "clearance": 34.35000000000002
+      "bottom": 437,
+      "clearance": 36.35000000000002
     },
     {
       "w": 720,
       "h": 900,
       "right": 706,
       "bottom": 787.9375,
-      "clearance": 31.375000000000057
+      "clearance": 33.37500000000006
     },
     {
       "w": 1360,
       "h": 620,
       "right": 1341,
-      "bottom": 603,
-      "clearance": 221.7499999999999
+      "bottom": 601,
+      "clearance": 223.7499999999999
     }
   ],
   "network": [],
@@ -669,6 +726,257 @@
       "args": {
         "scanId": 9
       }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 10
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 10
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-29",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-9"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-9"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-9"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 11
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 11
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-31",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-10"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-10"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-10"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-10"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 12
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 12
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-33",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-11"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": null
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:40"
+      }
+    },
+    {
+      "cmd": "ai_items",
+      "args": {
+        "publicationId": "ledger-7",
+        "bucket": "all",
+        "cursor": "ledger-7:all:80"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 13
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 13
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-35",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-12"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-12"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 13
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 14
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 14
+      }
+    },
+    {
+      "cmd": "ai_start",
+      "args": {
+        "ticket": "ticket-38",
+        "mode": "new"
+      }
+    },
+    {
+      "cmd": "ai_snapshot",
+      "args": {
+        "jobId": "job-13"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-13"
+      }
+    },
+    {
+      "cmd": "ai_retry_failed",
+      "args": {
+        "jobId": "job-13"
+      }
+    },
+    {
+      "cmd": "ai_resume",
+      "args": {
+        "jobId": "job-13"
+      }
+    },
+    {
+      "cmd": "ai_pause",
+      "args": {
+        "jobId": "job-13"
+      }
+    },
+    {
+      "cmd": "ai_cancel",
+      "args": {
+        "jobId": "job-13"
+      }
+    },
+    {
+      "cmd": "ai_prepare",
+      "args": {
+        "scanId": 14
+      }
     }
   ],
   "targets": [
@@ -720,6 +1028,24 @@
     [
       "unstarted",
       38
-    ]
+    ],
+    [
+      "unstarted",
+      38
+    ],
+    [
+      "unstarted",
+      23
+    ],
+    [
+      "failed-0",
+      "failed-1",
+      "failed-2"
+    ],
+    [
+      "failed-0",
+      "failed-1"
+    ],
+    []
   ]
 }

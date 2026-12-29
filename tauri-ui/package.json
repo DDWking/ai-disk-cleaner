@@ -7,6 +7,6 @@
   "scripts": {
     "serve": "node tools/serve.mjs",
     "prepare:frontend": "node tools/prepare-dist.mjs",
-    "check:js": "node --check js/app.js && node --check js/stage.js && node --check js/flow.js && node --check js/bridge.js && node --check js/hover.js && node --check js/driveSwitch.js && node --check js/aiAnalysis.js && node --check js/aiConfigStore.js && node --check js/settingsPage.js"
+    "check:js": "node --check js/app.js && node --check js/stage.js && node --check js/flow.js && node --check js/bridge.js && node --check js/hover.js && node --check js/driveSwitch.js && node --check js/aiAnalysis.js && node --check js/aiPanel.js && node --check js/aiOrb.js && node --check js/aiConfigStore.js && node --check js/settingsPage.js"
   }
 }

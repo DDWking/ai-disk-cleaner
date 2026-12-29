@@ -1211,8 +1211,13 @@ try {
   st = await evaluate(`window.__dashao.getState()`);
   assert(st.driveSwitch.phase === 'idle' && st.driveSwitch.flightCount === 0 && st.disk.key === 'C' && st.analysis.phase === 'paused', 'pip click while AI paused must be zero-effect');
 
-  // 取消 AI 会话 → 立刻解锁切盘并可切到 D:
-  await evaluate(`document.querySelector('button[data-action="ask"][data-value="cancel"]').click()`);
+  // 取消 AI 会话（通过暂停静态气泡「取消」→ 丢稿确认）→ 立刻解锁切盘并可切到 D:
+  await evaluate(`(() => {
+    const s = window.__dashao.getState();
+    const btn = s.bubble && s.bubble.buttons.find((b) => b.key === 'cancel');
+    if (!btn) throw new Error('missing cancel button on paused static bubble');
+    window.__dashao.clickLogical(btn.r.x + btn.r.w / 2, btn.r.y + btn.r.h / 2);
+  })()`);
   await sleep(20);
   await evaluate(`document.querySelector('button[data-action="cancel"]').click()`);
   await sleep(40);

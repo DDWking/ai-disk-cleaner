@@ -40,6 +40,7 @@ function versions(body, s) {
   const old = s.versions.filter(v => v.publicationId !== s.receipt?.publicationId);
   if (!old.length) return;
   const list = node('details');
+  list.dataset.detail = 'versions';
   list.append(node('summary', `其他已发布版本 · ${old.length}`));
   for (const v of old) list.append(button(`${date(v)} · ${v.scopeTotal} 项`, 'version', s.versions.indexOf(v)));
   body.append(list);
@@ -70,60 +71,86 @@ function confirmRecovery(body, foot, s) {
   line(body, '确认后可能多次请求计费，取消不发送请求。', 'ai-cost');
   foot.append(button('取消', 'close', '', '', s.launching), button(s.launching ? '启动中…' : label, 'launch', '', 'ai-primary', s.launching));
 }
-function progress(body, foot, bar, j, pausable, autoRetry) {
+function renderProgressBar(bar, s, pausable, autoRetryActive) {
+  const j = s?.job;
+  const show = Boolean(
+    s?.view === 'progress' &&
+    !s.question &&
+    j &&
+    j.progress &&
+    (pausable || j.phase === 'pausing' || (j.phase === 'incomplete' && autoRetryActive)),
+  );
+  if (!show) {
+    if (bar.childElementCount || bar.dataset.barMode) {
+      bar.replaceChildren();
+      delete bar.dataset.barMode;
+    }
+    return;
+  }
+  const locked = Boolean(j.command) || j.phase === 'pausing';
+  const statusText = j.phase === 'pausing' ? '暂停中' : '分析中';
+  const expanded = Boolean(s.detailsOpen);
+  if (bar.dataset.barMode === 'running') {
+    const statusEl = bar.querySelector('.scan-stop-status');
+    const detailBtn = bar.querySelector('button[data-action="details"]');
+    const pauseBtn = bar.querySelector('button[data-action="pause"]');
+    if (statusEl && detailBtn && pauseBtn) {
+      if (statusEl.textContent !== statusText) statusEl.textContent = statusText;
+      detailBtn.setAttribute('aria-expanded', String(expanded));
+      pauseBtn.disabled = locked;
+      return;
+    }
+  }
+  bar.replaceChildren();
+  bar.dataset.barMode = 'running';
+  const dot = node('span', '', 'scan-stop-dot');
+  dot.setAttribute('aria-hidden', 'true');
+  const status = node('span', statusText, 'scan-stop-status');
+  const detailBtn = button('详情', 'details', '', 'ai-bar-detail-btn', false);
+  detailBtn.setAttribute('aria-expanded', String(expanded));
+  const pauseBtn = button('', 'pause', '', 'scan-stop-btn', locked);
+  const pauseIcon = node('span', '', 'ai-pause-icon');
+  pauseIcon.setAttribute('aria-hidden', 'true');
+  pauseBtn.append(pauseIcon, node('span', '暂停'));
+  bar.append(dot, status, detailBtn, pauseBtn);
+}
+function progressDetails(body, foot, j, autoRetry) {
   const p = j.progress;
   if (j.syncError) {
     line(body, j.syncError, 'ai-cost');
     foot.append(button('同步进度', 'sync'));
   }
-  if (!p) return;
-  if (p.total) {
-    line(body, `已核对 ${p.checked}/${p.total} 项 · 其中缓存 ${p.cached}`, 'ai-strong');
-    line(body, `失败 ${p.failed} · 未开始 ${p.notStarted} · 核对中 ${p.checking}`);
-  }
-  const usage = p.reportedRequests ? `${p.totalTokens} token${p.reportedRequests < p.requests ? '（部分上报）' : ''}` : 'token 未上报';
-  line(body, `${p.requests} 次请求 · ${usage}`, 'ai-muted');
-  if (autoRetry?.state === 'retrying' || autoRetry?.state === 'scheduled') {
-    const round = Math.min(autoRetry.maxRounds || 2, Math.max(1, autoRetry.roundsUsed || 1));
-    line(body, `正在自动补齐失败项（第 ${round} / ${autoRetry.maxRounds || 2} 轮）…`, 'ai-muted');
-  } else if (autoRetry?.state === 'abandoning') {
-    line(body, '剩余失败项已跳过并标为依据不足，正在发布建议…', 'ai-muted');
-  }
-  if (p.storageWarning) line(body, `本轮不能跨重启续跑 · ${p.storageWarning}`, 'ai-cost');
-  else if (p.saved != null) line(body, `已保存 ${p.saved} 项 · 未发布`, 'ai-muted');
-  if (p.error) line(body, p.error, 'ai-cost');
-  if (p.gaps?.length) {
-    const details = node('details');
-    details.append(node('summary', `查看失败原因 · ${p.gaps.length}`));
-    for (const g of p.gaps) line(details, `${g.displayName} · ${g.reason}`);
-    body.append(details);
-  }
-  const locked = !!j.command;
-  if (pausable || ['paused','pausing'].includes(j.phase)) {
-    const resume = j.phase === 'paused';
-    bar.append(node('span', '', 'scan-stop-dot'), node('span', phases[j.phase], 'scan-stop-status'),
-      button(resume ? '继续' : '暂停', resume ? 'resume' : 'pause', '', 'scan-stop-btn', locked || j.phase === 'pausing'));
-  }
-  if (j.phase === 'saveFailed') foot.append(button('仅重试本机保存', 'resume', '', 'ai-primary', locked));
-  if (['incomplete', 'paused'].includes(j.phase)) {
-    if (j.phase === 'incomplete') {
-      const autoActive = ['scheduled', 'retrying', 'abandoning'].includes(autoRetry?.state);
-      if (autoActive) {
-        line(body, '正在自动处理未完成项，补齐或跳过后将自动发布。');
-      } else if (p.notStarted || p.checking) {
-        line(body, '补齐缺口后才会发布建议。');
-        foot.append(button(`继续 ${p.notStarted + p.checking} 项`, 'resume', '', 'ai-primary', locked));
-      } else {
-        line(body, '补齐缺口后才会发布建议。');
-      }
-      if (p.failed && !autoActive && (autoRetry?.roundsUsed || 0) < (autoRetry?.maxRounds || 2)) {
-        foot.append(button(`重试失败 ${p.failed} 项`, 'retry', '', '', locked));
-      }
-    } else if (p.failed) {
-      foot.append(button(`重试失败 ${p.failed} 项`, 'retry', '', '', locked));
+  if (!p) {
+    line(body, '正在等待首批分析进度…', 'ai-muted');
+  } else {
+    const usage = p.reportedRequests ? `${p.totalTokens} token${p.reportedRequests < p.requests ? '（部分上报）' : ''}` : 'token 未上报';
+    if (p.total) {
+      line(body, `已核对 ${p.checked}/${p.total} 项 · 其中缓存 ${p.cached}`, 'ai-strong');
+      line(body, `失败 ${p.failed} · 未开始 ${p.notStarted} · 核对中 ${p.checking}`);
+    }
+    line(body, `${p.requests} 次请求 · ${usage}`, 'ai-muted');
+    if (autoRetry?.state === 'retrying' || autoRetry?.state === 'scheduled') {
+      const round = Math.min(autoRetry.maxRounds || 2, Math.max(1, autoRetry.roundsUsed || 1));
+      line(body, `正在自动补齐失败项（第 ${round} / ${autoRetry.maxRounds || 2} 轮）…`, 'ai-muted');
+    } else if (autoRetry?.state === 'abandoning') {
+      line(body, '剩余失败项已跳过并标为依据不足，正在发布建议…', 'ai-muted');
+    }
+    if (p.storageWarning) line(body, `本轮不能跨重启续跑 · ${p.storageWarning}`, 'ai-cost');
+    else if (p.saved != null) line(body, `已保存 ${p.saved} 项 · 未发布`, 'ai-muted');
+    if (p.error) line(body, p.error, 'ai-cost');
+    if (p.gaps?.length) {
+      const details = node('details', null, 'ai-gap-details');
+      details.dataset.detail = 'gaps';
+      details.open = true;
+      details.append(node('summary', `查看失败原因 · ${p.gaps.length}`));
+      const list = node('div', null, 'ai-gap-list');
+      for (const g of p.gaps) line(list, `${g.displayName} · ${g.reason}`);
+      details.append(list);
+      body.append(details);
     }
   }
-  if (j.phase !== 'cancelling') body.append(button('取消本轮', 'ask', 'cancel', 'ai-link', locked));
+  const locked = !!j.command;
+  if (j.phase !== 'cancelling') foot.append(button('取消本轮', 'ask', 'cancel', 'ai-link', locked));
 }
 function choice(plan, id) {
   if (plan.kept.includes(id)) return '已保留';
@@ -210,6 +237,7 @@ function cards(body, foot, s) {
   }
   if (item.evidenceRefs?.length) line(body, `模型引用：${item.evidenceRefs.map(k => clues[k] || k).join('、')}`, 'ai-muted');
   const facts = node('details');
+  facts.dataset.detail = 'facts';
   facts.append(node('summary', `本机证据线索 · ${item.facts.length}`));
   for (const fact of item.facts) line(facts, fact);
   body.append(facts);
@@ -230,16 +258,28 @@ function cards(body, foot, s) {
   foot.append(button('上一项', 'select', i - 1, '', !i), node('small', `${i + 1}/${n}`), button('下一项', 'select', i + 1, '', i + 1 === n));
   if (d.bucket !== 'all') foot.append(button('全部', 'all', '', 'ai-link'));
 }
-export function renderAnalysis(panel, bar, s, pausable) {
-  const active = document.activeElement?.dataset;
+export function renderAnalysis(panel, bar, s, pausable, options = null) {
+  const showPanel = options?.showPanel !== undefined ? Boolean(options.showPanel) : true;
+  const autoRetryActive = Boolean(options?.autoRetryActive);
+  renderProgressBar(bar, s, pausable, autoRetryActive);
+  if (!s.view || !showPanel) {
+    panel.replaceChildren();
+    delete panel.dataset.view;
+    delete panel.dataset.mode;
+    return;
+  }
+  const activeInPanel = panel.contains(document.activeElement) ? document.activeElement?.dataset : null;
   const previous = panel.querySelector('article');
-  const same = panel.dataset.view === s.view;
+  const renderMode = s.question ? `question:${s.question}` : s.view === 'progress' ? 'progress-details' : s.view;
+  const same = panel.dataset.view === s.view && panel.dataset.mode === renderMode;
   const scroll = same && previous ? previous.scrollTop : 0;
-  const expanded = same && previous?.querySelector('details[open]');
+  const gapScroll = same && previous ? (previous.querySelector('.ai-gap-list')?.scrollTop || 0) : 0;
+  const detailStates = same
+    ? new Map([...(previous?.querySelectorAll('details') || [])].map((d, idx) => [d.dataset.detail || `idx:${idx}`, Boolean(d.open)]))
+    : null;
   panel.replaceChildren();
-  bar.replaceChildren();
-  if (!s.view) return;
   panel.dataset.view = s.view;
+  panel.dataset.mode = renderMode;
   const head = node('header'), body = node('article'), foot = node('footer');
   body.tabIndex = 0;
   const p = s.preview, r = p?.recovery;
@@ -255,8 +295,8 @@ export function renderAnalysis(panel, bar, s, pausable) {
     label = p.scanGaps.needsIndex ? '需要完整扫描' : `核对续跑范围 · ${p.scope.total} 个目录`;
     confirmRecovery(body, foot, s);
   } else if (s.view === 'progress') {
-    label = phases[s.job.phase];
-    progress(body, foot, bar, s.job, pausable, s.autoRetry);
+    label = `分析详情 · ${phases[s.job.phase] || '分析中'}`;
+    progressDetails(body, foot, s.job, s.autoRetry);
   } else if (s.view === 'cards') {
     label = buckets[s.drill.bucket] || '全部对象';
     cards(body, foot, s);
@@ -289,18 +329,31 @@ export function renderAnalysis(panel, bar, s, pausable) {
   caption.append(title);
   if (attached) caption.append(button(`清单 · ${s.plan.items.length} 项 · ${capacity(s.plan.bytes)}`, 'plan', '', 'ai-link'));
   head.append(caption);
-  if (s.view !== 'progress' && !s.launching && !s.question) {
+  if (s.view === 'progress' && s.detailsOpen && !s.question) {
+    const closeBtn = button('×', 'details', '', 'ai-close');
+    closeBtn.setAttribute('aria-label', '关闭详情');
+    head.append(closeBtn);
+  } else if (s.view !== 'progress' && !s.launching && !s.question) {
     const close = button('×', 'close', '', 'ai-close');
     close.setAttribute('aria-label', '关闭');
     head.append(close);
   }
   panel.append(head, body, foot);
-  if (expanded && panel.dataset.index === String(s.drill?.index) && body.querySelector('details')) body.querySelector('details').open = true;
-  if (same && (panel.dataset.index === String(s.drill?.index) || !s.drill)) body.scrollTop = scroll;
+  if (detailStates && detailStates.size && (panel.dataset.index === String(s.drill?.index) || !s.drill)) {
+    body.querySelectorAll('details').forEach((d, idx) => {
+      const key = d.dataset.detail || `idx:${idx}`;
+      if (detailStates.has(key)) d.open = detailStates.get(key);
+    });
+  }
+  if (same && (panel.dataset.index === String(s.drill?.index) || !s.drill)) {
+    body.scrollTop = scroll;
+    const gapList = body.querySelector('.ai-gap-list');
+    if (gapList) gapList.scrollTop = gapScroll;
+  }
   panel.dataset.index = s.drill?.index;
-  if (active?.action) {
-    const next = [...panel.querySelectorAll('button'), ...bar.querySelectorAll('button')]
-      .find(b => b.dataset.action === active.action && b.dataset.value === active.value && !b.disabled);
+  if (activeInPanel?.action) {
+    const next = [...panel.querySelectorAll('button')]
+      .find(b => b.dataset.action === activeInPanel.action && b.dataset.value === activeInPanel.value && !b.disabled);
     next?.focus({ preventScroll: true });
   }
 }
